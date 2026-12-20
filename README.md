@@ -1,18 +1,71 @@
 # HoloRune
 
-An agent programs a persistent 3D scene in [Psychoscript](https://github.com/anomalyco/psychoscript). A [Rune](https://github.com/anomalyco/rune) window follows the session. Operators can orbit, inspect, change views and scrub time while scripts and telemetry update the world.
+HoloRune is an embeddable engine for turning computation into interactive media.
+An agent or host supplies a numeric program, time and inputs. The host chooses
+how to use its outputs. The same signals can drive geometry, audio or another computation.
 
-[Interactive architecture briefing and billion-point map](https://holorune.phall.io)
+[Live Wasm examples, sound and billion-point map](https://holorune.phall.io)
 
-![Situation Room: synthetic relay delay between Nairobi and Dubai](demo/situation-room.png)
-
-## First session
-
-Rust 1.100 and a native GPU. Tested on Apple silicon with Metal. Use `cargo gc` in this workspace; plain Cargo works on machines without the build-cache wrapper.
+## Run a portable program
 
 ```sh
 cargo gc build --locked --release --bin holo
 export PATH="$PWD/target/release:$PATH"
+holo describe artifact
+holo eval demo/orbit.holo --inspect --png orbit.png
+holo eval demo/bloom.holo --png bloom.png
+holo eval demo/resonance.holo --wav chord.wav --png chord.png
+holo play demo/feedback.holo --inputs '{"speed":0.015}'
+```
+
+While `play` runs, edit `lobes` in `demo/feedback.holo` and save. The Rune host
+validates each new program against the current time, inputs and projection. A
+successful edit retains the named phase slot. An invalid edit leaves the prior
+program running. This example advances once per rendered frame.
+
+`eval` also accepts a program on stdin. It reports per-output statistics and
+refuses to overwrite exports. The native curve adapter reads `x`, `y`, `z`
+and evenly samples up to 16,384 vertices (`truncated` reports decimation).
+An optional scalar `radius_px` (0.1–128) draws individual points instead of
+joining samples. The browser ribbon also uses `x2`, `y2`, `z2`. Renderer settings live in the
+host. The WAV adapter reads all `audio` samples as mono PCM16 at 48 kHz.
+
+## Embed the engine
+
+Depend on `holorune-core` at `engine/` for the standalone runtime. It requires
+neither a graphics device nor a VM. The root package re-exports the core with
+`default-features = false`. Feature `renderer` adds the native renderer; the
+default `cli` adds Rune, Psychoscript, MCP and the executable.
+
+```rust
+use holorune_core::{Engine, Inputs};
+
+fn example() -> Result<(), String> {
+    let mut engine = Engine::default();
+    engine.load_str(include_str!("demo/feedback.holo"))?;
+    let inputs = Inputs::from([("speed".into(), 0.1)]);
+    let frame = engine.step(0., &inputs)?;
+    assert_eq!(frame["phase"], [0.]);
+    let branch = engine.clone();
+    assert_eq!(branch.state()["angle"], 0.1);
+    Ok(())
+}
+```
+
+See [program semantics and live editing](engine/README.md) and
+[a minimal Rune host](examples/materialize.rs).
+
+## Session demo
+
+The existing session host offers a separate `holorune.world/1` scene model.
+An agent edits that model in [Psychoscript](https://github.com/anomalyco/psychoscript).
+A [Rune](https://github.com/anomalyco/rune) window follows each committed revision.
+
+![Situation Room: synthetic relay delay between Nairobi and Dubai](demo/situation-room.png)
+
+Rust 1.100 and a native GPU. Tested on Apple silicon with Metal. Use `cargo gc` in this workspace; plain Cargo works on machines without the build-cache wrapper.
+
+```sh
 holo demo
 holo show
 ```
@@ -98,7 +151,7 @@ holo -s replay import world.json
 
 ### MCP
 
-Start `holo --root /absolute/session/directory --session default mcp` as a local stdio server against an existing session. Use the absolute path to the built binary in your client's command array. Available tools: `guide`, `script`, `read`, `query`, `inspect`, `diff`, `snapshot`, `restore`, `preview`. The last returns an inline PNG. One server serves one session. No network listener or filesystem tool is exposed to scripts.
+Start `holo --root /absolute/session/directory --session default mcp` as a local stdio server. `materialize` accepts an inline `.holo` program, scalar inputs, time and an optional PNG preview without touching a session. Session tools are `guide`, `script`, `read`, `query`, `inspect`, `diff`, `snapshot`, `restore`, `preview`. The last returns an inline PNG. No network listener or filesystem tool is exposed to scripts.
 
 ### More worlds
 
@@ -153,16 +206,23 @@ The bridge follows evaluated visible triangles, transforms, base colors and remo
 ```sh
 cargo gc run --locked --example embed
 cargo gc fmt --all -- --check
-cargo gc clippy --locked --all-targets -- -D warnings
-cargo gc test --locked -- --include-ignored
+cargo gc clippy --locked --workspace --all-targets -- -D warnings
+cargo gc test --release --locked --workspace -- --include-ignored
+cargo gc test --locked --no-default-features
+cargo gc test --locked --no-default-features --features renderer
 HOLO=./target/debug/holo node compat/parity.mjs
 node --test compat/parity.test.mjs
 uv run --offline demo/earth/refresh.py --check
 ```
 
-The ignored tests require a GPU. The last check needs cached `sgp4`. See [compatibility checks](compat/README.md) and the [integration ledger](ROADMAP.md). Validation is local.
+Ignored tests exercise a GPU and regeneration of a billion simulated points. The last check needs cached `sgp4`. See [compatibility checks](compat/README.md) and the [integration ledger](ROADMAP.md). Validation is local.
 
 ## Public briefing
+
+Run `sh web/build.sh` with `wasm32-unknown-unknown` and wasm-bindgen CLI
+0.2.130 to regenerate the browser module, bindings and `resonance.holo`.
+After a native release build use `node web/parity.mjs` (Node 24) to compare
+the two runtimes, then serve `site/` over HTTP for browser testing.
 
 `wrangler.jsonc` serves only `site/` on the Cloudflare custom domain. Verify
 changes locally before a manual `bunx wrangler deploy`. GitHub Actions are

@@ -1,18 +1,42 @@
+//! The portable core is always available. `renderer` adds native GPU rendering
+//! and materialization. The default `cli` feature adds the CLI, UI and scripting.
+pub use holorune_core::*;
+
+#[cfg(feature = "renderer")]
 pub mod analysis;
+#[cfg(feature = "cli")]
 pub mod api;
+#[cfg(feature = "cli")]
 pub mod baku;
+#[cfg(feature = "cli")]
 pub mod canvas;
+#[cfg(feature = "cli")]
 pub mod charts;
+#[cfg(feature = "renderer")]
 pub mod compute;
+#[cfg(feature = "renderer")]
 pub mod density;
+#[cfg(feature = "cli")]
 pub mod feed;
+#[cfg(feature = "renderer")]
 pub mod gpu;
+#[cfg(feature = "cli")]
 pub mod instruments;
+#[cfg(feature = "renderer")]
+pub mod materialize;
+#[cfg(feature = "cli")]
 pub mod mcp;
+#[cfg(feature = "renderer")]
 pub mod model;
+#[cfg(feature = "renderer")]
 pub mod motion;
+#[cfg(feature = "renderer")]
 pub mod overlay;
+#[cfg(feature = "cli")]
 pub mod room;
+#[cfg(feature = "renderer")]
 pub mod scene;
+#[cfg(feature = "cli")]
 pub mod script;
+#[cfg(feature = "cli")]
 pub mod store;

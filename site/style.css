@@ -1,11 +1,11 @@
 :root {
   color-scheme: dark;
-  --ink: #f2f7ff;
-  --muted: #acbacb;
-  --line: #243140;
-  --cyan: #75e4ff;
-  --bg: #05090f;
-  --panel: #0a111b;
+  --ink: #f6f5ed;
+  --muted: #a8b9bc;
+  --line: #253337;
+  --cyan: #9ef4da;
+  --bg: #060d10;
+  --panel: #0b161a;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
   color: var(--ink);
@@ -18,31 +18,54 @@ button {border: 0; background: none; font: inherit; padding: 0; cursor: pointer}
 a:hover, button:hover, summary:hover {color: var(--cyan)}
 :focus-visible {outline: 2px solid var(--cyan); outline-offset: 4px}
 .wrap {width: min(87%, 1260px); margin-inline: auto}
-header, nav, .brand, .links, .legend, label, .choices, footer, .source > div {display: flex; align-items: center; justify-content: space-between}
+header.wrap, .deck.wrap, .telemetry.wrap {width: 90%; max-width: 1700px}
+header, nav, .brand, .telemetry, .legend, label, .choices, footer, .source > div {display: flex; align-items: center; justify-content: space-between}
 header {height: 84px; position: relative; z-index: 1; border-bottom: 1px solid #bedbff24}
 .brand {gap: 11px; font-size: 21px; font-weight: 600; letter-spacing: -.045em}
 svg {fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; width: 36px}
-.brand svg {width: 29px; color: var(--cyan); stroke-width: 2}
-nav {gap: clamp(18px, 3vw, 52px); font-size: 15px; color: #d9e4f0}
-.hero {position: relative; overflow: hidden; isolation: isolate; margin-top: -84px}
-.hero img {position: absolute; height: min(100%, 57vw); width: 100%; object-fit: cover; left: 22%; top: 50%; transform: translateY(-50%); z-index: -2; mask-image: linear-gradient(transparent, black 12%, black 88%, transparent)}
-.hero::before {
-  content: ""; position: absolute; inset: 0; z-index: -1;
-  background: linear-gradient(90deg,var(--bg) 22%,#05090fe6 30%,transparent 57%),
-              linear-gradient(var(--bg),transparent 20%, transparent 78%,var(--bg));
-}
-.hero .wrap {position: relative; min-height: clamp(650px, 55vw, 910px); display: grid; align-items: center; padding-top: 54px}
-.kicker, small, .caption {font: 12px/1.5 var(--mono); letter-spacing: .105em; text-transform: uppercase}
+.brand svg {width: 34px; color: var(--cyan)}
+nav {gap: clamp(18px, 3vw, 52px); font-size: 15px; color: #cedcdb}
+#export, .hint, .transport, #status {display: flex; align-items: center; gap: 10px}
+#export {padding: 9px 18px; border: 1px solid #496062; border-radius: 40px; font-size: 14px}
+#export:hover, .deck button:hover {background: #a4ebdc18}
+#export svg, .hint svg {width: 17px}
+.hero {overflow: hidden; margin-top: -84px; padding-top: 84px; background: radial-gradient(ellipse 44% 66% at 70% 43%, #143333 0%, #0a191e 50%, transparent 100%)}
+.stage {display: grid; align-items: center; grid-template-columns: 40% 60%; max-width: 1890px; margin: auto; height: clamp(470px, 100svh - 246px, 1050px)}
+.scope {height: 100%; position: relative}
+.scope::before {content: ""; position: absolute; inset: 0; margin: auto; height: min(95%,50vw); aspect-ratio: 1; border: 1px solid #aeece716; border-radius: 50%; outline: 1px dashed #aeece711; outline-offset: -16px}
+.scope canvas {position: absolute; width: 100%; height: 100%; inset: 0; touch-action: pan-y; cursor: grab}
+#sculpture {mix-blend-mode: screen}
+#sculpture:active {cursor: grabbing}
+#glow {filter: blur(13px); mix-blend-mode: screen; opacity: .86; pointer-events: none}
+.hint {position: absolute; bottom: 4%; right: 8%; color: var(--muted); pointer-events: none}
+.intro {padding-left: 12.5%; position: relative; z-index: 1; pointer-events: none}
+.intro a {display: inline-flex; align-items: center; gap: 14px; margin-top: 30px; font-size: 15px; pointer-events: auto}
+.intro a span {color: var(--cyan); font-size: 21px}
+.kicker, small {font: 11px/1.5 var(--mono); letter-spacing: .105em; text-transform: uppercase}
+#status {color: var(--cyan)}
+#status::before {content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 12px currentColor}
 .kicker {color: var(--cyan); display: flex; align-items: center; gap: 14px}
 .kicker::before {content: ""; width: 30px; height: 1px; background: currentColor}
 h1,h2,h3 {font-weight: 500; line-height: 1.05}
-h1 {font-size: clamp(78px, 8.45vw, 124px); letter-spacing: -.047em; margin: 24px 0 20px -.05em}
-.intro p {font-size: clamp(21px, 1.9vw, 30px); line-height: 1.4; max-width: min(39vw, 490px); color: #cfdae8; margin: 0; letter-spacing: -.022em}
-.links {margin-top: 40px; justify-content: start; gap: 28px; font-size: 15px; font-weight: 500}
-.links span, .caption span {margin-left: 9px; font-size: 18px}
-.cta {background: var(--cyan); color: #051018; padding: 12px 20px; border-radius: 6px; font-weight: 600}
-.cta:hover {color: #051018; background: #c0f5ff}
-.caption {position: absolute; right: 0; bottom: 34px; color: var(--muted)}
+h1 {font-size: min(8.6vw, 162px); letter-spacing: -.063em; margin: 20px 0 26px -.052em; white-space: nowrap}
+h1 i {font: italic 1.06em/1 "Times New Roman", serif; letter-spacing: -.075em; color: var(--cyan); margin-left: .035em}
+.intro p {font-size: clamp(18px, 1.55vw, 28px); line-height: 1.5; color: #b9c9ca; margin: 0; letter-spacing: -.022em}
+.deck {position: relative; display: grid; grid-template-columns: minmax(290px,1.55fr) repeat(3,1fr) auto; gap: 3.5%; align-items: center; padding: 24px 2.3%; background: #0e1b1fd9; border: 1px solid #304447; border-radius: 18px}
+.deck button {display: grid; place-items: center; border: 1px solid #34494c; width: 38px; height: 38px; border-radius: 50%; font: 26px/1 Arial}
+.deck label, .deck output {font-size: 14px}
+.deck input {display: block; height: 20px; margin-top: 6px; appearance: none; background: linear-gradient(90deg, var(--cyan) var(--value), #34494c var(--value)) center / 100% 2px no-repeat}
+.deck input::-webkit-slider-thumb {appearance: none; width: 12px; height: 12px; background: var(--cyan); border-radius: 50%}
+.transport {gap: 6px}
+.transport div {display: grid; margin-right: auto}
+.transport small {color: var(--muted); font-size: 10px}
+.transport strong {font-weight: 500; font-size: 20px; letter-spacing: -.035em}
+#pause {background: var(--cyan); color: var(--bg); width: 50px; height: 50px; margin-right: 10px}
+#pause:hover {background: white}
+#pause svg {fill: currentColor; stroke: none; width: 20px}
+#reset svg {width: 21px}
+.telemetry {height: 62px; color: var(--muted)}
+.telemetry small {font-size: 10px}
+#architecture pre {max-height: 450px; font-size: 14px; scrollbar-color: #405256 transparent}
 .chapter {padding-block: clamp(68px, 7.2vw, 112px); border-top: 1px solid var(--line)}
 h2 {font-size: clamp(42px, 5vw, 76px); letter-spacing: -.06em; margin: 22px 0}
 p {color: var(--muted); font-size: 17px}
@@ -57,13 +80,17 @@ h3 {font-size: clamp(22px, 2vw, 30px); letter-spacing: -.035em; margin-top: 8px}
 .detail p, .sample p:first-child {margin: 0}
 #next {font-size: 24px; width: 46px; height: 46px; border-radius: 50%; border: 1px solid #35475b}
 .explorer {display: grid; grid-template-columns: 1.65fr 1fr; gap: 5%; align-items: center; background: var(--panel); padding: 3%; border: 1px solid var(--line); border-radius: 10px}
-canvas {width: 100%; height: auto; image-rendering: pixelated; display: block; cursor:crosshair}
+.map canvas {width: 100%; height: auto; image-rendering: pixelated; display: block; cursor:crosshair}
 .map {position:relative}
 .map::after {content:""; pointer-events:none; position:absolute; left:var(--x,-100%); top:var(--y); width:9px; height:9px; border-radius:50%; border:1px solid white; box-shadow:0 0 0 1px #061322; transform:translate(-50%,-50%)}
 #probe {font:12px/1.5 monospace; color:var(--muted); margin:12px 0 0}
 .legend {margin-top: 12px; color: var(--muted)}
+#resonance {width: 100%; min-width: 0; height: auto; align-self: center}
+#listen {background: var(--cyan); color: #091313; border-radius: 24px; padding: 10px 15px}
+#listen:disabled {opacity: .6}
+#soundStatus {font: 12px var(--mono); min-height: 1.5em}
 .legend small {font-size: 11px}
-i {display: inline-block; height: 7px; width: 60px; background: linear-gradient(90deg,#071425,#15bffe,#fff9c5)}
+.legend i {display: inline-block; height: 7px; width: 60px; background: linear-gradient(90deg,#071425,#15bffe,#fff9c5)}
 label {font-size: 21px}
 output, dd {font: 17px var(--mono)}
 input {width: 100%; margin: 20px 0 0; cursor: pointer; accent-color: var(--cyan)}
@@ -99,22 +126,29 @@ footer {border-top: 1px solid var(--line); padding-block: 32px; color: var(--mut
   .pipeline button:not(:last-child)::after {width: 22px}
   .explorer {grid-template-columns: 1.3fr 1fr; gap: 3%}
   .sample {grid-template-columns: 1fr; gap: 18px}
-  .hero img {left: 23%; top: 43%}
-  .hero::before {background: linear-gradient(90deg,var(--bg) 26%,transparent 65%),linear-gradient(var(--bg),transparent 26%,transparent 75%,var(--bg))}
+  .deck {gap: 2%; grid-template-columns: minmax(252px,1.5fr) repeat(3,1fr) auto}
+  .intro p {font-size: 16px}
 }
 @media (max-width: 760px) {
-  header {height: auto; padding: 18px 0; gap: 14px; flex-wrap: wrap}
-  nav {width: 100%; gap: 0; font-size: 14px}
-  .hero {margin: 0}
-  .hero .wrap {display: block; padding: 44px 0 calc(88vw + 36px); min-height: 0}
-  .hero img {inset: auto 0 20px; height: 92vw; transform: none}
-  .hero::before {background: linear-gradient(to top,var(--bg),transparent 22vw,transparent 73vw,var(--bg) 96vw)}
-  h1 {font-size: min(19vw, 96px); margin: 14px 0}
-  .intro p {max-width: 440px; font-size: 20px}
-  .links {margin-top: 26px; gap: 16px; font-size: 14px}
-  .links span {margin-left: 3px}
-  .cta {padding: 10px 12px}
-  .caption {bottom: 18px}
+  header {height: 66px}
+  nav, .intro a {display: none}
+  #export {font-size: 13px; padding: 8px 13px}
+  .brand {font-size: 19px; gap: 6px}
+  .hero {margin: 0; padding: 0; background: radial-gradient(ellipse 84% 46% at 50% 48%, #143333, transparent)}
+  .stage {display: block; height: auto}
+  .scope {height: clamp(300px, min(97vw, 100svh - 440px), 580px)}
+  .scope::before {height: min(95%,90vw)}
+  .intro {padding: 28px 5% 0}
+  h1 {font-size: min(18vw, 92px); margin-block: 10px}
+  .hint {font-size: 9px; bottom: 3%; right: 5%}
+  .deck {padding: 16px; grid-template-columns: repeat(3,1fr); gap: 14px}
+  .transport {grid-column: 1/-1; padding-right: 44px}
+  #pause {width: 44px; height: 44px}
+  #reset {position: absolute; right: 16px; top: 21px}
+  .deck label {display: grid; font-size: 13px; gap: 2px}
+  .deck output {font-size: 12px}
+  .telemetry {flex-direction: column; gap: 3px; justify-content: center}
+  .telemetry small {font-size: 9px; letter-spacing: .06em}
   .pipeline {grid-template-columns: repeat(3,1fr)}
   .pipeline button {font-size: 12px; padding-block: 16px}
   .pipeline button:nth-child(3)::after {display: none}
@@ -124,14 +158,18 @@ footer {border-top: 1px solid var(--line); padding-block: 32px; color: var(--mut
   .columns, .explorer {grid-template-columns: 1fr; gap: 24px}
   .explorer {padding: 16px}
   .legend small, footer small {font-size: 10px}
-  i {width: 30px}
+  .legend i {width: 30px}
   .choices {gap: 6px; justify-content: space-between}
-  .choices button {padding: 8px 3%; font-size: 14px}
+  .choices button {padding: 8px 2%; font-size: 13px}
   pre {padding: 16px; font-size: clamp(11px,3.2vw,16px); white-space: pre-wrap}
   footer {font-size: 13px}
 }
 @media (max-width: 370px) {
-  .links {flex-wrap: wrap}
+  .choices {flex-wrap: wrap}
+  .deck {padding-inline: 9px; gap: 8px}
+  .transport strong {font-size: 16px}
+  #pause {margin: 0}
+  #reset {right: 9px}
   .pipeline button {font-size: 11px}
   .legend small {letter-spacing: 0}
   dd, dt {font-size: 14px}

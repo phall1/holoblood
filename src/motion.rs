@@ -328,6 +328,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cli")]
     fn demo_replays_identically_in_reverse() {
         let (mut w, _) =
             crate::script::execute(&World::default(), include_str!("../demo/morph.js")).unwrap();

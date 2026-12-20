@@ -5,6 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::{self, BufRead, Read, Write},
     path::PathBuf,
 };
@@ -55,7 +56,7 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 }
 
 fn handle(store: &Store, session: &str, line: &[u8]) -> Option<Value> {
-    let Ok(req) = serde_json::from_slice::<Value>(line) else {
+    let Ok(req) = holorune_core::parse_unique::<Value>(line) else {
         return Some(error(Value::Null, -32700, "Parse error"));
     };
     if req["jsonrpc"] != "2.0" || !req["method"].is_string() {
@@ -106,7 +107,7 @@ fn tools() -> Value {
     json!([
         tool(
             "guide",
-            "Discover the Psychoscript world API.",
+            "Discover the Psychoscript world API and .holo programs.",
             json!({}),
             &[]
         ),
@@ -152,6 +153,18 @@ fn tools() -> Value {
             "Render this world as an inline PNG (default 960 × 540).",
             frame,
             &[]
+        ),
+        tool(
+            "materialize",
+            "Evaluate one inline .holo frame without accessing the session. Returns a receipt and summary. Set preview to render x/y/z as a PNG (default 960 × 540).",
+            json!({
+                "program":{"type":"object","description":"Inline .holo JSON object. Entire request limited to 1 MiB."},
+                "inputs":{"type":"object","additionalProperties":{"type":"number"},"default":{}},
+                "time":{"type":"number","description":"Time in seconds","default":0},
+                "preview":{"type":"boolean","default":false},
+                "width":side,"height":side
+            }),
+            &["program"]
         )
     ])
 }
@@ -182,6 +195,23 @@ enum Call {
         key: String,
     },
     Preview(Frame),
+    Materialize(Materialize),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Materialize {
+    program: serde_json::Map<String, Value>,
+    #[serde(default)]
+    inputs: BTreeMap<String, f64>,
+    #[serde(default)]
+    time: f64,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default = "default_width")]
+    width: u32,
+    #[serde(default = "default_height")]
+    height: u32,
 }
 
 fn previous() -> String {
@@ -234,6 +264,7 @@ fn invoke(store: &Store, session: &str, call: Call) -> Result<Value> {
         Call::Query { filter } => query(store, session, Value::Object(filter)),
         Call::Diff { key } => diff(store, session, &key),
         Call::Preview(frame) => preview(store, session, frame),
+        Call::Materialize(args) => materialize(args),
         Call::Guide {} => Ok(text(api::guide())),
         Call::Script { code, dry_run } => api::apply(store, session, &code, dry_run).map(text),
         Call::Read {} => store
@@ -267,7 +298,43 @@ fn diff(store: &Store, session: &str, key: &str) -> Result<Value> {
 fn preview(store: &Store, session: &str, frame: Frame) -> Result<Value> {
     let (width, height) = frame.dimensions()?;
     let png = api::preview(&store.load(session)?, width, height)?;
-    Ok(json!({"content":[{"type":"image","mimeType":"image/png","data":STANDARD.encode(png)}]}))
+    Ok(json!({"content":[image(png)]}))
+}
+
+fn image(png: Vec<u8>) -> Value {
+    json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(png)})
+}
+
+fn materialize(args: Materialize) -> Result<Value> {
+    let (width, height) = Frame {
+        width: args.width,
+        height: args.height,
+    }
+    .dimensions()?;
+    let program = Value::Object(args.program);
+    let mut engine = holorune_core::Engine::default();
+    let receipt = engine
+        .load_str(&program.to_string())
+        .map_err(anyhow::Error::msg)?;
+    let outputs = engine
+        .frame(args.time, &args.inputs)
+        .map_err(anyhow::Error::msg)?;
+    let summary = holorune_core::summarize(&outputs);
+    let mut report = json!({"receipt":receipt,"outputs":summary});
+    let mut images = Vec::new();
+    if args.preview {
+        let scene = crate::materialize::scene(&outputs, width, height)?;
+        report["truncated"] = json!(scene.truncated);
+        images.push(image(api::scene_png(&scene, width, height)?));
+    }
+    let report = report.to_string();
+    ensure!(
+        report.len() as u64 <= MAX_LINE,
+        "Materialization result exceeds 1 MiB"
+    );
+    let mut content = vec![json!({"type":"text","text":report})];
+    content.extend(images);
+    Ok(json!({"content":content}))
 }
 
 fn analysis_result(value: Value) -> Result<Value> {
@@ -320,11 +387,131 @@ mod tests {
         for name in ["inspect", "query", "diff"] {
             assert!(listed.iter().any(|tool| tool["name"] == name));
         }
+        let tool = listed
+            .iter()
+            .find(|tool| tool["name"] == "materialize")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["required"], json!(["program"]));
+        assert_eq!(schema["properties"]["program"]["type"], "object");
+        assert_eq!(schema["properties"]["preview"]["default"], false);
     }
 
     fn request(store: &Store, name: &str, args: Value) -> Value {
         let req = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":name,"arguments":args}});
         exchange(store, req.to_string().as_bytes()).remove(0)
+    }
+
+    #[test]
+    fn materialize_defaults_to_time_zero_and_no_inputs_or_image() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path().into());
+        let args = json!({"program":{
+            "version":1,"size":8,
+            "nodes":{"clock":{"op":"time"}},
+            "outputs":{"seconds":"clock"}
+        }});
+        let reply = request(&store, "materialize", args);
+        let content = reply["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        let report: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(report["receipt"]["revision"], 1);
+        assert_eq!(report["outputs"]["seconds"]["max"], 0.0);
+    }
+
+    #[test]
+    fn materialize_summarizes_one_frame_without_a_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path().into());
+        let program = json!({
+            "version":1,"size":4096,
+            "nodes":{
+                "bias":{"op":"input","name":"offset"},
+                "t":{"op":"time"},
+                "value":{"op":"add","args":["bias","t"]},
+                "u":{"op":"u"},
+                "scaled":{"op":"mul","args":["value","u"]}
+            },
+            "outputs":{"signal":"scaled"}
+        });
+        let mut args = json!({"program":program,"time":1.25});
+        let missing_input = request(&store, "materialize", args.clone());
+        assert_eq!(missing_input["result"]["isError"], true);
+        args["inputs"] = json!({"offset":0.5});
+        let reply = request(&store, "materialize", args.clone());
+        let content = reply["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "text");
+        let text = content[0]["text"].as_str().unwrap();
+        assert!(text.len() < 4096);
+        let report: Value = serde_json::from_str(text).unwrap();
+        assert!(report["receipt"].is_object());
+        assert_eq!(report["outputs"]["signal"]["len"], 4096);
+        assert_eq!(report["outputs"]["signal"]["max"], 1.75);
+
+        args["preview"] = json!(true);
+        let no_coordinates = request(&store, "materialize", args);
+        assert_eq!(no_coordinates["result"]["isError"], true);
+        assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn materialize_rejects_invalid_arguments_and_programs() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path().into());
+        for args in [
+            json!({}),
+            json!({"program":[]}),
+            json!({"program":"demo/orbit.holo"}),
+            json!({"program":{},"path":"demo/orbit.holo"}),
+            json!({"program":{},"inputs":{"speed":[1]}}),
+            json!({"program":{},"time":"0"}),
+            json!({"program":{},"preview":1}),
+        ] {
+            assert_eq!(
+                request(&store, "materialize", args)["error"]["code"],
+                -32602
+            );
+        }
+        let invalid = request(&store, "materialize", json!({"program":{}}));
+        assert_eq!(invalid["result"]["isError"], true);
+        let oversized = request(
+            &store,
+            "materialize",
+            json!({"program":{},"width":MAX_SIDE+1}),
+        );
+        assert!(
+            oversized["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Frame dimensions")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn materialize_appends_png_only_when_requested() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path().into());
+        let program: Value = serde_json::from_str(include_str!("../demo/orbit.holo")).unwrap();
+        let reply = request(
+            &store,
+            "materialize",
+            json!({
+                "program":program,"preview":true,"width":341,"height":192
+            }),
+        );
+        let content = &reply["result"]["content"];
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        let bytes = STANDARD
+            .decode(content[1]["data"].as_str().unwrap())
+            .unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().size(), (341, 192));
     }
 
     #[test]

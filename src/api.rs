@@ -12,6 +12,7 @@ pub const FORMAT: &str = "holorune.world/1";
 pub fn guide() -> Value {
     json!({
         "format":FORMAT,
+        "artifact":holorune_core::guide(),
         "script":script::GUIDE,
         "query":analysis::GUIDE,
         "feed":feed::GUIDE,
@@ -75,11 +76,20 @@ pub fn png_frame(world: &World, width: u32, height: u32, labels: bool) -> Result
     if labels {
         overlay::paint(&mut pixels, width, height, world, &scene);
     }
+    encode_png(&pixels, width, height)
+}
+
+pub fn scene_png(scene: &scene::Scene, width: u32, height: u32) -> Result<Vec<u8>> {
+    check_size(width, height)?;
+    encode_png(&gpu::render(scene, width, height)?, width, height)
+}
+
+fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    encoder.write_header()?.write_image_data(&pixels)?;
+    encoder.write_header()?.write_image_data(pixels)?;
     Ok(png)
 }

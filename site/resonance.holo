@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "size": 48000,
+  "nodes": {
+    "sample": {"op":"index"},
+    "u": {"op":"u"},
+    "rate": {"op":"const","value":48000},
+    "tau": {"op":"const","value":6.283185307179586},
+    "one": {"op":"const","value":1},
+    "attack": {"op":"const","value":0.018},
+    "release": {"op":"const","value":0.19},
+    "decay": {"op":"const","value":-1.35},
+    "rootHz": {"op":"const","value":220},
+    "fifthHz": {"op":"const","value":330},
+    "bellHz": {"op":"const","value":552},
+    "rootGain": {"op":"const","value":0.48},
+    "fifthGain": {"op":"const","value":0.32},
+    "bellGain": {"op":"const","value":0.20},
+
+    "seconds": {"op":"div","args":["sample","rate"]},
+    "clock": {"op":"mul","args":["tau","seconds"]},
+    "rootPhase": {"op":"mul","args":["rootHz","clock"]},
+    "fifthPhase": {"op":"mul","args":["fifthHz","clock"]},
+    "bellPhase": {"op":"mul","args":["bellHz","clock"]},
+    "root": {"op":"sin","args":["rootPhase"]},
+    "fifth": {"op":"sin","args":["fifthPhase"]},
+    "bell": {"op":"sin","args":["bellPhase"]},
+
+    "remaining": {"op":"sub","args":["one","u"]},
+    "rise": {"op":"div","args":["u","attack"]},
+    "fall": {"op":"div","args":["remaining","release"]},
+    "ramps": {"op":"min","args":["rise","fall"]},
+    "gate": {"op":"min","args":["one","ramps"]},
+    "damping": {"op":"mul","args":["decay","seconds"]},
+    "ring": {"op":"exp","args":["damping"]},
+    "envelope": {"op":"mul","args":["gate","ring"]},
+
+    "x": {"op":"mul","args":["envelope","root"]},
+    "y": {"op":"mul","args":["envelope","fifth"]},
+    "z": {"op":"mul","args":["envelope","bell"]},
+    "bass": {"op":"mul","args":["rootGain","x"]},
+    "body": {"op":"mul","args":["fifthGain","y"]},
+    "shimmer": {"op":"mul","args":["bellGain","z"]},
+    "chord": {"op":"add","args":["bass","body"]},
+    "audio": {"op":"add","args":["chord","shimmer"]}
+  },
+  "outputs": {"audio":"audio","x":"x","y":"y","z":"z"}
+}

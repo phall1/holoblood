@@ -1,3 +1,8 @@
+[workspace]
+members = ["engine", "web"]
+default-members = [".", "engine"]
+resolver = "3"
+
 [package]
 name = "holorune"
 edition = "2024"
@@ -8,22 +13,48 @@ default-run = "holo"
 [[bin]]
 name = "holo"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[[example]]
+name = "embed"
+required-features = ["cli"]
+
+[[example]]
+name = "materialize"
+required-features = ["cli"]
+
+[[test]]
+name = "workflow"
+required-features = ["cli"]
+
+[[test]]
+name = "artifacts"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["renderer", "dep:clap", "dep:psychoscript", "dep:rune", "dep:png"]
+renderer = [
+    "dep:anyhow", "dep:base64", "dep:bytemuck", "dep:flate2", "dep:font8x8",
+    "dep:glam", "dep:pollster", "dep:serde", "dep:serde_json", "dep:wgpu",
+]
 
 [dependencies]
-base64 = "0.22"
-font8x8 = "0.3"
-anyhow = "1"
-serde = {version="1", features=["derive","rc"]}
-flate2 = "1"
-serde_json = { version="1", features=["float_roundtrip"] }
-clap = {version="4", features=["derive"]}
-png = "0.18"
-psychoscript = {git="https://github.com/anomalyco/psychoscript", rev="e51492a4010f5341ea0786803a53aeaa5a9eec96", default-features=false, features=["compiler","preserve-order"]}
-rune = {git="https://github.com/anomalyco/rune", rev="3062e9b86b5a02b97c8ed4e8f49fcfc4d6902fc1"}
-wgpu = {version="30", default-features=false, features=["std","parking_lot","metal","wgsl","vulkan","dx12"]}
-bytemuck = {version="1.25", features=["derive"]}
-pollster = "0.4"
-glam = "0.33"
+holorune-core = { path = "engine" }
+base64 = { version = "0.22", optional = true }
+font8x8 = { version = "0.3", optional = true }
+anyhow = { version = "1", optional = true }
+serde = { version = "1", features = ["derive", "rc"], optional = true }
+flate2 = { version = "1", optional = true }
+serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+png = { version = "0.18", optional = true }
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "e51492a4010f5341ea0786803a53aeaa5a9eec96", default-features = false, features = ["compiler", "preserve-order"], optional = true }
+rune = { git = "https://github.com/anomalyco/rune", rev = "3062e9b86b5a02b97c8ed4e8f49fcfc4d6902fc1", optional = true }
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl", "vulkan", "dx12"], optional = true }
+bytemuck = { version = "1.25", features = ["derive"], optional = true }
+pollster = { version = "0.4", optional = true }
+glam = { version = "0.33", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

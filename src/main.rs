@@ -14,8 +14,11 @@ use std::{
     time::Duration,
 };
 
+mod artifact;
+mod player;
+
 #[derive(Parser)]
-#[command(version, about = "HoloRune • agent-programmable spatial analytics")]
+#[command(version, about = "HoloRune • programmable visual computing engine")]
 struct Cli {
     #[arg(long, default_value = ".holorune", global = true)]
     root: PathBuf,
@@ -27,6 +30,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Evaluate a portable .holo program without creating a session.
+    Eval(artifact::Eval),
+    /// Stateful .holo runtime: one JSON request per line over stdio.
+    Live,
+    /// Play an x/y/z program in Rune and hot-reload saved edits.
+    Play {
+        file: PathBuf,
+        #[arg(long, default_value = "{}", value_parser=artifact::parse_inputs)]
+        inputs: holorune::Inputs,
+    },
     #[command(flatten)]
     Sessions(Sessions),
     #[command(flatten)]
@@ -436,6 +449,9 @@ fn run(cli: Cli) -> Result<()> {
     let store = Store::new(cli.root.clone());
     let name = &cli.session;
     let value = match cli.command {
+        Command::Eval(args) => artifact::eval(args)?,
+        Command::Live => return artifact::live(),
+        Command::Play { file, inputs } => return player::play(file, inputs),
         Command::Density {
             file,
             source,
@@ -452,15 +468,17 @@ fn run(cli: Cli) -> Result<()> {
         Command::Edit(c) => edit(&store, name, c)?,
         Command::Readout(c) => readout(&store, name, c)?,
         Command::Show => return room::run(cli.root, cli.session),
-        Command::Capture { file } => {
-            ensure!(!file.try_exists()?, "choose a new capture path");
-            return room::capture(cli.root, cli.session, file);
-        }
+        Command::Capture { file } => return capture(cli.root, cli.session, file),
         Command::Mcp => return mcp::serve(cli.root, cli.session),
         Command::Stream => return stream(&store, name),
         Command::Watch { once } => return watch(&store, name, once),
     };
     emit(&value)
+}
+
+fn capture(root: PathBuf, session: String, file: PathBuf) -> Result<()> {
+    ensure!(!file.try_exists()?, "choose a new capture path");
+    room::capture(root, session, file)
 }
 
 fn main() -> std::process::ExitCode {

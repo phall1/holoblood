@@ -48,6 +48,7 @@ fn atlas_only_and_opt_in() {
 }
 
 #[test]
+#[cfg(feature = "cli")]
 fn demo_seeks_repeatably() -> anyhow::Result<()> {
     let (mut w, _) =
         crate::script::execute(&World::default(), include_str!("../../demo/vortex.js"))?;
@@ -98,6 +99,7 @@ fn animated_gpu_triangles_reach_scene() -> anyhow::Result<()> {
 }
 #[test]
 #[ignore = "requires a wgpu adapter"]
+#[cfg(feature = "cli")]
 fn assembly_morph_is_seekable() -> anyhow::Result<()> {
     let (mut world, _) =
         crate::script::execute(&World::default(), include_str!("../../demo/assembly.js"))?;

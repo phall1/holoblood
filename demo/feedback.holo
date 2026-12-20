@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "size": 4096,
+  "nodes": {
+    "phase": {"op":"state","name":"angle","value":0},
+    "speed": {"op":"input","name":"speed"},
+    "advance": {"op":"add","args":["phase","speed"]},
+    "u": {"op":"u"},
+    "turn": {"op":"const","value":6.283185307179586},
+    "a": {"op":"mul","args":["u","turn"]},
+    "lobes": {"op":"const","value":5},
+    "angle": {"op":"mul","args":["a","lobes"]},
+    "offset": {"op":"add","args":["angle","phase"]},
+    "z": {"op":"cos","args":["offset"]},
+    "base": {"op":"const","value":2},
+    "r": {"op":"add","args":["base","z"]},
+    "s": {"op":"sin","args":["a"]},
+    "c": {"op":"cos","args":["a"]},
+    "x": {"op":"mul","args":["c","r"]},
+    "y": {"op":"mul","args":["s","r"]}
+  },
+  "next": {"angle":"advance"},
+  "outputs": {"x":"x","y":"y","z":"z","phase":"phase"}
+}

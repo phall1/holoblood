@@ -3,35 +3,77 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#05090f">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M20 2 36 11v18L20 38 4 29V11zM4 11l16 9 16-9M20 20v18M12 7v17l8 5 8-5V7' fill='%2305090f' stroke='%236aeaff' stroke-width='2'/%3E%3C/svg%3E">
-  <meta name="description" content="Follow a HoloRune scene from an agent’s Psychoscript transaction to a native GPU viewport, and explore how a billion simulated points become a density map.">
-  <title>HoloRune — Architecture briefing</title>
+  <meta name="theme-color" content="#060d10">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%239ef4da' stroke-width='2'%3E%3Cellipse id='a' cx='20' cy='20' rx='8' ry='19'/%3E%3Cuse href='%23a' transform='rotate(60 20 20)'/%3E%3Cuse href='%23a' transform='rotate(120 20 20)'/%3E%3C/svg%3E">
+  <meta name="description" content="Sculpt a moving curve in the HoloRune Rust and WebAssembly engine. Edit its math, export the graph and explore a billion-point Atlas.">
+  <title>HoloRune — A programmable engine for interactive media</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
+  <script type="module" src="/sound.js"></script>
 </head>
 <body id="top">
 <header class="wrap">
-  <a class="brand" href="#top"><svg viewBox="0 0 36 40" aria-hidden="true"><path d="M18 2 34 11v18l-16 9L2 29V11zM2 11l16 9 16-9M18 20v18M10 7v17l8 5 8-5V7"/></svg>HoloRune</a>
-  <nav aria-label="Briefing"><a href="#architecture">Architecture</a><a href="#scale">Scale</a><a href="#views">Views</a><a href="#agent">Agent API</a></nav>
+  <a class="brand" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(120 20 20)"/></svg>HoloRune</a>
+  <nav aria-label="Explore"><a href="#architecture">Engine</a><a href="#scale">Atlas</a><a href="#views">Gallery</a><a href="#agent">CLI</a></nav>
+  <button id="export" disabled>Export .holo <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></button>
 </header>
 <main>
   <section class="hero" aria-labelledby="title">
-    <img src="/atlas.webp" width="1920" height="1080" alt="HoloRune Atlas globe with simulated geographic data" fetchpriority="high">
-    <div class="wrap">
+    <div class="stage">
       <div class="intro">
-        <div class="kicker">Architecture briefing</div>
-        <h1 id="title">HoloRune</h1>
-        <p>A persistent 3D world an agent can program and a human can explore.</p>
-        <div class="links"><a class="cta" href="#architecture">Trace the system <span>↓</span></a><a href="#scale">Explore 1B points <span>↘</span></a></div>
+        <small id="status" role="status">Loading WebAssembly…</small>
+        <h1 id="title">Holo<i>Rune</i></h1>
+        <p>An engine for turning computation into motion and sound. Edit it as it runs.</p>
+        <a href="#architecture">Inside the engine <span>↓</span></a>
       </div>
-      <a class="caption" href="/atlas.webp">01 / Atlas · Simulation <span>↗</span></a>
+      <div class="scope">
+        <canvas id="glow" aria-hidden="true"></canvas>
+        <canvas id="sculpture" tabindex="0" aria-label="Luminous curve. Drag or use the arrow keys to orbit."></canvas>
+        <small class="hint"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="11" ry="5" transform="rotate(-25 12 12)"/><circle cx="12" cy="12" r="2"/></svg>Drag to orbit</small>
+      </div>
     </div>
+    <div class="deck wrap">
+      <div class="transport">
+        <button id="pause" aria-label="Pause" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
+        <div><small id="index">Form 01 / 03</small><strong id="name">Silk knot</strong></div>
+        <button id="prev" aria-label="Previous form" disabled>‹</button>
+        <button id="forward" aria-label="Next form" disabled>›</button>
+      </div>
+      <div><label for="folds">Folds <output for="folds" id="count">5</output></label><input type="range" id="folds" min="1" max="13" value="5" disabled></div>
+      <div><label for="depth">Amplitude <output for="depth" id="amount">0.62</output></label><input type="range" id="depth" min="0.1" max="0.95" step="0.01" value="0.62" disabled></div>
+      <div><label for="speed">Speed <output for="speed" id="rate">1.0×</output></label><input type="range" id="speed" min="0.1" max="2" step="0.1" value="1" disabled></div>
+      <button id="reset" aria-label="Reset form and view" title="Reset form and view" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg></button>
+    </div>
+    <div class="telemetry wrap"><small id="receipt" aria-live="polite"></small><small id="renderer"></small></div>
   </section>
   <section class="wrap chapter" id="architecture">
-    <div class="kicker">01 &nbsp; / &nbsp; Architecture</div>
-    <h2>From script to screen.</h2>
-    <p class="lede">An agent edits a local session. A native Rune window follows each committed revision. Select a stage to trace the handoff.</p>
+    <div class="kicker">01 &nbsp; / &nbsp; Engine</div>
+    <h2>From equation to light.</h2>
+    <p class="lede">Every strand starts with a graph of math operations. The Rust engine runs locally in WebAssembly. The browser draws the result.</p>
+    <div class="columns sample">
+      <div>
+        <h3>One graph, 4,096 samples</h3>
+        <p>Each sample gets a position <code>u</code> from zero to one. A shared clock moves the curves. On every frame the engine returns two sets of 3D coordinates. The renderer stretches fine threads between them and adds a soft glow.</p>
+        <h3>Edit a running program</h3>
+        <p>Change Folds or Amplitude to replace a single definition. Each operation has an address derived from its parameters and dependencies. Edits check the old address before applying a change. Unaffected computations keep their results. Pause to compare shapes at a fixed instant.</p>
+        <p>Export saves the graph as JSON in a <code>.holo</code> file. Run <code>holo play silk-knot.holo</code> to see the first edge in Rune. Save edits to the file while it runs. Camera angle, playback speed and color belong to the viewer.</p>
+      </div>
+      <div class="source"><div><small>Current program</small><a href="#top">Edit ↑</a></div><pre tabindex="0"><code id="program">Loading graph…</code></pre></div>
+    </div>
+    <div class="columns sample">
+      <div>
+        <h3>Hear the same curve</h3>
+        <p>In this second program, three oscillators draw a curve in space. Mix those same coordinates into a single channel and you get a one-second chord. The moving point follows the playback clock.</p>
+        <div class="legend"><button id="listen" disabled>Play chord ▶</button><a href="/resonance.holo" download>Resonance.holo ↓</a></div>
+        <p id="soundStatus" role="status"></p>
+      </div>
+      <canvas id="resonance" width="960" height="480" aria-label="Projection of three oscillators from the Resonance program"></canvas>
+    </div>
+  </section>
+  <section class="wrap chapter" id="native">
+    <div class="kicker">Native demos &nbsp; / &nbsp; CLI + Rune</div>
+    <h2>Inside a native session.</h2>
+    <p class="lede">The original HoloRune demos use a separate scene workflow. An agent edits a local session with Psychoscript. A native Rune window follows each committed revision. Select a stage to trace the handoff.</p>
     <div class="pipeline" role="group" aria-label="Architecture map">
       <button aria-pressed="true"><svg viewBox="0 0 40 40"><rect x="4" y="7" width="32" height="26" rx="4"/><path d="m10 15 6 5-6 5m10 0h9"/></svg>Agent</button>
       <button aria-pressed="false"><svg viewBox="0 0 40 40"><path d="m13 12-9 8 9 8m14-16 9 8-9 8M23 6l-6 28"/></svg>Psychoscript</button>
@@ -79,6 +121,7 @@
     <h2>Inside the room.</h2>
     <div class="choices" role="group" aria-label="Scene captures">
       <button aria-pressed="true" data-image="room">Rune UI</button>
+      <button aria-pressed="false" data-image="atlas">Atlas</button>
       <button aria-pressed="false" data-image="graph">Graph</button>
       <button aria-pressed="false" data-image="field">Field</button>
       <button aria-pressed="false" data-image="helix">Helix</button>
@@ -89,7 +132,7 @@
     </figure>
   </section>
   <section class="wrap chapter" id="agent">
-    <div class="kicker">04 &nbsp; / &nbsp; Agent API</div>
+    <div class="kicker">04 &nbsp; / &nbsp; Native CLI · Agent API</div>
     <h2>Make an edit.</h2>
     <div class="columns sample">
       <div>
@@ -107,11 +150,11 @@ world.select(<em>"alert"</em>);
 <b>return</b> world.measure(<em>"city.nbo"</em>, <em>"city.dxb"</em>);</code></pre>
       </div>
     </div>
-    <details open><summary>MCP · local agent access</summary><p><code>holo mcp</code> serves one existing session over standard input and output. Tools: guide, script, read, query, inspect, diff, snapshot, restore and preview. Preview returns an inline PNG. Keep plaintext session files in a trusted local directory.</p></details>
+    <details open><summary>MCP · local agent access</summary><p><code>holo mcp</code> accepts an inline .holo program through <code>materialize</code> and returns output statistics and an optional PNG. The separate session tools are guide, script, read, query, inspect, diff, snapshot, restore and preview. Keep plaintext session files in a trusted local directory.</p></details>
     <details><summary>Baku · Blender bridge</summary><p><code>holo baku studio</code> imports evaluated visible triangles, transforms and base colors from a local Baku session named studio. A binary watch stream can update the meshes. Blender keeps ownership of cameras, lights and animation. Reconnect with a full snapshot.</p></details>
     <details><summary>Limits · execution and rendering</summary><p>Psychoscript allows 256 KiB of source, 2 million steps, a 3-second VM timeout and a 64 MiB VM heap. Native calls and GPU work have separate costs.</p><p>A world supports up to 100,000 editable entities within 31 MiB of serialized data. CPU projection budgets 16,384 anchors and 160,000 triangles. GPU compute supports 131,072 particles. Check <code>viewport.truncated</code> and query the underlying data before drawing conclusions.</p></details>
   </section>
 </main>
-<footer class="wrap"><small>HoloRune / Architecture briefing</small><a href="#top">Back to top ↑</a></footer>
+<footer class="wrap"><small>HoloRune / Rust + Wasm</small><a href="#top">Back to top ↑</a></footer>
 </body>
 </html>
