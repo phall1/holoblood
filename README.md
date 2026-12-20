@@ -220,9 +220,29 @@ Ignored tests exercise a GPU and regeneration of a billion simulated points. The
 ## Public briefing
 
 Run `sh web/build.sh` with `wasm32-unknown-unknown` and wasm-bindgen CLI
-0.2.130 to regenerate the browser module, bindings and `resonance.holo`.
+0.2.130 and Node 24 to regenerate the browser module, bindings, gallery
+sources and `resonance.holo`.
 After a native release build use `node web/parity.mjs` (Node 24) to compare
 the two runtimes, then serve `site/` over HTTP for browser testing.
+
+`node web/flights.mjs` checks the daily schedule, wraparound, replay/live
+handoff, gallery source fidelity and Wasm frame timings including output
+transfer. `site/flights.js` builds a `.holo` graph for 1,356 fictional
+departures. Both clocks supply UTC seconds to the same `sample(seconds)`
+interface. Its `lon`, `lat`, `active` and `progress` columns use stable
+schedule order. Only airborne rows have meaningful positions and progress.
+The schedule and renderer stay outside the runtime. A different evaluator
+can implement `load`, `frame` and `exportText`; validate it against the
+same samples before switching. There is no Blood runtime dependency.
+
+Earth loads on demand. WebGL2 draws the surface only when the camera,
+viewport or imagery changes. A separate canvas draws the flights. The
+base image is a 4096×2048 resampling of NASA GIBS BlueMarble_ShadedRelief
+(EPSG:4326, 500m matrix, level 3, July 2004). Zoom requests levels 4–7
+directly from NASA, with four concurrent downloads and 32 resident
+512×512 RGBA tiles (32 MiB plus the base and render targets). Camera
+movement can expose coarser imagery while tiles load. The flat map uses
+Natural Earth 1:110m land polygons, v5.1.2, rounded to 0.001 degrees.
 
 `wrangler.jsonc` serves only `site/` on the Cloudflare custom domain. Verify
 changes locally before a manual `bunx wrangler deploy`. GitHub Actions are

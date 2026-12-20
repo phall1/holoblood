@@ -77,7 +77,7 @@ function webgl(gl) {
       float edge = pow(abs(2.*lane-1.),12.);
       float sheen = pow(.5+.5*cos(38.*u-3.*lane),4.);
       float warm = smoothstep(.33,.93,lane+.22*sin(12.56637*u));
-      vec3 tint = mix(vec3(.105,.75,.82),vec3(1.,.49,.18),warm);
+      vec3 tint = mix(vec3(.88,.22,.28),vec3(1.,.69,.19),warm);
       tint += vec3(.24,.28,.16) * (edge+sheen);
       float strand = .64+.36*cos(87.*lane);
       light = tint * intensity * (.08+.48*depth*depth) * (strand+edge+.5*sheen);
@@ -119,7 +119,7 @@ function ink(ctx) {
     ctx.lineWidth = Math.max(.75,radius/170);
     for (let i = 0; i <= 32; i++) {
       const b = i/32, a = 1-b;
-      ctx.strokeStyle = i < 21 ? "#43eadc" : "#ff9a54";
+      ctx.strokeStyle = i < 21 ? "#ee5371" : "#ffc85b";
       ctx.globalAlpha = i % 16 ? .26 : .72;
       ctx.beginPath();
       for (let j = 0; j < points.length; j += 24) {
@@ -350,6 +350,7 @@ selectOne(".choices button", button => {
   const image = find("figure img");
   image.src = find("figure a").href = `/${name}.webp`;
   image.alt = find("figcaption").textContent = captions[name];
+  find("#capture").dispatchEvent(new CustomEvent("scene", {detail:name}));
 });
 
 find("#copy").addEventListener("click", async event => {
@@ -399,9 +400,9 @@ function draw(counts, width) {
   const peak = Math.log1p(counts.reduce((a, b) => Math.max(a, b), 0));
   for (let i = 0; i < counts.length; i++) {
     const t = Math.log1p(counts[i]) / peak;
-    pixels.data[4*i] = 7 + 248 * t ** 4;
-    pixels.data[4*i + 1] = 20 + 229 * t;
-    pixels.data[4*i + 2] = 37 + 400 * t - 240 * t*t;
+    pixels.data[4*i] = 32 + 223 * Math.min(1,1.55*t);
+    pixels.data[4*i + 1] = 24 + 215 * t*t;
+    pixels.data[4*i + 2] = 28 + 120 * t**4;
     pixels.data[4*i + 3] = 255;
   }
   ctx.putImageData(pixels, 0, 0);

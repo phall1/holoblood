@@ -3,28 +3,76 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#060d10">
+  <meta name="theme-color" content="#f6f2e8">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%239ef4da' stroke-width='2'%3E%3Cellipse id='a' cx='20' cy='20' rx='8' ry='19'/%3E%3Cuse href='%23a' transform='rotate(60 20 20)'/%3E%3Cuse href='%23a' transform='rotate(120 20 20)'/%3E%3C/svg%3E">
-  <meta name="description" content="Sculpt a moving curve in the HoloRune Rust and WebAssembly engine. Edit its math, export the graph and explore a billion-point Atlas.">
+  <meta name="description" content="Explore simulated air traffic over 24 hours, edit moving geometry and hear a mathematical curve. Interactive examples built with HoloRune.">
   <title>HoloRune — A programmable engine for interactive media</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/atlas.css">
+  <script type="module" src="/traffic.js"></script>
+  <script type="module" src="/gallery.js"></script>
   <script defer src="/app.js"></script>
   <script type="module" src="/sound.js"></script>
 </head>
 <body id="top">
 <header class="wrap">
   <a class="brand" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(120 20 20)"/></svg>HoloRune</a>
-  <nav aria-label="Explore"><a href="#architecture">Engine</a><a href="#scale">Atlas</a><a href="#views">Gallery</a><a href="#agent">CLI</a></nav>
-  <button id="export" disabled>Export .holo <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></button>
+  <nav aria-label="Explore"><a href="#flights">Flights</a><a href="#forms">Forms</a><a href="#architecture">Engine</a><a href="#scale">Atlas</a></nav>
+  <a href="#views" class="gallery-link">Gallery &amp; code ↘</a>
 </header>
 <main>
-  <section class="hero" aria-labelledby="title">
+  <section id="flights" class="wrap" aria-labelledby="flight-title">
+    <div class="mast">
+      <div><small>HoloRune / Field study 01</small><h1 id="flight-title">Air traffic<span>.</span></h1></div>
+      <p>One day of simulated flights. Select a plane to follow its route, drag through the last 24 hours or join the simulation at the current time.</p>
+    </div>
+    <div class="chart">
+      <div class="chart-top">
+        <div><strong id="airborne">—</strong> airborne <small>Simulated · Seed 42</small></div>
+        <div class="tools"><button id="flat" aria-pressed="true">Map</button><button id="globe" aria-pressed="false">Earth</button></div>
+        <time id="utc">Loading engine…</time>
+      </div>
+      <div class="map-window" tabindex="0" aria-label="World map. Scroll horizontally on small screens. Select a flight below for keyboard navigation.">
+        <canvas id="earth" hidden></canvas>
+        <canvas id="traffic" aria-label="Simulated flight positions. Select an aircraft to see its route."></canvas>
+        <div id="zoom" hidden><span id="resolution"></span> <button id="overlay" aria-pressed="true">Hide flights</button> <button id="center">Locate</button> <button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button></div>
+      </div>
+      <div class="manifest">
+        <select id="flight" aria-label="Track a simulated flight"></select>
+        <strong id="itinerary"></strong>
+        <span id="journey"></span>
+        <span id="distance"></span>
+      </div>
+    </div>
+    <div class="timestrip">
+      <button id="restart" title="Restart the last 24 hours" aria-label="Restart replay">↺</button>
+      <button id="playback" aria-label="Pause replay">Ⅱ</button>
+      <select id="pace" aria-label="Replay speed">
+        <option value="60">1 min/s</option><option value="600">10 min/s</option>
+        <option value="1800" selected>30 min/s</option><option value="3600">1 hr/s</option>
+      </select>
+      <div class="scrub">
+        <input id="seek" aria-label="Simulation time" type="range" min="0" max="86400" step="1" value="21600">
+        <div><small id="first"></small><small id="mode">Replay</small><small id="last"></small></div>
+      </div>
+      <button id="live" aria-pressed="false">Go live</button>
+    </div>
+    <div class="credit"><span>Fictional schedule · <a href="https://www.naturalearthdata.com/">Natural Earth</a> · <a href="https://earthdata.nasa.gov/gibs">NASA GIBS / Blue Marble</a> · <span id="tip">Select Earth for satellite imagery.</span></span>
+      <button id="flight-export" disabled>Download flight program ↓</button></div>
+    <details><summary>How it works &amp; source</summary>
+      <p>A seeded schedule repeats every UTC day. The same Wasm graph samples 1,356 flights from a timestamp. Replay advances a virtual clock; simulated live follows your device clock at 1×. No airline data is collected. The download contains the trajectory graph. Use UTC seconds since midnight for <code>holo eval flights.holo --time 43200</code>.</p>
+      <p>Earth uses NASA’s Blue Marble shaded relief mosaic. Zooming requests regional imagery from NASA GIBS, down to about 500 m per pixel at the equator. The base map stays available if tiles fail. Imagery is historical.</p>
+      <p><a href="/flights.js">Schedule, graph and clocks ↗</a> &nbsp; <a href="/traffic.js">Map renderer ↗</a> &nbsp; <a href="/earth.js">Earth renderer ↗</a></p>
+    </details>
+  </section>
+  <section id="forms" class="hero" aria-labelledby="title">
     <div class="stage">
       <div class="intro">
         <small id="status" role="status">Loading WebAssembly…</small>
-        <h1 id="title">Holo<i>Rune</i></h1>
+        <h2 id="title">Living <i>forms</i></h2>
         <p>An engine for turning computation into motion and sound. Edit it as it runs.</p>
         <a href="#architecture">Inside the engine <span>↓</span></a>
+        <button id="export" disabled>Export .holo ↓</button>
       </div>
       <div class="scope">
         <canvas id="glow" aria-hidden="true"></canvas>
@@ -58,7 +106,7 @@
         <p>Change Folds or Amplitude to replace a single definition. Each operation has an address derived from its parameters and dependencies. Edits check the old address before applying a change. Unaffected computations keep their results. Pause to compare shapes at a fixed instant.</p>
         <p>Export saves the graph as JSON in a <code>.holo</code> file. Run <code>holo play silk-knot.holo</code> to see the first edge in Rune. Save edits to the file while it runs. Camera angle, playback speed and color belong to the viewer.</p>
       </div>
-      <div class="source"><div><small>Current program</small><a href="#top">Edit ↑</a></div><pre tabindex="0"><code id="program">Loading graph…</code></pre></div>
+      <div class="source"><div><small>Current program</small><a href="#forms">Edit ↑</a></div><pre tabindex="0"><code id="program">Loading graph…</code></pre></div>
     </div>
     <div class="columns sample">
       <div>
@@ -118,7 +166,8 @@
   </section>
   <section class="wrap chapter" id="views">
     <div class="kicker">03 &nbsp; / &nbsp; Native views</div>
-    <h2>Inside the room.</h2>
+    <h2>Gallery &amp; code.</h2>
+    <p>Hover over a capture or select Code to see the script and commands behind it.</p>
     <div class="choices" role="group" aria-label="Scene captures">
       <button aria-pressed="true" data-image="room">Rune UI</button>
       <button aria-pressed="false" data-image="atlas">Atlas</button>
@@ -127,7 +176,14 @@
       <button aria-pressed="false" data-image="helix">Helix</button>
     </div>
     <figure>
-      <a href="/room.webp" aria-label="Open full-resolution capture"><img loading="lazy" src="/room.webp" alt="Rune viewer with inspection panels and timeline"></a>
+      <div id="capture">
+        <a href="/room.webp" aria-label="Open full-resolution capture"><img loading="lazy" src="/room.webp" alt="Rune viewer with inspection panels and timeline"></a>
+        <button id="reveal" aria-controls="listing" aria-expanded="false">Code &lt;/&gt;</button>
+        <div id="listing" hidden>
+          <div><strong id="script-name"></strong><button id="copy-source">Copy</button></div>
+          <pre tabindex="0"><code id="script-source"></code></pre>
+        </div>
+      </div>
       <figcaption aria-live="polite">Rune viewer with inspection panels and timeline</figcaption>
     </figure>
   </section>
