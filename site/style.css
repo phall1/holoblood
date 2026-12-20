@@ -65,7 +65,7 @@ h1 i {font: italic 1.06em/1 "Times New Roman", serif; letter-spacing: -.075em; c
 #reset svg {width: 21px}
 .telemetry {height: 62px; color: var(--muted)}
 .telemetry small {font-size: 10px}
-#architecture pre {max-height: 450px; font-size: 14px; scrollbar-color: #405256 transparent}
+#architecture pre, #equations pre {max-height: 450px; font-size: 14px; scrollbar-color: #405256 transparent}
 .chapter {padding-block: clamp(68px, 7.2vw, 112px); border-top: 1px solid var(--line)}
 h2 {font-size: clamp(42px, 5vw, 76px); letter-spacing: -.06em; margin: 22px 0}
 p {color: var(--muted); font-size: 17px}

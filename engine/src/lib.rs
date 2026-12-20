@@ -55,7 +55,7 @@ pub struct Engine {
     cache: BTreeMap<Key, Buffer>,
     state: Inputs,
     revision: u64,
-    evaluated: usize,
+    evaluated: BTreeSet<Key>,
 }
 
 #[derive(Debug, Serialize)]
@@ -71,7 +71,7 @@ impl Engine {
         self.revision
     }
     pub fn evaluated(&self) -> usize {
-        self.evaluated
+        self.evaluated.len()
     }
     pub fn state(&self) -> &Inputs {
         &self.state
@@ -92,9 +92,16 @@ impl Engine {
             .iter()
             .map(|(id, key)| (id, edit::hex(key)))
             .collect();
+        let recomputed: Vec<_> = c
+            .plan
+            .order
+            .iter()
+            .filter(|id| self.evaluated.contains(&c.plan.keys[*id]))
+            .collect();
         Ok(
             json!({"revision":self.revision,"definitions":keys,"inputs":c.plan.inputs,"clock":c.plan.clock,
-                  "state":self.state,"outputs":c.program.outputs,"evaluated":self.evaluated}),
+                  "state":self.state,"outputs":c.program.outputs,"evaluated":self.evaluated(),
+                  "order":c.plan.order,"recomputed":recomputed}),
         )
     }
     pub fn load_str(&mut self, source: &str) -> Result<Receipt, String> {
@@ -128,7 +135,7 @@ impl Engine {
                     .or_insert(n.value.unwrap());
             }
             self.live = Some(Arc::new(Compiled { program, plan }));
-            self.evaluated = 0;
+            self.evaluated.clear();
         }
         Ok(Receipt {
             revision: self.revision,
@@ -185,7 +192,7 @@ impl Engine {
                 .map(|(slot, id)| (slot.clone(), read(id)[0]))
                 .collect();
         }
-        self.evaluated = frame.dirty.len();
+        self.evaluated = frame.dirty;
         self.cache = frame.values;
         Ok(outputs)
     }
@@ -239,7 +246,7 @@ pub fn guide() -> Value {
     json!({"format":".holo","version":1,"operators_by_arity":ops,
       "nodes":"const(value), data(values of length size), time (seconds), input(name), state(name,value), or op with args referencing node IDs. u is inclusive 0..1, index starts at zero. Scalars broadcast.",
       "cli":"holo eval FILE --inputs '{}' --inspect; --png FILE for x/y/z, --wav FILE for audio. holo live takes one JSON request per line.",
-      "live":["load: revision + program","inspect: definition addresses, state and inputs","patch: edit {expect:{id:address or null},nodes:{id:replacement or null}}","sample: time, inputs, advance (default false)","export: program","checkpoint: current state as initializers"],
+      "live":["load: revision + program","inspect: definition addresses, execution order, recomputed IDs, state and inputs","patch: edit {expect:{id:address or null},nodes:{id:replacement or null}}","sample: time, inputs, advance (default false)","export: program","checkpoint: current state as initializers"],
       "feedback":"next maps every state slot name to a scalar node ID. frame previews; step advances simultaneously after sampling.",
       "limits":{"bytes":1048576,"nodes":512,"outputs":32,"size":1048576,"vector_elements":8388608},
       "example":{"version":1,"size":64,"nodes":{"a":{"op":"u"},"w":{"op":"sin","args":["a"]}},"outputs":{"signal":"w"}}})

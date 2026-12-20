@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "size": 12289,
+  "nodes": {
+    "u":       {"op":"u"},
+    "sweep":   {"op":"const","value":150.79644737231007},
+    "angle":   {"op":"mul","args":["u","sweep"]},
+    "east":    {"op":"cos","args":["angle"]},
+    "north":   {"op":"sin","args":["angle"]},
+    "lobes":   {"op":"const","value":5},
+    "wave":    {"op":"mul","args":["angle","lobes"]},
+    "drift":   {"op":"add","args":["wave","u"]},
+    "phase":   {"op":"state","name":"rotation","value":0},
+    "speed":   {"op":"input","name":"speed"},
+    "advance": {"op":"add","args":["phase","speed"]},
+    "offset":  {"op":"add","args":["drift","phase"]},
+    "z":       {"op":"cos","args":["offset"]},
+    "base":    {"op":"const","value":1.45},
+    "radius":  {"op":"add","args":["base","z"]},
+    "x":       {"op":"mul","args":["east","radius"]},
+    "y":       {"op":"mul","args":["north","radius"]}
+  },
+  "next": {"rotation":"advance"},
+  "outputs": {"x":"x","y":"y","z":"z","phase":"phase"}
+}

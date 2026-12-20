@@ -73,8 +73,11 @@ Aliases are local. A slot name is its running identity. A state read includes
 its initializer in the definition address; `next` describes the separate
 transition. Addresses identify computations, not results or entire histories.
 `changed` and `reused` count new graph aliases by structural match; `removed`
-counts discarded unique addresses. `evaluated` counts actual recomputation
-in the last successful sample. A load validates the whole graph; caching
+counts discarded unique addresses. `inspect.order` lists local IDs in plan
+order. `inspect.recomputed` lists IDs whose address was evaluated in the
+last successful sample, also in plan order. Multiple IDs may share one
+address; `evaluated` counts distinct addresses. A structural change clears
+this trace. Failed samples preserve it. A load validates the whole graph; caching
 applies to evaluation. Cache entries are local to a live instance and depend
 on actual time, slot and input values. Transcendental functions can differ
 slightly across targets. There is no global verification cache.

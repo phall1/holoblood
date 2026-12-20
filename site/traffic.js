@@ -6,7 +6,7 @@ const canvas = el("traffic");
 const ctx = canvas.getContext("2d");
 const paper = document.createElement("canvas");
 const flights = schedule();
-const clock = timeline(() => Date.now()/1000);
+let clock;
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const radians = Math.PI/180;
 const plane = new Path2D("M6 0 Q6 -1 1 -1 L-1 -5 -2 -5 -1 -1 -4 -.6 -5 -2 -6 -2 -5 0 -6 2 -5 2 -4 .6 -1 1 -2 5 -1 5 1 1 Q6 1 6 0");
@@ -331,6 +331,7 @@ async function start() {
   const [engine,polygons]=await Promise.all([createRuntime(),fetch("/land.json").then(r=>r.json())]);
   land=polygons;
   feed=flightFeed(engine,flights);
+  clock=timeline(() => Date.now()/1000);
   if (reduced.matches) clock.toggle();
   new ResizeObserver(()=>{
     resize();
@@ -346,4 +347,9 @@ async function start() {
   reduced.onchange=()=>{if (reduced.matches && clock.read().playing) {clock.toggle();refresh();}};
 }
 
-start().catch(error=>{el("utc").textContent="Flight data unavailable";console.error(error);});
+// Start the replay when the visitor reaches this example.
+new IntersectionObserver(([entry],observer)=>{
+  if (!entry.isIntersecting) return;
+  observer.disconnect();
+  start().catch(error=>{el("utc").textContent="Flight data unavailable";console.error(error);});
+}).observe(el("flights"));

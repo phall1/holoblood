@@ -46,6 +46,46 @@ fn data_flows_between_independent_programs() -> Result<(), String> {
 const LIVE: &str = include_str!("../../demo/feedback.holo");
 
 #[test]
+fn inspection_traces_only_committed_samples() -> Result<(), String> {
+    let mut e = Engine::default();
+    e.load_str(include_str!("../../demo/portrait.holo"))?;
+    let inputs = Inputs::from([("speed".into(), 0.125)]);
+    let initial = e.inspect()?;
+    assert_eq!(initial["recomputed"], json!([]));
+    e.step(0., &inputs)?;
+    assert_eq!(e.inspect()?["recomputed"], initial["order"]);
+    e.frame(0., &inputs)?;
+    let trace = e.inspect()?;
+    let ran = trace["recomputed"].as_array().unwrap();
+    assert!(ran.contains(&json!("phase")));
+    assert!(!ran.contains(&json!("angle")));
+    assert!(e.frame(0., &Inputs::new()).is_err());
+    assert_eq!(e.inspect()?, trace);
+    Ok(())
+}
+
+#[test]
+fn inspection_isolates_an_edit_at_fixed_rotation() -> Result<(), String> {
+    let mut e = Engine::default();
+    e.load_str(include_str!("../../demo/portrait.holo"))?;
+    let inputs = Inputs::from([("speed".into(), 0.125)]);
+    e.frame(0., &inputs)?;
+    let initial = e.inspect()?;
+    e.patch(&json!({"expect":{"lobes":initial["definitions"]["lobes"]},
+                    "nodes":{"lobes":{"op":"const","value":7}}}))?;
+    assert_eq!(e.inspect()?["recomputed"], json!([]));
+    e.frame(0., &inputs)?;
+    let trace = e.inspect()?;
+    let ran = trace["recomputed"].as_array().unwrap();
+    assert_eq!(ran.len(), 8);
+    assert_eq!(ran[0], "lobes");
+    assert!(!ran.contains(&json!("phase")));
+    e.frame(0., &inputs)?;
+    assert_eq!(e.inspect()?["recomputed"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn concurrent_edits_and_portable_branch_point() -> Result<(), String> {
     let mut e = Engine::default();
     e.load_str(LIVE)?;
@@ -101,6 +141,7 @@ fn structural_identity_ignores_aliases_and_checks_changed_inputs() -> Result<(),
     e.frame(0., &inputs)?;
     assert_eq!(e.evaluated(), 2);
     let info = e.inspect()?;
+    assert_eq!(info["recomputed"].as_array().unwrap().len(), 3);
     let renamed = src.replace("\"a\"", "\"new\"");
     assert_eq!(e.load_str(&renamed)?.changed, 0);
     assert_eq!(e.inspect()?["definitions"]["new"], info["definitions"]["a"]);

@@ -1,0 +1,108 @@
+#architecture {width:min(90%,1260px);padding-bottom:30px}
+#architecture .mast p {max-width:490px;font-size:16px}
+#architecture a,#save-portrait,#definition-status {color:var(--cyan)}
+#flight-title {font:normal clamp(50px,6vw,88px)/1 Georgia,serif;margin:5px 0 0;letter-spacing:-.06em}
+#flights {border-top:1px solid var(--ink)}
+#experiment,.plate,.probe-row,.key,#compare,#experiment label {
+  display:flex;align-items:center;gap:16px
+}
+#experiment {margin:0;padding:11px 0;border:0;border-block:1px solid var(--ink);min-width:0}
+#experiment legend {position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+#experiment label {font:14px var(--mono);gap:10px}
+#experiment input {margin:0;width:clamp(80px,11vw,170px)}
+#experiment output {font-size:14px;min-width:2ch}
+#experiment button,#compare button {font:14px var(--mono);padding:8px 12px;border:1px solid var(--line)}
+#experiment button:disabled {opacity:.5;cursor:default}
+#freeze {margin-left:auto;min-width:76px}
+#experiment #pin,#compare [aria-pressed=true] {color:var(--bg);background:var(--ink);border-color:var(--ink)}
+.portrait-grid {display:grid;grid-template-columns:1fr 1fr;background:#faf7ef}
+.wiring,.print {min-width:0;display:flex;flex-direction:column;align-items:center}
+.wiring {border-right:1px solid var(--line)}
+.plate,.key {width:100%;padding:0 4%}
+.plate {justify-content:space-between;height:52px;gap:4px}
+.plate strong {font-weight:500;font-size:18px;letter-spacing:-.035em}
+#diff-summary,.key {font:12px/1.4 var(--mono)}
+#compare {gap:0}
+#compare button {font-size:12px;padding:6px 10px}
+.key {justify-content:center;height:40px;gap:14px;color:var(--muted);flex-wrap:wrap}
+.key span:first-child,.print .key #after-label {color:var(--cyan)}
+.wiring .key span:nth-child(2) {color:#9c4314}
+.print .key #before-label {color:#384038}
+.print[data-layer=before] #after-label,.print[data-layer=after] #before-label {opacity:.42}
+#network,#drawing {width:96%;max-width:clamp(430px,61vh,594px);aspect-ratio:480/396;margin:auto;position:relative}
+#drawing {display:block;height:auto}
+#network svg {width:100%;position:absolute;inset:0;stroke-width:1.55;stroke:#9a9b90}
+#network .hot {stroke:#d84c1c;stroke-width:2}
+#network .direct {stroke-width:3.5}
+#network button {
+  position:absolute;transform:translate(-50%,-50%);border-radius:40px;
+  font:clamp(11px,1.05vw,15px)/1 var(--mono);background:var(--bg);border:1px solid #aba898;
+  padding:8px 10px;white-space:nowrap
+}
+#network button[data-diff=downstream] {border-color:#cc632e;background:#ffe1c6;color:#81300e}
+#network button[data-diff=edited] {background:var(--cyan);color:white;border-color:var(--cyan)}
+#network button[aria-pressed=true],#network button:hover {outline:1px solid var(--ink);outline-offset:3px}
+.probe-row {justify-content:space-between;padding:16px 2%;border-top:1px solid var(--ink)}
+.probe-row code {display:block;color:var(--ink);font-size:14px}
+.probe-row small {color:var(--muted);letter-spacing:.04em}
+.trace {border-top:1px solid var(--line);padding:14px 2%}
+.trace-head,#plan {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.trace-head strong {font-weight:500;font-size:18px}
+.trace-head span {margin-right:auto;font:13px var(--mono)}
+.trace button {border:1px solid var(--line);font:13px var(--mono);padding:7px 10px}
+#plan {gap:5px;margin:14px 0 8px}
+#plan button {padding:6px 7px;font-size:12px}
+#plan [data-ran=true] {background:var(--ink);color:var(--bg)}
+#plan button[aria-pressed=true] {outline:2px solid var(--cyan);outline-offset:1px}
+.trace p {font-size:14px;margin:0}
+.boundary {display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);background:var(--panel)}
+.boundary>div {padding:16px 8%;min-width:0}
+.boundary code,.boundary span {display:block;overflow-wrap:anywhere;font:13px/1.6 var(--mono)}
+.boundary code {margin:5px 0;color:var(--ink)}
+.boundary span {color:var(--muted);font-size:12px}
+.boundary canvas {width:100%;height:36px;display:block}
+#live-source summary {font-size:16px;padding:15px 0}
+#live-source label {gap:12px;font-size:14px}
+#live-source .source {margin-bottom:16px}
+#live-source p {max-width:76ch}
+#live-source a,#save-portrait {text-decoration:underline;text-underline-offset:4px}
+@media(max-width:1050px) {
+  .key {gap:8px;font-size:11px}
+  .probe-row code {font-size:12px}
+  #architecture .mast p {max-width:47%;font-size:15px}
+  #experiment {gap:8px}
+}
+@media(max-width:860px) {
+  .boundary {grid-template-columns:1fr 1fr}
+  .boundary>div {padding:10px}
+  .boundary code,.boundary span {font-size:11px}
+  .portrait-grid {grid-template-columns:1fr}
+  .print {order:-1;border-bottom:1px solid var(--line)}
+  .wiring {border:0}
+  #network,#drawing {max-width:480px}
+  .probe-row {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #experiment {flex-wrap:wrap;justify-content:space-between}
+  #experiment label {width:48%}
+  #experiment input {width:0;flex:1}
+  #freeze {margin:0}
+  #experiment button {font-size:13px}
+}
+@media(max-width:700px) {
+  .trace-head span {font-size:11px}
+  .trace-head strong {font-size:15px}
+  #architecture .mast p {max-width:none;font-size:14px}
+  #architecture .mast small {display:block;font-size:10px}
+  .plate strong {font-size:16px}
+  .plate {height:44px}
+  #compare button {font-size:11px;padding:6px 7px}
+  .key {font-size:10px;gap:4px 8px;align-content:center}
+  #experiment label {font-size:12px;gap:4px}
+  #experiment button {padding:8px}
+  #experiment output {font-size:12px}
+  #network button {font-size:clamp(9px,2.55vw,12px);padding:6px 7px}
+  #diff-summary {font-size:11px}
+  .probe-row small {font-size:9px;letter-spacing:0}
+  .probe-row code {font-size:11px;overflow-wrap:anywhere}
+  #live-source .source>div {padding:10px}
+  #live-source label {gap:4px}
+}

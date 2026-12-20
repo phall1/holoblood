@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f2e8">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%239ef4da' stroke-width='2'%3E%3Cellipse id='a' cx='20' cy='20' rx='8' ry='19'/%3E%3Cuse href='%23a' transform='rotate(60 20 20)'/%3E%3Cuse href='%23a' transform='rotate(120 20 20)'/%3E%3C/svg%3E">
-  <meta name="description" content="Explore simulated air traffic over 24 hours, edit moving geometry and hear a mathematical curve. Interactive examples built with HoloRune.">
-  <title>HoloRune — A programmable engine for interactive media</title>
+  <meta name="description" content="Edit a running HoloRune program. Trace its dependencies, compare two outputs at the same instant, and take the executable graph with you.">
+  <title>HoloRune — Inside a running program</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/atlas.css">
+  <link rel="stylesheet" href="/portrait.css">
+  <script type="module" src="/portrait.js"></script>
   <script type="module" src="/traffic.js"></script>
   <script type="module" src="/gallery.js"></script>
   <script defer src="/app.js"></script>
@@ -17,13 +19,77 @@
 <body id="top">
 <header class="wrap">
   <a class="brand" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(120 20 20)"/></svg>HoloRune</a>
-  <nav aria-label="Explore"><a href="#flights">Flights</a><a href="#forms">Forms</a><a href="#architecture">Engine</a><a href="#scale">Atlas</a></nav>
+  <nav aria-label="Explore"><a href="#architecture">Engine</a><a href="#flights">Flights</a><a href="#forms">Forms</a><a href="#scale">Atlas</a><a href="#agent">CLI</a></nav>
   <a href="#views" class="gallery-link">Gallery &amp; code ↘</a>
 </header>
 <main>
+  <section id="architecture" class="wrap" aria-labelledby="portrait-title">
+    <div class="mast">
+      <div><small>Inside the engine · Live visual diff</small><h1 id="portrait-title">HoloRune<span>.</span></h1></div>
+      <p>An embeddable engine for turning computation into interactive media. Change a definition below. Follow the edit through the graph and into the drawing.</p>
+    </div>
+    <fieldset id="experiment" disabled>
+      <legend>Live program controls</legend>
+      <label>Petals <input type="range" min="2" max="12" value="7" id="petals"><output for="petals" id="petal-count">7</output></label>
+      <label>Radius <input type="range" min="105" max="225" value="145" id="core-radius"><output for="core-radius" id="radius-count">1.45</output></label>
+      <button id="freeze">Pause</button>
+      <button id="pin" title="Use the current graph as the comparison baseline">Set as before</button>
+      <button id="undo-portrait">Revert</button>
+    </fieldset>
+    <div class="portrait-grid">
+      <div class="wiring">
+        <div class="plate"><strong>Definitions</strong><span id="diff-summary" role="status">Loading HoloRune…</span></div>
+        <div id="network" aria-label="Program dependencies. Select a definition to inspect it." role="group">
+          <svg viewBox="0 0 480 396" aria-hidden="true"></svg>
+        </div>
+        <div class="key"><span>● Edited</span><span>◉ Downstream</span><span>○ Unchanged</span><span>┄ Next step</span></div>
+      </div>
+      <div class="print">
+        <div class="plate"><strong>Output</strong>
+          <div id="compare" role="group" aria-label="Output comparison">
+            <button aria-pressed="false" data-layer="before">Before</button>
+            <button aria-pressed="true" data-layer="both">Overlay</button>
+            <button aria-pressed="false" data-layer="after">After</button>
+          </div>
+        </div>
+        <canvas id="drawing" aria-label="Overlaid curves from two HoloRune programs sharing the same rotation"></canvas>
+        <div class="key"><span id="before-label"></span><span id="after-label"></span></div>
+      </div>
+    </div>
+    <div class="probe-row">
+      <div><small>Definition · <span id="definition-status"></span></small><code id="expression"></code></div>
+      <div><small>Address · before → after</small><code id="addresses"></code></div>
+      <div><small>State · rotation</small><code id="rotation"></code></div>
+      <div><small>Last edit · same frame</small><code id="recomputed"></code></div>
+    </div>
+    <div class="trace">
+      <div class="trace-head">
+        <strong>Execution order</strong>
+        <span id="trace-count"></span>
+        <button id="single-step">Step once</button><button id="repeat">Repeat frame</button>
+      </div>
+      <div id="plan" role="group" aria-label="After program, in compiler order"></div>
+      <p>Filled names ran in the latest frame. The rest came from cache. Step once to advance rotation, then repeat the frame to see what the engine can reuse.</p>
+    </div>
+    <div class="boundary" aria-label="Live path through the library">
+      <div><small>Host → Wasm</small><code id="host-input"></code><span id="revision"></span></div>
+      <div><small>Plan::compile</small><code id="plan-position"></code><span id="read-set"></span></div>
+      <div><small>Frame::compute</small><code id="cache-result"></code><span id="state-write"></span></div>
+      <div><small>Outputs → Canvas</small><code id="binding"></code><canvas id="signals" width="480" height="74" aria-label="The first turn of the after program’s x and y outputs"></canvas></div>
+    </div>
+    <details id="live-source">
+      <summary>Inspect the running programs &amp; download</summary>
+      <p>The host sends a speed to two copies of <code>portrait.holo</code>. The Rust core runs in WebAssembly. Each step returns coordinates, then updates the rotation slot. The browser draws the coordinates as lines. Both copies keep the same rotation through edits.</p>
+      <p>Each address includes the operation and its dependencies. Editing a constant changes addresses downstream. The last edit count measures work immediately after the patch, with rotation held still. The dashed connection writes state for the next step.</p>
+      <p>The wiring is a second HoloRune program. The viewer supplies node locations and reads dependencies from the running program. HoloRune computes the curves connecting them. <a href="/portrait.js">Viewer source ↗</a> · <a href="/diagram.js">Graph source ↗</a></p>
+      <div class="source"><div><label>Source <select id="which-source"><option value="after">After</option><option value="before">Before</option><option value="edit">Last patch</option><option value="diagram">Wiring</option></select></label>
+        <button id="save-portrait">Download</button></div><pre tabindex="0"><code id="portrait-code"></code></pre></div>
+      <p>Run the downloaded curve locally: <code>holo play after.holo --inputs '{"speed":0.01}'</code>. The program starts with its original rotation. A patch is an address-checked edit to its preceding revision.</p>
+    </details>
+  </section>
   <section id="flights" class="wrap" aria-labelledby="flight-title">
     <div class="mast">
-      <div><small>HoloRune / Field study 01</small><h1 id="flight-title">Air traffic<span>.</span></h1></div>
+      <div><small>HoloRune / Field study 01</small><h2 id="flight-title">Air traffic<span>.</span></h2></div>
       <p>One day of simulated flights. Select a plane to follow its route, drag through the last 24 hours or join the simulation at the current time.</p>
     </div>
     <div class="chart">
@@ -71,7 +137,7 @@
         <small id="status" role="status">Loading WebAssembly…</small>
         <h2 id="title">Living <i>forms</i></h2>
         <p>An engine for turning computation into motion and sound. Edit it as it runs.</p>
-        <a href="#architecture">Inside the engine <span>↓</span></a>
+        <a href="#equations">Inside the curve <span>↓</span></a>
         <button id="export" disabled>Export .holo ↓</button>
       </div>
       <div class="scope">
@@ -94,7 +160,7 @@
     </div>
     <div class="telemetry wrap"><small id="receipt" aria-live="polite"></small><small id="renderer"></small></div>
   </section>
-  <section class="wrap chapter" id="architecture">
+  <section class="wrap chapter" id="equations">
     <div class="kicker">01 &nbsp; / &nbsp; Engine</div>
     <h2>From equation to light.</h2>
     <p class="lede">Every strand starts with a graph of math operations. The Rust engine runs locally in WebAssembly. The browser draws the result.</p>

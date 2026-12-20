@@ -4,7 +4,15 @@ HoloRune is an embeddable engine for turning computation into interactive media.
 An agent or host supplies a numeric program, time and inputs. The host chooses
 how to use its outputs. The same signals can drive geometry, audio or another computation.
 
-[Live Wasm examples, sound and billion-point map](https://holorune.phall.io)
+[Explore a running graph and its visual diff](https://holorune.phall.io)
+
+The homepage runs two copies of [portrait.holo](demo/portrait.holo) in
+lockstep. Change a constant to compare definition addresses and shapes at
+the same rotation. The execution strip uses the core's `inspect` trace:
+step once to see the state-dependent work, then repeat to see cache reuse.
+The viewer maps node names to positions and builds a second numeric program
+from `args` and `next` to draw the connections. Expand **Inspect the running
+programs** to download either curve, the latest patch or the wiring.
 
 ## Run a portable program
 
@@ -12,6 +20,7 @@ how to use its outputs. The same signals can drive geometry, audio or another co
 cargo gc build --locked --release --bin holo
 export PATH="$PWD/target/release:$PATH"
 holo describe artifact
+holo play demo/portrait.holo --inputs '{"speed":0.012}'
 holo eval demo/orbit.holo --inspect --png orbit.png
 holo eval demo/bloom.holo --png bloom.png
 holo eval demo/resonance.holo --wav chord.wav --png chord.png
@@ -221,7 +230,7 @@ Ignored tests exercise a GPU and regeneration of a billion simulated points. The
 
 Run `sh web/build.sh` with `wasm32-unknown-unknown` and wasm-bindgen CLI
 0.2.130 and Node 24 to regenerate the browser module, bindings, gallery
-sources and `resonance.holo`.
+sources, `portrait.holo` and `resonance.holo`.
 After a native release build use `node web/parity.mjs` (Node 24) to compare
 the two runtimes, then serve `site/` over HTTP for browser testing.
 
