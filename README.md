@@ -191,7 +191,9 @@ base coils) and `input.NCSX_c09r00_halfTeslaTF` plasma boundary modes (136
 modes) from SIMSOPT commit
 `81436b4f7c655a4099eadadb168b7cc27923e555`. Three field periods and
 stellarator symmetry give 18 coils. Coil-pack sections are illustrative
-rectangles and the plasma boundary is not the vacuum vessel.
+rectangles and the plasma boundary is not the vacuum vessel. `site/ncsx.js`
+builds the same mesh client-side for an interactive WebGL2 viewer on the
+public site.
 
 Use separate sessions for independent scenes. `layout --steps 48` computes a deterministic 3D force layout, preserving atlas coordinates; add `--planar` for XY. `measure A B` reports atlas center distances and great-circle metrics for globe use. `slice x -0.4 0.4` clips visible triangle meshes and hides outside nodes; `explode 1.5` separates parts. Snapshot before editing geometry.
 

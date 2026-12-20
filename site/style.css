@@ -119,6 +119,16 @@ summary::-webkit-details-marker {display: none}
 summary::after {content: "+"; float: right; color: var(--cyan)}
 details[open] summary::after {content: "−"}
 footer {border-top: 1px solid var(--line); padding-block: 32px; color: var(--muted)}
+.ncsx-frame {position:relative; aspect-ratio:16/10; overflow:hidden; border:1px solid var(--line); border-radius:10px; background:radial-gradient(ellipse 65% 65% at 50% 45%, #10262c, #081116 55%, #050b0e)}
+#ncsx-canvas, #ncsx-fallback {position:absolute; inset:0; width:100%; height:100%; display:block}
+#ncsx-canvas[hidden], #ncsx-fallback[hidden] {display:none}
+#ncsx-canvas {cursor:grab; touch-action:none}
+#ncsx-canvas:active {cursor:grabbing}
+.ncsx-frame .hint {bottom:44px; right:20px; color:#a9c2c7; letter-spacing:.04em}
+.ncsx-readout {position:absolute; left:0; right:0; bottom:0; display:flex; flex-wrap:wrap; gap:4px 18px; justify-content:space-between; padding:26px 18px 12px; font:12px/1.4 var(--mono); color:#d4e4e6; background:linear-gradient(transparent, #04090beb 55%); pointer-events:none}
+.ncsx-readout span:last-child {color:#9ef4da}
+#ncsx a, #copy-ncsx {color:var(--cyan); text-decoration:underline; text-underline-offset:4px}
+#ncsx pre {margin:0}
 @media (max-width: 950px) {
   .wrap {width: 90%}
   .pipeline {gap: 20px}
@@ -163,6 +173,9 @@ footer {border-top: 1px solid var(--line); padding-block: 32px; color: var(--mut
   .choices button {padding: 8px 2%; font-size: 13px}
   pre {padding: 16px; font-size: clamp(11px,3.2vw,16px); white-space: pre-wrap}
   footer {font-size: 13px}
+  .ncsx-frame .hint {display: none}
+  .ncsx-readout {font-size: 10px; padding: 18px 12px 10px}
+  .ncsx-readout span:nth-child(2) {display: none}
 }
 @media (max-width: 370px) {
   .choices {flex-wrap: wrap}
