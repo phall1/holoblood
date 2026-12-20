@@ -957,6 +957,7 @@ dependencies = [
  "base64",
  "bytemuck",
  "clap",
+ "flate2",
  "font8x8",
  "glam",
  "png 0.18.1",

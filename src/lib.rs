@@ -4,6 +4,7 @@ pub mod baku;
 pub mod canvas;
 pub mod charts;
 pub mod compute;
+pub mod density;
 pub mod feed;
 pub mod gpu;
 pub mod instruments;

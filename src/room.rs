@@ -1,5 +1,6 @@
 //! Native, read-only session viewer. Controls affect this window only.
 use crate::{
+    density::Cell,
     gpu::Painter,
     model::{Camera, World},
     scene::{self, Scene},
@@ -20,6 +21,8 @@ mod ui;
 mod views;
 
 const STAGE: u32 = 1;
+const GLOBE_RADIUS: f32 = 1.;
+const MIN_ALTITUDE: f32 = 0.004;
 const REFRESH: Duration = Duration::from_millis(250);
 
 pub fn run(root: PathBuf, name: String) -> Result<()> {
@@ -94,13 +97,29 @@ struct Projection {
 }
 
 impl Projection {
-    fn pick(&self, x: f32, y: f32) -> Option<String> {
+    fn pick_cell(&self, x: f32, y: f32) -> Option<Cell> {
+        self.scene
+            .density
+            .as_ref()?
+            .pick(x * self.scale, y * self.scale)
+    }
+
+    fn pick(&self, x: f32, y: f32, world: &World) -> Option<String> {
         self.scene
             .points
             .iter()
             .rev()
             .map(|(id, px, py)| (id, (px / self.scale - x).hypot(py / self.scale - y)))
             .filter(|(_, distance)| *distance <= 16.)
+            // A shell, ring or path origin often lies at the globe center.
+            // Only visible markers get first refusal over the density map.
+            .filter(|(id, _)| {
+                self.scene.density.is_none()
+                    || world
+                        .entities
+                        .get(*id)
+                        .is_some_and(|e| matches!(e.kind.as_str(), "node" | "track" | "panel"))
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id.clone())
     }
@@ -195,13 +214,15 @@ struct Room {
     last_tick: Option<f64>,
     resume: f64,
     orbit: Option<[f32; 2]>,
+    cell: Option<Cell>,
     labels: bool,
     page: usize,
     projection: RefCell<Option<Projection>>,
 }
 
 impl Room {
-    fn new(name: String, world: World, updates: Receiver<Result<World>>) -> Self {
+    fn new(name: String, mut world: World, updates: Receiver<Result<World>>) -> Self {
+        constrain_camera(&mut world);
         Self {
             name,
             remote: Controls::from(&world),
@@ -215,13 +236,15 @@ impl Room {
             last_tick: None,
             resume: 1.,
             orbit: None,
+            cell: None,
             labels: true,
             page: 0,
             projection: RefCell::default(),
         }
     }
 
-    fn merge(&mut self, next: World) {
+    fn merge(&mut self, mut next: World) {
+        constrain_camera(&mut next);
         let old = std::mem::replace(&mut self.remote, Controls::from(&next));
         let same_session_view =
             old.view == self.remote.view && self.meridian.is_some() == views::is_meridian(&next);
@@ -245,6 +268,13 @@ impl Room {
         if old.speed == self.remote.speed {
             next.speed = self.world.speed;
         }
+        self.cell = match (&next.density, self.cell, &next.selected) {
+            (Some(layer), Some(cell), None) if self.world.view == next.view => {
+                Some(layer.grid.cell(cell.lon, cell.lat))
+            }
+            _ => None,
+        };
+        constrain_camera(&mut next);
         self.world = next;
     }
 
@@ -296,12 +326,14 @@ impl Room {
     }
 
     fn zoom(&mut self, amount: f32) {
-        let distance = &mut self.world.camera.distance;
-        *distance = (*distance * amount.exp()).clamp(0.01, 1e7);
+        let globe = self.world.atlas_density().is_some();
+        let camera = &mut self.world.camera;
+        camera.distance = zoom_distance(camera.distance, amount, globe);
     }
 
     fn reset_camera(&mut self) {
         self.world.camera.clone_from(&self.home);
+        constrain_camera(&mut self.world);
     }
 
     fn reverse(&mut self) {
@@ -325,8 +357,24 @@ impl Room {
         tx.instant();
     }
 
+    fn select(&mut self, id: Option<String>) {
+        self.world.selected = id;
+        self.cell = None;
+    }
+
+    fn inspect(&mut self, x: f32, y: f32) {
+        let projection = self.projection.get_mut().as_ref();
+        self.world.selected = projection.and_then(|p| p.pick(x, y, &self.world));
+        self.cell = if self.world.selected.is_none() {
+            projection.and_then(|p| p.pick_cell(x, y))
+        } else {
+            None
+        };
+    }
+
     fn drag(&mut self, d: &mut Drag, tx: &mut Tx) {
         tx.instant();
+        let globe = self.world.atlas_density().is_some();
         let camera = &mut self.world.camera;
         if d.phase == Phase::Down {
             self.orbit = Some([camera.yaw, camera.pitch]);
@@ -342,17 +390,35 @@ impl Room {
             camera.yaw = yaw;
             camera.pitch = pitch;
             if d.phase == Phase::Up && !d.cancelled() {
-                self.world.selected = self
-                    .projection
-                    .borrow()
-                    .as_ref()
-                    .and_then(|p| p.pick(d.x, d.y));
+                self.inspect(d.x, d.y);
             }
             return;
         }
-        camera.yaw = yaw - d.dx * 0.008;
-        camera.pitch = (pitch + d.dy * 0.008).clamp(-1.54, 1.54);
+        let rate = if globe {
+            // Match surface motion at the screen center to the pointer.
+            ((camera.distance - GLOBE_RADIUS) / (1.225 * d.w.min(d.h).max(1.))).min(0.008)
+        } else {
+            0.008
+        };
+        camera.yaw = yaw - d.dx * rate;
+        camera.pitch = (pitch + d.dy * rate).clamp(-1.54, 1.54);
     }
+}
+
+fn constrain_camera(world: &mut World) {
+    if world.atlas_density().is_some() {
+        world.camera.distance = world.camera.distance.max(GLOBE_RADIUS + MIN_ALTITUDE);
+    }
+}
+
+fn zoom_distance(distance: f32, amount: f32, globe: bool) -> f32 {
+    let (radius, minimum) = if globe {
+        (GLOBE_RADIUS, MIN_ALTITUDE)
+    } else {
+        (0., 0.01)
+    };
+    let altitude = (distance - radius).max(minimum);
+    radius + (altitude * amount.exp()).clamp(minimum, 1e7 - radius)
 }
 
 fn poll(s: &mut Room, t: f64, tx: &mut Tx) -> bool {
@@ -373,7 +439,7 @@ fn key(s: &mut Room, event: &KeyEvent, _: &mut Tx) -> bool {
     match &event.key {
         Key::Text(k) if k == " " => s.toggle(),
         Key::Text(k) if k == "r" => s.reset_camera(),
-        Key::Escape => s.world.selected = None,
+        Key::Escape => s.select(None),
         Key::Left => s.world.time -= 1.,
         Key::Right => s.world.time += 1.,
         _ => return false,

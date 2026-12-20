@@ -55,6 +55,73 @@ fn click(rt: &mut Runtime<Room>, key: &str) {
     rt.frame(0.);
 }
 
+#[test]
+fn density_counts_keep_all_digits() {
+    assert_eq!(ui::grouped(0), "0");
+    assert_eq!(ui::grouped(123_456), "123,456");
+    assert_eq!(ui::grouped(1_000_000_000), "1,000,000,000");
+}
+
+#[test]
+fn density_click_at_retina_scale_and_close_zoom() {
+    let density = crate::density::Density::ingest(
+        &b"0.08,0.08\n0.09,0.09\n"[..],
+        false,
+        "fixture".into(),
+        "observed".into(),
+    )
+    .unwrap();
+    let mut world = World {
+        density: Some(density),
+        ..World::default()
+    };
+    world.camera.pitch = 0.08_f32.to_radians();
+    world.camera.yaw = world.camera.pitch;
+    world.camera.distance = 1.5;
+    world.entities.insert(
+        "earth".into(),
+        Entity {
+            kind: "globe".into(),
+            ..Entity::default()
+        },
+    );
+    let (_send, recv) = mpsc::channel();
+    let room = Room::new("atlas".into(), world, recv);
+    let mut rt = Runtime::new(room, ui::view, (920., 600.), Env::new(true, 2.));
+    rt.frame(0.);
+    click(&mut rt, "stage");
+    assert_eq!(rt.state.cell.unwrap().count, 2);
+    click(&mut rt, "clear");
+    assert!(rt.state.cell.is_none());
+    rt.update(|s, _| {
+        s.world.entities.extend(sample().entities);
+        s.world.entities.get_mut("hub").unwrap().position = [0., 0., 1.01];
+    });
+    rt.frame(0.);
+    click(&mut rt, "stage");
+    assert_eq!(rt.state.world.selected.as_deref(), Some("hub"));
+    assert!(rt.state.cell.is_none());
+    rt.state.zoom(-100.);
+    assert_eq!(rt.state.world.camera.distance, 1.004);
+    rt.update(|s, _| s.zoom(0.18));
+    rt.frame(0.1);
+    assert!((1.004..1.005).contains(&rt.state.world.camera.distance));
+    let (x, y) = rt.find("stage").unwrap();
+    let yaw = rt.state.world.camera.yaw;
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 60., y);
+    rt.pointer_up(x + 60., y);
+    rt.frame(0.016);
+    let moved = yaw - rt.state.world.camera.yaw;
+    assert!((0.0001..0.001).contains(&moved), "unexpected orbit {moved}");
+    rt.state.switch_view("graph");
+    rt.state.zoom(-100.);
+    assert_eq!(rt.state.world.camera.distance, 0.01);
+    rt.state.switch_view("atlas");
+    assert_eq!(rt.state.world.camera.distance, 1.004);
+}
+
 fn meridian() -> World {
     crate::script::execute(&World::default(), include_str!("../../demo/room.js"))
         .unwrap()

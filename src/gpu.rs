@@ -8,6 +8,7 @@ const OUTPUT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 const LEVELS: usize = 4;
 
 pub struct Painter {
+    density: Option<crate::density::gpu::Map>,
     simulation: Option<crate::compute::Simulation>,
     geometry: wgpu::RenderPipeline,
     reduce: wgpu::RenderPipeline,
@@ -171,6 +172,7 @@ impl Painter {
             frame: None,
             vertices: None,
             simulation: None,
+            density: None,
         }
     }
 
@@ -218,14 +220,13 @@ impl Painter {
         {
             self.frame = Some(self.allocate(device, width, height));
         }
+        self.prepare_layers(device, queue, encoder, scene);
         let frame = self.frame.as_ref().unwrap();
-        if !scene.clouds.is_empty() {
-            self.simulation
-                .get_or_insert_with(|| crate::compute::Simulation::new(device))
-                .prepare(device, queue, encoder, &scene.clouds);
-        }
         {
             let mut pass = begin(encoder, &frame.samples, Some(&frame.scene));
+            if let Some(map) = &self.density {
+                map.draw(&mut pass);
+            }
             pass.set_pipeline(&self.geometry);
             if !scene.clouds.is_empty() {
                 self.simulation.as_ref().unwrap().draw(&mut pass);
@@ -251,9 +252,34 @@ impl Painter {
                 pass.draw(0..scene.vertices.len() as u32, 0..1);
             }
         }
+        Self::bloom(frame, encoder, &self.reduce);
+    }
+
+    fn prepare_layers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+    ) {
+        if let Some(layer) = &scene.density {
+            self.density
+                .get_or_insert_with(|| crate::density::gpu::Map::new(device))
+                .prepare(device, queue, layer);
+        } else {
+            self.density = None;
+        }
+        if !scene.clouds.is_empty() {
+            self.simulation
+                .get_or_insert_with(|| crate::compute::Simulation::new(device))
+                .prepare(device, queue, encoder, &scene.clouds);
+        }
+    }
+
+    fn bloom(frame: &Frame, encoder: &mut wgpu::CommandEncoder, reduce: &wgpu::RenderPipeline) {
         for (view, group) in &frame.pyramid {
             let mut pass = begin(encoder, view, None);
-            pass.set_pipeline(&self.reduce);
+            pass.set_pipeline(reduce);
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
         }

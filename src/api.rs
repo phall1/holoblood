@@ -18,6 +18,7 @@ pub fn guide() -> Value {
         "motion":crate::motion::GUIDE,
         "compute":crate::compute::GUIDE,
         "charts":crate::charts::GUIDE,
+        "density":crate::density::GUIDE,
         "baku":baku::GUIDE,
         "views":model::VIEWS,
         "kinds":model::KINDS,
@@ -28,6 +29,15 @@ pub fn guide() -> Value {
         "geometry":"mesh data.points triangle triples; path data.points polyline; track data.samples ordered [seconds,x,y,z]; data.graph_position [x,y,z] for graph layout.",
         "transaction":"Read current session, run one isolated program, validate, compare revision and commit atomically. Use snapshot before larger edits. restore previous undoes one change."
     })
+}
+
+/// Agent inspection returns the layer metadata without copying a full binary grid into the VM.
+pub fn describe_world(world: &World) -> Value {
+    let mut value = json!({"entities":world.entities,"camera":world.camera,"selected":world.selected,"view":world.view,"revision":world.revision,"time":world.time,"speed":world.speed});
+    if let Some(d) = &world.density {
+        value["density"] = d.summary();
+    }
+    value
 }
 
 pub fn apply(store: &Store, name: &str, code: &str, dry_run: bool) -> Result<Value> {
@@ -54,11 +64,17 @@ pub fn check_size(width: u32, height: u32) -> Result<()> {
 }
 
 pub fn preview(world: &World, width: u32, height: u32) -> Result<Vec<u8>> {
+    png_frame(world, width, height, true)
+}
+
+pub fn png_frame(world: &World, width: u32, height: u32, labels: bool) -> Result<Vec<u8>> {
     check_size(width, height)?;
     model::validate(world)?;
     let scene = scene::build(world, width, height);
     let mut pixels = gpu::render(&scene, width, height)?;
-    overlay::paint(&mut pixels, width, height, world, &scene);
+    if labels {
+        overlay::paint(&mut pixels, width, height, world, &scene);
+    }
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgba);

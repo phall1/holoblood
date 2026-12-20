@@ -236,7 +236,9 @@ fn invoke(store: &Store, session: &str, call: Call) -> Result<Value> {
         Call::Preview(frame) => preview(store, session, frame),
         Call::Guide {} => Ok(text(api::guide())),
         Call::Script { code, dry_run } => api::apply(store, session, &code, dry_run).map(text),
-        Call::Read {} => store.load(session).map(|world| text(json!(world))),
+        Call::Read {} => store
+            .load(session)
+            .map(|world| text(api::describe_world(&world))),
         Call::Snapshot { key } => store
             .snapshot(session, &key)
             .map(|()| text(json!({"snapshot":key}))),

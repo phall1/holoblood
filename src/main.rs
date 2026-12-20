@@ -33,6 +33,22 @@ enum Command {
     Edit(Edit),
     #[command(flatten)]
     Readout(Readout),
+    /// Count lon,lat CSV or little-endian f32 pairs into a fresh atlas.
+    Density {
+        #[arg(default_value = "-")]
+        file: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long, default_value = "observed")]
+        status: String,
+        #[arg(long)]
+        binary: bool,
+    },
+    /// Read one full-resolution cell in degrees.
+    #[command(allow_negative_numbers = true)]
+    Cell { lon: f64, lat: f64 },
+    /// Reconstruct a simulated node by zero-based ID.
+    Locate { id: u32 },
     /// Run the live native Rune viewer.
     Show,
     /// Capture the full Rune application including the inspector.
@@ -54,7 +70,12 @@ enum Sessions {
     Open,
     List,
     /// Create the Situation Room demo in a fresh session.
-    Demo,
+    Demo {
+        #[arg(long)]
+        nodes: Option<u32>,
+        #[arg(long, default_value_t = 42, requires = "nodes")]
+        seed: u32,
+    },
     Snapshot {
         key: String,
     },
@@ -156,6 +177,9 @@ enum Readout {
     Export,
     /// Save a GPU-rendered PNG.
     Render {
+        /// Omit the screen-space labels and header.
+        #[arg(long)]
+        clean: bool,
         file: PathBuf,
         #[command(flatten)]
         frame: Frame,
@@ -206,10 +230,7 @@ fn sessions(store: &Store, name: &str, cmd: Sessions) -> Result<Value> {
     match cmd {
         Sessions::Open => open(store, name)?,
         Sessions::List => return Ok(json!(store.list()?)),
-        Sessions::Demo => {
-            let (world, _) = script::execute(&World::default(), include_str!("../demo/room.js"))?;
-            store.create(name, &world)?;
-        }
+        Sessions::Demo { nodes, seed } => return demo(store, name, nodes, seed),
         Sessions::Snapshot { key } => store.snapshot(name, &key)?,
         Sessions::Restore { key } => return Ok(summary(name, &store.restore(name, &key)?)),
         Sessions::Branch { name: dest, from } => return branch(store, name, &dest, from),
@@ -267,9 +288,9 @@ fn frame_world(store: &Store, name: &str, f: &Frame) -> Result<World> {
     Ok(w)
 }
 
-fn render(store: &Store, name: &str, file: PathBuf, f: Frame) -> Result<Value> {
+fn render(store: &Store, name: &str, file: PathBuf, f: Frame, clean: bool) -> Result<Value> {
     let w = frame_world(store, name, &f)?;
-    let bytes = api::preview(&w, f.width, f.height)?;
+    let bytes = api::png_frame(&w, f.width, f.height, !clean)?;
     let mut out = fs::File::create_new(&file).context("choose a new PNG path")?;
     out.write_all(&bytes)?;
     Ok(json!({"file":file,"revision":w.revision,"width":f.width,"height":f.height,"time":w.time}))
@@ -299,7 +320,7 @@ fn readout(store: &Store, name: &str, cmd: Readout) -> Result<Value> {
                 f.height,
             ))
         }
-        Readout::Render { file, frame } => render(store, name, file, frame),
+        Readout::Render { file, frame, clean } => render(store, name, file, frame, clean),
         Readout::Query { filter } => {
             analysis::query(&store.load(name)?, &serde_json::from_str(&filter)?)
         }
@@ -346,10 +367,80 @@ fn watch(store: &Store, name: &str, once: bool) -> Result<()> {
     }
 }
 
+fn demo(store: &Store, name: &str, nodes: Option<u32>, seed: u32) -> Result<Value> {
+    let (mut world, _) = script::execute(&World::default(), include_str!("../demo/room.js"))?;
+    let start = std::time::Instant::now();
+    if let Some(count) = nodes {
+        world.density = Some(holorune::density::Density::synthetic(count, seed)?);
+        world
+            .entities
+            .get_mut("earth")
+            .context("missing globe")?
+            .data = json!({"land":false});
+        world.selected = None;
+    }
+    save_atlas(store, name, &world, start)
+}
+
+fn save_atlas(store: &Store, name: &str, w: &World, start: std::time::Instant) -> Result<Value> {
+    let elapsed = start.elapsed().as_secs_f64();
+    store.create(name, w)?;
+    let mut report = summary(name, w);
+    if let Some(d) = &w.density {
+        report["density"] = d.summary();
+        report["aggregation_seconds"] = json!(elapsed);
+    }
+    Ok(report)
+}
+
+fn load_density(
+    store: &Store,
+    name: &str,
+    file: &str,
+    source: String,
+    status: String,
+    binary: bool,
+) -> Result<Value> {
+    let input: Box<dyn Read> = if file == "-" {
+        Box::new(io::stdin())
+    } else {
+        Box::new(fs::File::open(file)?)
+    };
+    let start = std::time::Instant::now();
+    let layer = holorune::density::Density::ingest(
+        io::BufReader::with_capacity(1 << 20, input),
+        binary,
+        source,
+        status,
+    )?;
+    let (mut w, _) = script::execute(
+        &World::default(),
+        "world.globe('earth',{color:'#237491',data:{land:false}});world.view('atlas');",
+    )?;
+    w.density = Some(layer);
+    save_atlas(store, name, &w, start)
+}
+
+fn locate(store: &Store, name: &str, id: u32) -> Result<Value> {
+    store
+        .load(name)?
+        .density
+        .context("no density layer")?
+        .locate(id)
+}
+
 fn run(cli: Cli) -> Result<()> {
     let store = Store::new(cli.root.clone());
     let name = &cli.session;
     let value = match cli.command {
+        Command::Density {
+            file,
+            source,
+            status,
+            binary,
+        } => load_density(&store, name, &file, source, status, binary)?,
+        Command::Cell { lon, lat } => holorune::density::cell(&store.load(name)?, lon, lat)?,
+        Command::Locate { id } => locate(&store, name, id)?,
         Command::Sessions(c) => sessions(&store, name, c)?,
         Command::Edit(Edit::Baku {
             source,

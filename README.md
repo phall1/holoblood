@@ -2,6 +2,8 @@
 
 An agent programs a persistent 3D scene in [Psychoscript](https://github.com/anomalyco/psychoscript). A [Rune](https://github.com/anomalyco/rune) window follows the session. Operators can orbit, inspect, change views and scrub time while scripts and telemetry update the world.
 
+[Interactive architecture briefing and billion-point map](https://holorune.phall.io)
+
 ![Situation Room: synthetic relay delay between Nairobi and Dubai](demo/situation-room.png)
 
 ## First session
@@ -18,6 +20,44 @@ holo show
 `demo` creates a new session and refuses to replace one. Run `holo show` directly to resume. `--session NAME` (default `default`) and `--root DIR` (default `.holorune` under the working directory) apply to every command. Use an absolute root when different clients share a room.
 
 Meridian is a **synthetic network exercise** on 18 real city coordinates. The 184 ms event and all circuits are simulated. Atlas, Graph and Field are local projections in the viewer. Click a point or a row, drag to orbit, scroll to zoom, drag the timeline to seek, press Space to pause, arrows to step, R to reset the camera, Esc to deselect. `SYNCED` refers to the local session file. The viewer's clock and controls stay local.
+
+## Billion-point atlas
+
+```sh
+holo -s billion demo --nodes 1000000000
+holo -s billion show
+holo -s billion cell 36.82 -1.29
+holo -s billion locate 999999999
+holo -s billion render globe.png --clean
+```
+
+Each simulated ID produces one longitude/latitude pair. `--seed` defaults to 42.
+Workers build separate 2048 × 1024 histograms (8 MiB per worker, at most 16)
+and merge them. One quarter of the distribution clusters around cities; the
+rest uses the bundled Natural Earth land mask. This is a stress test, not
+population data. `locate` regenerates one simulated position by zero-based ID.
+
+The session stores a zlib-compressed grid of little-endian u32 counts. At
+load time each group of four cells is summed to make the next resolution,
+ending at 2 × 1. The GPU samples the 11-level pyramid on a sphere according
+to each pixel's footprint. The layer is anchored at the origin, radius 1.
+Click the globe to inspect a finest-level cell. Interactive objects take
+precedence over the map. `world.cell(lon,lat)` returns the same count and
+cell bounds to Psychoscript. Density is visible in Atlas only.
+
+For external positions, use a fresh session and a headerless UTF-8 `lon,lat`
+file, one pair per line, or stream packed little-endian float32 pairs:
+
+```sh
+holo -s sensors density positions.csv --source "weather stations"
+holo -s exercise density --binary --source "generator" --status simulated < points.bin
+```
+
+Longitudes range from −180 to 180, latitudes from −90 to 90. Each layer
+supports 1 through 4,294,967,295 points. Imported layers retain counts,
+not the input records, attributes, identities or edges. Keep raw data for
+other queries. Ordinary editable entities, such as routes and track markers,
+remain subject to the separate budgets below.
 
 ## Agent loop
 
@@ -121,6 +161,16 @@ uv run --offline demo/earth/refresh.py --check
 ```
 
 The ignored tests require a GPU. The last check needs cached `sgp4`. See [compatibility checks](compat/README.md) and the [integration ledger](ROADMAP.md). Validation is local.
+
+## Public briefing
+
+`wrangler.jsonc` serves only `site/` on the Cloudflare custom domain. Verify
+changes locally before a manual `bunx wrangler deploy`. GitHub Actions are
+disabled. Never place private data or session files in `site/`. `atlas.bin`
+contains only the simulated count grid from the one-billion-point demo with
+seed 42. The browser decompresses it locally and sums adjacent cells.
+`cargo gc test --release --locked briefing_grid -- --ignored` regenerates the
+points and compares the full count grid with the published asset.
 
 ## Operating limits
 

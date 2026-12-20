@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#05090f">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M20 2 36 11v18L20 38 4 29V11zM4 11l16 9 16-9M20 20v18M12 7v17l8 5 8-5V7' fill='%2305090f' stroke='%236aeaff' stroke-width='2'/%3E%3C/svg%3E">
+  <meta name="description" content="Follow a HoloRune scene from an agent’s Psychoscript transaction to a native GPU viewport, and explore how a billion simulated points become a density map.">
+  <title>HoloRune — Architecture briefing</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body id="top">
+<header class="wrap">
+  <a class="brand" href="#top"><svg viewBox="0 0 36 40" aria-hidden="true"><path d="M18 2 34 11v18l-16 9L2 29V11zM2 11l16 9 16-9M18 20v18M10 7v17l8 5 8-5V7"/></svg>HoloRune</a>
+  <nav aria-label="Briefing"><a href="#architecture">Architecture</a><a href="#scale">Scale</a><a href="#views">Views</a><a href="#agent">Agent API</a></nav>
+</header>
+<main>
+  <section class="hero" aria-labelledby="title">
+    <img src="/atlas.webp" width="1920" height="1080" alt="HoloRune Atlas globe with simulated geographic data" fetchpriority="high">
+    <div class="wrap">
+      <div class="intro">
+        <div class="kicker">Architecture briefing</div>
+        <h1 id="title">HoloRune</h1>
+        <p>A persistent 3D world an agent can program and a human can explore.</p>
+        <div class="links"><a class="cta" href="#architecture">Trace the system <span>↓</span></a><a href="#scale">Explore 1B points <span>↘</span></a></div>
+      </div>
+      <a class="caption" href="/atlas.webp">01 / Atlas · Simulation <span>↗</span></a>
+    </div>
+  </section>
+  <section class="wrap chapter" id="architecture">
+    <div class="kicker">01 &nbsp; / &nbsp; Architecture</div>
+    <h2>From script to screen.</h2>
+    <p class="lede">An agent edits a local session. A native Rune window follows each committed revision. Select a stage to trace the handoff.</p>
+    <div class="pipeline" role="group" aria-label="Architecture map">
+      <button aria-pressed="true"><svg viewBox="0 0 40 40"><rect x="4" y="7" width="32" height="26" rx="4"/><path d="m10 15 6 5-6 5m10 0h9"/></svg>Agent</button>
+      <button aria-pressed="false"><svg viewBox="0 0 40 40"><path d="m13 12-9 8 9 8m14-16 9 8-9 8M23 6l-6 28"/></svg>Psychoscript</button>
+      <button aria-pressed="false"><svg viewBox="0 0 40 40"><path d="M20 3 34 9v9q0 12-14 19Q6 30 6 18V9zM13 19l5 5 9-10"/></svg>Transaction</button>
+      <button aria-pressed="false"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="16"/><ellipse cx="20" cy="20" rx="7" ry="16"/><path d="M4 20h32M7 11q13 5 26 0M7 29q13-5 26 0"/></svg>World</button>
+      <button aria-pressed="false"><svg viewBox="0 0 40 40"><rect x="8" y="8" width="24" height="24" rx="3"/><path d="M15 15h10v10H15zM15 3v5m10-5v5M15 32v5m10-5v5M3 15h5m-5 10h5m24-10h5m-5 10h5"/></svg>GPU</button>
+      <button aria-pressed="false"><svg viewBox="0 0 40 40"><rect x="3" y="6" width="34" height="25" rx="3"/><path d="M20 31v5m-9 0h18M3 13h34m-9 0v18"/></svg>Rune</button>
+    </div>
+    <div class="detail" aria-live="polite">
+      <div><small id="step">01 / 06</small><h3 id="stage">Agent</h3></div>
+      <p id="explain">The agent discovers the world API with guide, queries entities by ID or kind, then submits a program through the CLI or a local MCP client.</p>
+      <button id="next" aria-label="Next architecture stage">→</button>
+    </div>
+  </section>
+  <section class="wrap chapter" id="scale">
+    <div class="kicker">02 &nbsp; / &nbsp; Scale explorer</div>
+    <h2>One billion points.</h2>
+    <p class="lede">Run <code>holo demo --nodes 1000000000</code> in a fresh session to process one billion individual simulated points. Each adds one to a geographic cell. HoloRune stores exact counts separately from editable objects.</p>
+    <div class="explorer">
+      <div>
+        <div class="map"><canvas width="2048" height="1024" aria-label="Simulated Atlas counts. Tap to inspect a cell, or focus and use the arrow keys." tabindex="0"></canvas></div>
+        <div class="legend"><small>Simulation · log scale</small><small>Low <i></i> High</small></div>
+        <p id="probe" aria-live="polite">Loading the demo grid…</p>
+      </div>
+      <div class="readout">
+        <label for="level">Mip level <output for="level" id="number">4 / 10</output></label>
+        <input id="level" type="range" min="0" max="10" value="4" disabled>
+        <div class="legend"><small>Finest</small><small>Coarsest</small></div>
+        <dl>
+          <dt>Grid</dt><dd id="grid">128 × 64</dd>
+          <dt>Cells</dt><dd id="cells">8,192</dd>
+          <dt>Base cells per cell</dt><dd id="base">256</dd>
+          <dt>Total count</dt><dd id="total">1,000,000,000</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="columns">
+      <article><h3>Four cells become one</h3><p>This is the native demo’s grid. The generator placed roughly a quarter of the simulated points near cities and the rest over land. Move the slider to sum groups of four across 11 levels. Tap the map to read a cell. Colors are relative to the busiest cell at each level.</p></article>
+      <article><h3>One pixel samples a surface</h3><p>The GPU casts a ray onto the globe and blends area-adjusted density from adjacent levels according to the pixel footprint. For an exact base count, query <code>world.cell(lon, lat)</code>.</p></article>
+    </div>
+    <p class="lede">In one local Apple silicon run, generating and counting the points took 0.58 seconds. The command finished in 0.97 seconds with 138 MiB peak resident memory. The result filled 705,657 cells.</p>
+  </section>
+  <section class="wrap chapter" id="views">
+    <div class="kicker">03 &nbsp; / &nbsp; Native views</div>
+    <h2>Inside the room.</h2>
+    <div class="choices" role="group" aria-label="Scene captures">
+      <button aria-pressed="true" data-image="room">Rune UI</button>
+      <button aria-pressed="false" data-image="graph">Graph</button>
+      <button aria-pressed="false" data-image="field">Field</button>
+      <button aria-pressed="false" data-image="helix">Helix</button>
+    </div>
+    <figure>
+      <a href="/room.webp" aria-label="Open full-resolution capture"><img loading="lazy" src="/room.webp" alt="Rune viewer with inspection panels and timeline"></a>
+      <figcaption aria-live="polite">Rune viewer with inspection panels and timeline</figcaption>
+    </figure>
+  </section>
+  <section class="wrap chapter" id="agent">
+    <div class="kicker">04 &nbsp; / &nbsp; Agent API</div>
+    <h2>Make an edit.</h2>
+    <div class="columns sample">
+      <div>
+        <p>In a fresh local session, <code>holo demo</code> creates the simulated Meridian network. Save this Psychoscript as <code>route.js</code>. Preview the change with <code>holo script --dry-run route.js</code>, then apply it with <code>holo script route.js</code>.</p>
+        <p>Check the receipt for <code>committed</code>, <code>revision</code>, <code>diff</code> and the returned measurement. Run <code>holo show</code> to inspect the scene.</p>
+      </div>
+      <div class="source">
+        <div><small>route.js · Psychoscript</small><button id="copy">Copy</button></div>
+        <pre><code><b>const</b> route = world.get(<em>"route.nbo.dxb"</em>);
+world.patch(<em>"alert"</em>, {
+  color: <em>"#ff8756"</em>,
+  label: <em>`SIM / ${route.data.latency_ms} ms`</em>
+});
+world.select(<em>"alert"</em>);
+<b>return</b> world.measure(<em>"city.nbo"</em>, <em>"city.dxb"</em>);</code></pre>
+      </div>
+    </div>
+    <details open><summary>MCP · local agent access</summary><p><code>holo mcp</code> serves one existing session over standard input and output. Tools: guide, script, read, query, inspect, diff, snapshot, restore and preview. Preview returns an inline PNG. Keep plaintext session files in a trusted local directory.</p></details>
+    <details><summary>Baku · Blender bridge</summary><p><code>holo baku studio</code> imports evaluated visible triangles, transforms and base colors from a local Baku session named studio. A binary watch stream can update the meshes. Blender keeps ownership of cameras, lights and animation. Reconnect with a full snapshot.</p></details>
+    <details><summary>Limits · execution and rendering</summary><p>Psychoscript allows 256 KiB of source, 2 million steps, a 3-second VM timeout and a 64 MiB VM heap. Native calls and GPU work have separate costs.</p><p>A world supports up to 100,000 editable entities within 31 MiB of serialized data. CPU projection budgets 16,384 anchors and 160,000 triangles. GPU compute supports 131,072 particles. Check <code>viewport.truncated</code> and query the underlying data before drawing conclusions.</p></details>
+  </section>
+</main>
+<footer class="wrap"><small>HoloRune / Architecture briefing</small><a href="#top">Back to top ↑</a></footer>
+</body>
+</html>

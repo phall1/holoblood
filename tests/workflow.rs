@@ -157,3 +157,30 @@ fn layout_and_section_are_reversible() {
         before["world"]["entities"]
     );
 }
+#[test]
+fn density_session_shares_counts_between_scripts_and_cli() {
+    let lab = Lab::new();
+    lab.run(&["density", "--source", "fixture"], "20,30\n20,30\n", true);
+    let cell = lab.cmd(&["cell", "20", "30"]);
+    assert_eq!(cell["count"], 2);
+    let result = lab.run(
+        &["script"],
+        "world.select('earth');return world.cell(20,30)",
+        true,
+    );
+    // JavaScript serializes integral doubles as integers.
+    for key in ["lon", "lat", "count", "west", "east", "north", "south"] {
+        assert_eq!(
+            result["result"][key].as_f64().unwrap(),
+            cell[key].as_f64().unwrap()
+        );
+    }
+    assert_eq!(lab.cmd(&["inspect"])["density"]["nodes"], 2);
+    lab.run(&["locate", "0"], "", false);
+    lab.run(
+        &["-s", "bad", "density", "--source", "fixture"],
+        "20,30\n20,91\n",
+        false,
+    );
+    assert_eq!(lab.cmd(&["list"]), json!(["default"]));
+}

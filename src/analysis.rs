@@ -40,6 +40,7 @@ pub fn inspect(world: &World, scene: &Scene, width: u32, height: u32) -> Value {
         "revision":world.revision,"view":world.view,"time":world.time,"speed":world.speed,
         "camera":world.camera,"selected":world.selected,
         "entities":world.entities.len(),"kinds":kinds,"hidden":hidden,
+        "density":world.density.as_ref().map(crate::density::Density::summary),
         "links":links,"dangling_links":dangling,
         "provenance":provenance(world),
         "viewport":{"width":width,"height":height,"triangles":scene.vertices.len()/3,"truncated":scene.truncated,"gpu_clouds":scene.clouds.len(),

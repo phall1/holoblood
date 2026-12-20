@@ -1,0 +1,141 @@
+:root {
+  color-scheme: dark;
+  --ink: #f2f7ff;
+  --muted: #acbacb;
+  --line: #243140;
+  --cyan: #75e4ff;
+  --bg: #05090f;
+  --panel: #0a111b;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+* {box-sizing: border-box}
+body, h1, h2, h3, figure, dd, pre {margin: 0}
+a, button {color: inherit; text-decoration: none; transition: color .2s, background .2s}
+button {border: 0; background: none; font: inherit; padding: 0; cursor: pointer}
+a:hover, button:hover, summary:hover {color: var(--cyan)}
+:focus-visible {outline: 2px solid var(--cyan); outline-offset: 4px}
+.wrap {width: min(87%, 1260px); margin-inline: auto}
+header, nav, .brand, .links, .legend, label, .choices, footer, .source > div {display: flex; align-items: center; justify-content: space-between}
+header {height: 84px; position: relative; z-index: 1; border-bottom: 1px solid #bedbff24}
+.brand {gap: 11px; font-size: 21px; font-weight: 600; letter-spacing: -.045em}
+svg {fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; width: 36px}
+.brand svg {width: 29px; color: var(--cyan); stroke-width: 2}
+nav {gap: clamp(18px, 3vw, 52px); font-size: 15px; color: #d9e4f0}
+.hero {position: relative; overflow: hidden; isolation: isolate; margin-top: -84px}
+.hero img {position: absolute; height: min(100%, 57vw); width: 100%; object-fit: cover; left: 22%; top: 50%; transform: translateY(-50%); z-index: -2; mask-image: linear-gradient(transparent, black 12%, black 88%, transparent)}
+.hero::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(90deg,var(--bg) 22%,#05090fe6 30%,transparent 57%),
+              linear-gradient(var(--bg),transparent 20%, transparent 78%,var(--bg));
+}
+.hero .wrap {position: relative; min-height: clamp(650px, 55vw, 910px); display: grid; align-items: center; padding-top: 54px}
+.kicker, small, .caption {font: 12px/1.5 var(--mono); letter-spacing: .105em; text-transform: uppercase}
+.kicker {color: var(--cyan); display: flex; align-items: center; gap: 14px}
+.kicker::before {content: ""; width: 30px; height: 1px; background: currentColor}
+h1,h2,h3 {font-weight: 500; line-height: 1.05}
+h1 {font-size: clamp(78px, 8.45vw, 124px); letter-spacing: -.047em; margin: 24px 0 20px -.05em}
+.intro p {font-size: clamp(21px, 1.9vw, 30px); line-height: 1.4; max-width: min(39vw, 490px); color: #cfdae8; margin: 0; letter-spacing: -.022em}
+.links {margin-top: 40px; justify-content: start; gap: 28px; font-size: 15px; font-weight: 500}
+.links span, .caption span {margin-left: 9px; font-size: 18px}
+.cta {background: var(--cyan); color: #051018; padding: 12px 20px; border-radius: 6px; font-weight: 600}
+.cta:hover {color: #051018; background: #c0f5ff}
+.caption {position: absolute; right: 0; bottom: 34px; color: var(--muted)}
+.chapter {padding-block: clamp(68px, 7.2vw, 112px); border-top: 1px solid var(--line)}
+h2 {font-size: clamp(42px, 5vw, 76px); letter-spacing: -.06em; margin: 22px 0}
+p {color: var(--muted); font-size: 17px}
+.lede {font-size: clamp(18px, 1.5vw, 22px); max-width: 710px; margin-bottom: 52px}
+.pipeline {display: grid; grid-template-columns: repeat(6, 1fr); gap: 26px}
+.pipeline button {position: relative; display: grid; justify-items: center; padding-block: 24px; gap: 14px; font-size: 15px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel)}
+.pipeline button:not(:last-child)::after {content: "→"; position: absolute; left: 100%; width: 28px; top: calc(50% - 14px); color: #7c93a9; font-size: 18px}
+.pipeline button[aria-pressed=true], .choices button[aria-pressed=true] {background: #0b222f; color: var(--cyan); border-color: #64d8f1}
+.detail {margin-top: 28px; display: grid; grid-template-columns: 23% 1fr auto; align-items: center; gap: 28px; min-height: 145px; padding: 22px 3%; background: var(--panel); border-left: 2px solid var(--cyan)}
+.detail small, dd:last-child, output, code {color: var(--cyan)}
+h3 {font-size: clamp(22px, 2vw, 30px); letter-spacing: -.035em; margin-top: 8px}
+.detail p, .sample p:first-child {margin: 0}
+#next {font-size: 24px; width: 46px; height: 46px; border-radius: 50%; border: 1px solid #35475b}
+.explorer {display: grid; grid-template-columns: 1.65fr 1fr; gap: 5%; align-items: center; background: var(--panel); padding: 3%; border: 1px solid var(--line); border-radius: 10px}
+canvas {width: 100%; height: auto; image-rendering: pixelated; display: block; cursor:crosshair}
+.map {position:relative}
+.map::after {content:""; pointer-events:none; position:absolute; left:var(--x,-100%); top:var(--y); width:9px; height:9px; border-radius:50%; border:1px solid white; box-shadow:0 0 0 1px #061322; transform:translate(-50%,-50%)}
+#probe {font:12px/1.5 monospace; color:var(--muted); margin:12px 0 0}
+.legend {margin-top: 12px; color: var(--muted)}
+.legend small {font-size: 11px}
+i {display: inline-block; height: 7px; width: 60px; background: linear-gradient(90deg,#071425,#15bffe,#fff9c5)}
+label {font-size: 21px}
+output, dd {font: 17px var(--mono)}
+input {width: 100%; margin: 20px 0 0; cursor: pointer; accent-color: var(--cyan)}
+dl {display: grid; grid-template-columns: 1fr auto; row-gap: 13px; margin: 24px 0 0; border-top: 1px solid var(--line); padding-top: 24px; align-items: center}
+dt {color: var(--muted)}
+dd {text-align: right}
+.columns {display: grid; grid-template-columns: 1fr 1fr; gap: 7%; margin-top: 44px}
+.choices {justify-content: start; gap: 10px; margin: 32px 0 22px}
+.choices button {border: 1px solid var(--line); padding: 8px 22px; border-radius: 30px}
+figure img {width: 100%; aspect-ratio: 8/5; object-fit: contain; display: block; background: #03060b; border: 1px solid var(--line); border-radius: 8px}
+figcaption {color: var(--muted); margin-top: 12px}
+figcaption::before {content: "↗ "; color: var(--cyan)}
+.sample {grid-template-columns: .9fr 1.1fr; margin-bottom: 48px; align-items: start}
+.source {background: var(--panel); border: 1px solid var(--line); min-width: 0; border-radius: 8px}
+.source > div {padding: 12px 22px; border-bottom: 1px solid var(--line); color: var(--muted)}
+#copy {color: var(--cyan); font-size: 14px}
+pre {padding: 22px; overflow: auto}
+code {font: .92em/1.8 var(--mono)}
+pre code {color: #e3ebf8}
+b {color: #a2a6ff; font-weight: 400}
+em {color: #80e5e1; font-style: normal}
+details {border-top: 1px solid var(--line)}
+details p {max-width: 790px; margin: 0 0 24px}
+summary {padding: 22px 0; list-style: none; cursor: pointer; font-size: 19px}
+summary::-webkit-details-marker {display: none}
+summary::after {content: "+"; float: right; color: var(--cyan)}
+details[open] summary::after {content: "−"}
+footer {border-top: 1px solid var(--line); padding-block: 32px; color: var(--muted)}
+@media (max-width: 950px) {
+  .wrap {width: 90%}
+  .pipeline {gap: 20px}
+  .pipeline button {font-size: 13px}
+  .pipeline button:not(:last-child)::after {width: 22px}
+  .explorer {grid-template-columns: 1.3fr 1fr; gap: 3%}
+  .sample {grid-template-columns: 1fr; gap: 18px}
+  .hero img {left: 23%; top: 43%}
+  .hero::before {background: linear-gradient(90deg,var(--bg) 26%,transparent 65%),linear-gradient(var(--bg),transparent 26%,transparent 75%,var(--bg))}
+}
+@media (max-width: 760px) {
+  header {height: auto; padding: 18px 0; gap: 14px; flex-wrap: wrap}
+  nav {width: 100%; gap: 0; font-size: 14px}
+  .hero {margin: 0}
+  .hero .wrap {display: block; padding: 44px 0 calc(88vw + 36px); min-height: 0}
+  .hero img {inset: auto 0 20px; height: 92vw; transform: none}
+  .hero::before {background: linear-gradient(to top,var(--bg),transparent 22vw,transparent 73vw,var(--bg) 96vw)}
+  h1 {font-size: min(19vw, 96px); margin: 14px 0}
+  .intro p {max-width: 440px; font-size: 20px}
+  .links {margin-top: 26px; gap: 16px; font-size: 14px}
+  .links span {margin-left: 3px}
+  .cta {padding: 10px 12px}
+  .caption {bottom: 18px}
+  .pipeline {grid-template-columns: repeat(3,1fr)}
+  .pipeline button {font-size: 12px; padding-block: 16px}
+  .pipeline button:nth-child(3)::after {display: none}
+  .detail {grid-template-columns: 1fr auto; padding: 20px; gap: 18px}
+  .detail p {grid-column: span 2; min-height: 8em}
+  #next {grid-area: 1/2}
+  .columns, .explorer {grid-template-columns: 1fr; gap: 24px}
+  .explorer {padding: 16px}
+  .legend small, footer small {font-size: 10px}
+  i {width: 30px}
+  .choices {gap: 6px; justify-content: space-between}
+  .choices button {padding: 8px 3%; font-size: 14px}
+  pre {padding: 16px; font-size: clamp(11px,3.2vw,16px); white-space: pre-wrap}
+  footer {font-size: 13px}
+}
+@media (max-width: 370px) {
+  .links {flex-wrap: wrap}
+  .pipeline button {font-size: 11px}
+  .legend small {letter-spacing: 0}
+  dd, dt {font-size: 14px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  html {scroll-behavior: smooth}
+}

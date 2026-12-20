@@ -19,7 +19,8 @@ world.remove(id)           remove entity, inbound links and its selection
 world.get(id)              entity or null
 world.entities()           object keyed by id
 world.query(filterObject)  CLI filters, e.g. {kind:"node"}; returns {count, ids, entities}
-world.inspect()            current world including staged edits
+world.inspect()            staged world including density metadata
+world.cell(lon,lat)        exact aggregate count and bounds, degrees
 world.select(id)           select by id; pass null to clear
 world.camera(fields)       update yaw, pitch (radians), distance, target [x,y,z]
 world.timeline(fields)     update time (seconds), speed, or both
@@ -125,7 +126,8 @@ fn api(state: &Arc<Mutex<Transaction>>) -> HostValue {
         bind("patch", 2, patch),
         bind("remove", 1, remove),
         bind("entities", 0, |w, _| Ok(to_value(&w.entities)?)),
-        bind("inspect", 0, |w, _| Ok(to_value(w)?)),
+        bind("inspect", 0, |w, _| Ok(crate::api::describe_world(w))),
+        bind("cell", 2, cell),
         bind("query", 1, |w, a| crate::analysis::query(w, &a[0])),
         bind("select", 1, |w, a| {
             w.selected = serde_json::from_value(a[0].clone())?;
@@ -149,6 +151,14 @@ fn chart(world: &mut World, args: &[Value]) -> Result<Value> {
 
 fn measure(world: &mut World, args: &[Value]) -> Result<Value> {
     crate::instruments::measure(world, id(args)?, id(&args[1..])?)
+}
+
+fn cell(w: &mut World, a: &[Value]) -> Result<Value> {
+    crate::density::cell(
+        w,
+        a[0].as_f64().context("expected longitude")?,
+        a[1].as_f64().context("expected latitude")?,
+    )
 }
 
 fn id(args: &[Value]) -> Result<&str> {

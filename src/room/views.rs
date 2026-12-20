@@ -43,6 +43,7 @@ fn project(base: &World, view: &str) -> Result<World> {
 // For a session saved in another projection, use the room script as a
 // presentation template only. Keep edits to the route data, tracks and cities.
 fn restore_atlas(base: &World, atlas: &mut World) {
+    atlas.density.clone_from(&base.density);
     let template = std::mem::take(&mut atlas.entities);
     for (id, entity) in &base.entities {
         let mut restored = entity.clone();
@@ -75,13 +76,15 @@ fn restore_city(city: &mut Entity, style: &Entity) {
 
 impl Room {
     pub(super) fn switch_view(&mut self, view: &str) {
-        let Some(base) = &self.meridian else {
-            self.world.view = view.into();
-            return;
-        };
         if self.world.view == view {
             return;
         }
+        let Some(base) = &self.meridian else {
+            self.cell = None;
+            self.world.view = view.into();
+            super::constrain_camera(&mut self.world);
+            return;
+        };
         let Ok(mut next) = project(base, view) else {
             self.view_error = true;
             return;
@@ -92,6 +95,8 @@ impl Room {
         self.samples = sample_range(&next);
         self.home = next.camera.clone();
         self.orbit = None;
+        self.cell = None;
+        super::constrain_camera(&mut next);
         self.page = 0;
         self.world = next;
     }

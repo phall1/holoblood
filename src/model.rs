@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct World {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub density: Option<crate::density::Density>,
     pub revision: u64,
     pub entities: BTreeMap<String, Entity>,
     pub camera: Camera,
@@ -12,6 +14,14 @@ pub struct World {
     pub speed: f64,
     pub selected: Option<String>,
     pub view: String,
+}
+
+impl World {
+    pub fn atlas_density(&self) -> Option<&crate::density::Density> {
+        self.density
+            .as_ref()
+            .filter(|_| matches!(self.view.as_str(), "" | "atlas"))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -236,6 +246,9 @@ fn validate_view(world: &World) -> Result<()> {
 }
 
 pub fn validate(world: &World) -> Result<()> {
+    if let Some(d) = &world.density {
+        d.validate()?;
+    }
     validate_view(world)?;
     crate::motion::validate(world)?;
     ensure!(world.entities.len() <= 100_000, "entity limit exceeded");

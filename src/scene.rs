@@ -21,6 +21,7 @@ mod field;
 
 #[derive(Debug, Default)]
 pub struct Scene {
+    pub density: Option<crate::density::Layer>,
     pub clouds: Vec<crate::compute::Cloud>,
     pub truncated: bool,
     pub vertices: Vec<Vertex>,
@@ -466,6 +467,12 @@ pub fn build(world: &World, width: u32, height: u32) -> Scene {
     }
     let sampled = crate::motion::sample(world);
     let world = sampled.as_ref();
+    scene.density = world.atlas_density().map(|d| crate::density::Layer {
+        grid: d.grid.clone(),
+        camera: world.camera.clone(),
+        width,
+        height,
+    });
     let mut frame = Frame::new(&world.camera, width, height, world.time);
     let mut links = MAX_POINTS;
     let incoming = graph_targets(world);

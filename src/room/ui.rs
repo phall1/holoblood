@@ -1,5 +1,8 @@
 use super::{Projection, Room, STAGE, scene};
-use crate::model::{Entity, World};
+use crate::{
+    density::{Cell, Density},
+    model::{Entity, World},
+};
 use rune::{Color, Cursor, Cx, El, ScrollSpec, TextStyle, col, el, row, spacer, text};
 
 const BASE: &str = "#091320";
@@ -221,7 +224,7 @@ fn inspector(id: &str, e: &Entity, world: &World) -> El {
                         .shrink()
                         .truncate_middle(),
                 )
-                .child(button("clear", "Clear", false, |s| s.world.selected = None)),
+                .child(button("clear", "Clear", false, |s| s.select(None))),
         );
     if title != id {
         card = card.child(typeface(id, 11., MUTED).w_full().truncate_middle());
@@ -277,7 +280,7 @@ fn entity_row(id: &str, e: &Entity, selected: bool) -> El {
         .fill(c(if selected { TILE } else { BASE }))
         .hover(c(ICE).alpha(0.08))
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut Room| s.world.selected = Some(pick.clone()))
+        .on_press(move |s: &mut Room| s.select(Some(pick.clone())))
         .child(dot(color))
         .child(
             typeface(name, 12., if selected { GOLD } else { INK })
@@ -292,21 +295,118 @@ fn entity_row(id: &str, e: &Entity, selected: bool) -> El {
         ))
 }
 
+pub(super) fn grouped(value: usize) -> String {
+    let mut digits = value.to_string();
+    let mut index = digits.len();
+    while index > 3 {
+        index -= 3;
+        digits.insert(index, ',');
+    }
+    digits
+}
+
+fn density_summary(density: &Density) -> El {
+    let (status, color) = match density.status.as_str() {
+        "observed" => ("REAL · OBSERVED", "#6ce6ae"),
+        "simulated" => ("SIMULATED", GOLD),
+        other => (other, MUTED),
+    };
+    col()
+        .w_full()
+        .gap(6.)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(typeface("TOTAL NODES", 11., ICE))
+                .child(spacer())
+                .child(dot(color))
+                .child(typeface(status, 11., color).truncate().shrink()),
+        )
+        .child(typeface(grouped(density.grid.total as usize), 29., INK))
+        .child(typeface(
+            format!("{} occupied cells", grouped(density.grid.occupied)),
+            14.,
+            ICE,
+        ))
+        .child(
+            typeface(&density.source, 12., MUTED)
+                .w_full()
+                .truncate_middle(),
+        )
+}
+
+fn cell_inspector(cell: Cell) -> El {
+    let Cell {
+        count,
+        lat,
+        lon,
+        west,
+        east,
+        south,
+        north,
+    } = cell;
+    let unit = if count == 1 { "node" } else { "nodes" };
+    col()
+        .key("cell")
+        .w_full()
+        .padding(14.)
+        .gap(8.)
+        .radius(10.)
+        .fill(c(TILE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(typeface("SELECTED CELL", 11., GOLD))
+                .child(spacer())
+                .child(button("clear", "Clear", false, |s| s.select(None))),
+        )
+        .child(typeface(
+            format!("{} {unit}", grouped(count as usize)),
+            19.,
+            INK,
+        ))
+        .child(typeface(format!("Lat {lat:.4}°   Lon {lon:.4}°"), 12., ICE))
+        .child(el().w_full().h(1.).fill(c(LINE)))
+        .child(typeface(
+            format!("S → N    {south:.4}° to {north:.4}°"),
+            12.,
+            MUTED,
+        ))
+        .child(typeface(
+            format!("W → E    {west:.4}° to {east:.4}°"),
+            12.,
+            MUTED,
+        ))
+}
+
 fn rail(s: &Room) -> El {
     let world = &s.world;
-    let mut rail =
-        col()
-            .w(276.)
-            .h_full()
-            .padding(16.)
-            .gap(14.)
-            .child(typeface("INSPECTOR", 11., ICE));
+    let mut rail = col().w(276.).h_full().padding(16.).gap(14.);
+    rail = match world.atlas_density() {
+        Some(density) => rail.child(density_summary(density)),
+        None => rail.child(typeface("INSPECTOR", 11., ICE)),
+    };
     rail = if let Some((id, e)) = world
         .selected
         .as_ref()
         .and_then(|id| world.entities.get_key_value(id))
     {
         rail.child(inspector(id, e, world))
+    } else if let Some(cell) = s.cell {
+        rail.child(cell_inspector(cell))
+    } else if world.atlas_density().is_some() {
+        rail.child(
+            typeface(
+                "Click the globe to see coordinates, node count and cell bounds.",
+                13.,
+                MUTED,
+            )
+            .w_full()
+            .wrap(),
+        )
     } else {
         rail.child(
             typeface(
@@ -319,6 +419,9 @@ fn rail(s: &Room) -> El {
         )
     };
     let count = world.entities.len();
+    if count == 0 && world.atlas_density().is_some() {
+        return rail;
+    }
     let last = count.saturating_sub(1) / PAGE;
     let page = s.page.min(last);
     let mut list = col()
@@ -397,7 +500,7 @@ fn annotations(mut stage: El, s: &Room, p: &Projection, [w, h]: [f32; 2]) -> El 
                 .border(1., c(if active { GOLD } else { LINE }))
                 .hover(c(ICE).alpha(0.14))
                 .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut Room| s.world.selected = Some(id.clone()))
+                .on_press(move |s: &mut Room| s.select(Some(id.clone())))
                 .child(typeface(&label.text, 11., accent).w_full().truncate()),
         );
     }
@@ -453,7 +556,7 @@ fn stage(s: &Room, cx: &Cx<Room>) -> El {
         )
     };
     s.projection.replace(Some(p));
-    if s.world.entities.is_empty() {
+    if s.world.entities.is_empty() && s.world.atlas_density().is_none() {
         stage = stage
             .center()
             .child(typeface("Waiting for session entities", 16., INK));
