@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Maritime Observatory · HoloRune</title>
+<style>
+:root{color-scheme:dark;--ink:#061019;--panel:#0b1925;--line:#213544;--soft:#a0b7c6;--sea:#74e9e0;--gold:#ffc271}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--ink);color:#edf7ff;font:14px/1.45 system-ui,sans-serif}
+main{max-width:2200px;margin:auto;padding:16px 2vw}
+header,nav,.row,.time,.stats{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:16px}
+h1,h2,p{margin:0} h1{font-size:clamp(21px,2.2vw,34px);font-weight:520;letter-spacing:-.04em}
+h2{font-size:20px;line-height:1.2;overflow-wrap:anywhere} a{color:var(--sea)}
+.mono,small,.stat span,summary{font:12px/1.55 ui-monospace,monospace;color:var(--soft);overflow-wrap:anywhere}
+.brand{color:var(--sea);letter-spacing:.16em} #sync{color:var(--sea)}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);margin-bottom:12px}
+.stat,aside,article,details{background:var(--panel);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.stat{padding:10px 14px}.stat b{display:block;font-size:23px;font-weight:520;font-variant-numeric:tabular-nums}
+.gold,.stat:nth-child(2) b,#alert{color:var(--gold)}
+.layout{display:grid;grid-template-columns:clamp(212px,18vw,310px) minmax(0,1fr) clamp(275px,22vw,390px);gap:10px;height:max(640px,73dvh)}
+aside,article{display:flex;flex-direction:column}
+aside{padding:14px;gap:10px;overflow:auto}
+input,button,select{border:1px solid #324959;border-radius:6px;background:#091520;color:inherit;padding:9px;font:inherit;accent-color:var(--sea)}
+button,select,summary{cursor:pointer}
+button:hover,button[aria-pressed=true],button:focus-visible{background:#10333e;color:var(--sea);border-color:#34717a}
+button:disabled{opacity:.5;cursor:default}
+#records{overflow:auto;flex:1}
+#records button,#relations button{display:block;text-align:left;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;overflow-wrap:anywhere}
+small{display:block}nav,.time,.caption{padding:10px 13px}
+nav{border-bottom:1px solid var(--line)}
+#view{flex:1;position:relative;background:var(--ink);min-height:290px}
+#map,#graph{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+[hidden]{display:none!important}
+.caption{color:var(--soft);font-size:12px;border-block:1px solid var(--line)}
+#clock{flex:1;min-width:100px;padding:0}
+#details{overflow-wrap:anywhere;color:#c1d4e1}
+#details p,#relations,#route{margin-top:8px}
+#details b{color:white;font-weight:550}
+#inspector>*{flex:none}
+#route{white-space:pre-line;overflow-wrap:anywhere;font-size:13px}
+details{margin-top:12px;padding:12px;overflow-wrap:anywhere}
+summary{color:white} #sources p{margin-top:10px}
+label{cursor:pointer}#alert:not(:empty){padding:10px 0}
+@media(max-width:1100px){
+.layout{grid-template-columns:1fr 290px;height:auto}article{grid-area:1/1;height:max(570px,68dvh)}
+#catalog{grid-area:2/1/3/3;height:340px}#inspector{max-height:max(570px,68dvh)}
+}
+@media(max-width:760px){
+main{padding:10px}.layout{display:flex;flex-direction:column}article{order:-2}#inspector{order:-1;max-height:480px}
+.stats{grid-template-columns:repeat(3,1fr);gap:5px}.stat{padding:6px}.stat b{font-size:19px}
+nav{gap:4px}nav button{padding:7px}input,select{font-size:16px}
+}
+</style>
+<main>
+ <header>
+  <div><div class="mono brand">HOLORUNE / OBSERVATORY</div><h1>Maritime evidence</h1></div>
+  <div><div class="mono" id="sync"></div><div class="mono" id="stamp"></div></div>
+  <button id="export">Export evidence</button>
+ </header>
+ <div id="alert" role="status"></div>
+ <div class="stats" id="stats"></div>
+ <div class="layout">
+  <aside id="catalog">
+   <select id="scope" aria-label="Browse records">
+    <option value="matches">IMO matches</option><option value="tracks">AIS vessels</option>
+    <option value="interrupted">Track breaks</option>
+    <option value="listed">UK oil listings</option><option value="linked">Company links</option>
+    <option value="company">Companies</option><option value="ports">Ports</option><option value="nodes">All entities</option>
+   </select>
+   <input id="search" type="search" placeholder="Name, IMO, flag, ID…" aria-label="Search records">
+   <div class="mono" id="count"></div>
+   <div id="records"></div>
+  </aside>
+  <article>
+   <nav><button id="geo">Map</button><button id="network">Relationships</button>
+    <button id="focus">Locate</button><button id="reset">Fit AIS</button><button id="earth">World</button>
+    <label><input type="checkbox" id="ports" checked>Ports</label>
+    <label><input type="checkbox" id="only">UK matches only</label>
+   </nav>
+   <div id="view"><canvas id="map" aria-label="Last reported positions"></canvas><div id="graph" hidden></div></div>
+   <div class="caption" id="caption"></div>
+   <div class="time"><button id="play">Replay</button><input id="clock" type="range" step="any" aria-label="AIS observation cutoff">
+   <span class="mono" id="moment"></span><button id="latest">Latest</button></div>
+  </article>
+  <aside id="inspector">
+   <div class="mono" id="identity"></div><h2 id="name"></h2>
+   <div id="details"></div>
+   <button id="pin">Start path here</button>
+   <div class="mono" id="origin"></div>
+   <label><input type="checkbox" id="regimes">Include shared regimes</label>
+   <label><input type="checkbox" id="proximity">Include nearest port ≤25 km at AIS cutoff (derived)</label>
+   <label><input type="checkbox" id="ignore">Exclude company links</label>
+   <label><input type="checkbox" id="noList">Exclude UK listings</label>
+   <div id="route" role="status"></div>
+   <div id="relations"></div>
+  </aside>
+ </div>
+ <details open><summary>Coverage, source timestamps and rights</summary>
+  <div id="sources"></div>
+  <p>Land: <a href="https://www.naturalearthdata.com/">Natural Earth</a>, 1:50m, generalized coastline. At large zoom levels, reported positions can appear inland.</p>
+  <p>Fintraffic / digitraffic.fi · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · Filtered and sampled self-reported AIS, joined by MMSI. No interpolation. UK Sanctions List · Contains public sector information licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</a>. Only Russian-origin oil carriage text matches are included. A match does not establish present cargo or conduct. Port proximity does not establish a call. For research only; unsuitable for navigation.</p>
+ </details>
+</main>
+<!--APP-->
+</html>

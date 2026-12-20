@@ -14,6 +14,11 @@ pub fn guide() -> Value {
         "format":FORMAT,
         "artifact":holorune_core::guide(),
         "compose":crate::compose::guide(),
+        "observe":{
+            "cli":"holo observe [--data maritime/data] [-o page.html] [--from ID --to ID] [--exclude registry,sanctions] [--at UNIX_SECONDS] [--known-at UNIX_SECONDS] [--proximity] [--include-regimes]",
+            "ids":"imo:NNNNNNN, company:<source id>, port:<source id>, designation:<reference>, regime:<name>. Paths are undirected documentary connections. Shared regime membership is excluded unless --include-regimes.",
+            "scope":"Local public records only. A listing is not an AIS fix; proximity is not a port call. Offline by default. See maritime/README.md for feeds, time semantics and limitations."
+        },
         "script":script::GUIDE,
         "query":analysis::GUIDE,
         "feed":feed::GUIDE,

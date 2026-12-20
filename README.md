@@ -14,6 +14,18 @@ The viewer maps node names to positions and builds a second numeric program
 from `args` and `next` to draw the connections. Expand **Inspect the running
 programs** to download either curve, the latest patch or the wiring.
 
+## Maritime Observatory
+
+```sh
+holo observe -o observatory.html
+holo observe --from designation:RUS2187 --to company:56398
+```
+
+Explore a Baltic AIS sample alongside UK oil-carriage designations, US
+Treasury relationships and worldwide ports. The same evidence index drives
+agent queries and the offline page. Requires Node.js 20+ to compile.
+[Run the local feed, inspect a path, and check provenance](maritime/README.md).
+
 ## Compose an interactive page
 
 ```sh

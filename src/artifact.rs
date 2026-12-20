@@ -100,7 +100,7 @@ fn export(
     write_exports(files)
 }
 
-fn write_exports(files: Vec<(PathBuf, Vec<u8>)>) -> Result<()> {
+pub(super) fn write_exports(files: Vec<(PathBuf, Vec<u8>)>) -> Result<()> {
     let mut opened = Vec::new();
     for (path, bytes) in files {
         match File::create_new(&path) {

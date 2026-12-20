@@ -15,6 +15,7 @@ use std::{
 };
 
 mod artifact;
+mod observatory;
 mod player;
 
 #[derive(Parser)]
@@ -30,6 +31,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Validate maritime evidence, trace a path, or export the interactive observatory.
+    Observe(observatory::Args),
     /// Compile data and linked .holo views into one offline interactive page.
     Compose(artifact::Compose),
     /// Evaluate a portable .holo program without creating a session.
@@ -453,6 +456,7 @@ fn run(cli: Cli) -> Result<()> {
     let value = match cli.command {
         Command::Eval(args) => artifact::eval(args)?,
         Command::Compose(args) => artifact::compose(args)?,
+        Command::Observe(args) => observatory::run(args)?,
         Command::Live => return artifact::live(),
         Command::Play { file, inputs } => return player::play(file, inputs),
         Command::Density {

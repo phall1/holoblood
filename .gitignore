@@ -2,3 +2,4 @@
 /.holorune
 .DS_Store
 /.wrangler/
+/maritime/__pycache__/
