@@ -1,0 +1,27 @@
+{
+  "title": "Harmonic orbits",
+  "subtitle": "Follow one sample as three oscillators move in and out of phase. Scrub time or press Play.",
+  "source": "Analytic curve · 4,096 evenly spaced samples over one cycle. Color follows sample order.",
+  "count": 4096,
+  "views": [
+    {
+      "name": "3 : 4 : 5",
+      "xyz": [
+        ["sin",["add",["mul",["u"],18.84955592],["mul",["time"],6.28318531]]],
+        ["cos",["mul",["u"],25.13274123]],
+        ["sin",["mul",["u"],31.41592654]]
+      ],
+      "tone": ["u"], "radius": 2
+    },
+    {
+      "name": "Unwrapped",
+      "xyz": [
+        ["unit","u"],
+        ["sin",["add",["mul",["u"],18.84955592],["mul",["time"],6.28318531]]],
+        ["cos",["mul",["u"],25.13274123]]
+      ],
+      "axes": ["Sample","3 cycles","4 cycles"],
+      "tone": ["u"], "radius": 2
+    }
+  ]
+}

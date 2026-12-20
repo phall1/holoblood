@@ -30,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Compile data and linked .holo views into one offline interactive page.
+    Compose(artifact::Compose),
     /// Evaluate a portable .holo program without creating a session.
     Eval(artifact::Eval),
     /// Stateful .holo runtime: one JSON request per line over stdio.
@@ -450,6 +452,7 @@ fn run(cli: Cli) -> Result<()> {
     let name = &cli.session;
     let value = match cli.command {
         Command::Eval(args) => artifact::eval(args)?,
+        Command::Compose(args) => artifact::compose(args)?,
         Command::Live => return artifact::live(),
         Command::Play { file, inputs } => return player::play(file, inputs),
         Command::Density {

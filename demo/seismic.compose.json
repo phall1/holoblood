@@ -1,0 +1,19 @@
+{
+  "title": "Below the Pacific",
+  "subtitle": "Fourteen days of earthquakes worldwide · drag to orbit, scroll to zoom, or pick a record and switch views. Larger, warmer marks indicate higher magnitudes.",
+  "source": "USGS · M2.5+ events in the 14 days ending 2026-12-20 03:35:32 UTC. Hours relative to that cutoff. Helix positions encode time, not geography. https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_month.geojson",
+  "id": "id", "label": "place", "metric": "magnitude", "clock": "hours",
+  "views": [
+    {"name":"Epicenters", "globe":["longitude","latitude"]},
+    {"name":"Section", "axes":["Longitude","Shallow","Latitude"],
+      "xyz":[["unit","longitude"],["neg",["unit","depth_km"]],["unit","latitude"]]},
+    {"name":"Timeline", "axes":["Later","Magnitude","Depth"],
+      "xyz":[["unit","hours"],["unit","magnitude"],["unit","depth_km"]]},
+    {"name":"Day coils", "axes":["","","Later"],
+      "xyz":[
+        ["mul",["cos",["mul","hours",0.2617993877991494]],["div","magnitude",7.1]],
+        ["mul",["sin",["mul","hours",0.2617993877991494]],["div","magnitude",7.1]],
+        ["unit","hours"]
+      ]}
+  ]
+}

@@ -155,6 +155,12 @@ fn tools() -> Value {
             &[]
         ),
         tool(
+            "compose",
+            "Compile a linked multi-view recipe with inline rows. Returns validation statistics, and optionally a standalone interactive HTML resource. No filesystem access.",
+            json!({"recipe":{"type":"object"},"html":{"type":"boolean","default":false}}),
+            &["recipe"]
+        ),
+        tool(
             "materialize",
             "Evaluate one inline .holo frame without accessing the session. Returns a receipt and summary. Set preview to render x/y/z as a PNG (default 960 × 540).",
             json!({
@@ -195,6 +201,11 @@ enum Call {
         key: String,
     },
     Preview(Frame),
+    Compose {
+        recipe: Value,
+        #[serde(default)]
+        html: bool,
+    },
     Materialize(Materialize),
 }
 
@@ -265,6 +276,7 @@ fn invoke(store: &Store, session: &str, call: Call) -> Result<Value> {
         Call::Diff { key } => diff(store, session, &key),
         Call::Preview(frame) => preview(store, session, frame),
         Call::Materialize(args) => materialize(args),
+        Call::Compose { recipe, html } => compose(recipe, html),
         Call::Guide {} => Ok(text(api::guide())),
         Call::Script { code, dry_run } => api::apply(store, session, &code, dry_run).map(text),
         Call::Read {} => store
@@ -303,6 +315,17 @@ fn preview(store: &Store, session: &str, frame: Frame) -> Result<Value> {
 
 fn image(png: Vec<u8>) -> Value {
     json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(png)})
+}
+
+fn compose(recipe: Value, html: bool) -> Result<Value> {
+    let package = crate::compose::compile(recipe).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let mut result = text(package.report());
+    if html {
+        result["content"].as_array_mut().unwrap().push(json!({
+            "type":"resource","resource":{"uri":"holorune://composition/view.html","mimeType":"text/html","text":package.html()?}
+        }));
+    }
+    Ok(result)
 }
 
 fn materialize(args: Materialize) -> Result<Value> {
@@ -400,6 +423,20 @@ mod tests {
     fn request(store: &Store, name: &str, args: Value) -> Value {
         let req = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":name,"arguments":args}});
         exchange(store, req.to_string().as_bytes()).remove(0)
+    }
+
+    #[test]
+    fn compose_returns_an_optional_embedded_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path().into());
+        let mut args = json!({"recipe":crate::compose::guide()["example"]});
+        let reply = request(&store, "compose", args.clone());
+        assert_eq!(reply["result"]["content"].as_array().unwrap().len(), 1);
+        args["html"] = json!(true);
+        let reply = request(&store, "compose", args);
+        let resource = &reply["result"]["content"][1]["resource"];
+        assert_eq!(resource["mimeType"], "text/html");
+        assert!(resource["text"].as_str().unwrap().contains("class Runtime"));
     }
 
     #[test]

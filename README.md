@@ -14,6 +14,18 @@ The viewer maps node names to positions and builds a second numeric program
 from `args` and `next` to draw the connections. Expand **Inspect the running
 programs** to download either curve, the latest patch or the wiring.
 
+## Compose an interactive page
+
+```sh
+holo compose demo/seismic.compose.json --data demo/seismic.rows.json -o seismic.html
+holo compose demo/harmonics.compose.json -o harmonics.html
+```
+
+Open either file offline. Track a USGS event across a globe, depth section,
+timeline and daily coils, or animate a parametric curve. Each view is a
+downloadable `.holo` program. See the [recipe guide](compose/README.md),
+`holo describe compose` or the `compose` MCP tool.
+
 ## Run a portable program
 
 ```sh

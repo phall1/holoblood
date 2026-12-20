@@ -12,6 +12,8 @@ pub mod baku;
 pub mod canvas;
 #[cfg(feature = "cli")]
 pub mod charts;
+#[cfg(feature = "cli")]
+pub mod compose;
 #[cfg(feature = "renderer")]
 pub mod compute;
 #[cfg(feature = "renderer")]

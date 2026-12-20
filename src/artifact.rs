@@ -10,6 +10,41 @@ use std::{
 };
 
 #[derive(Args)]
+pub struct Compose {
+    /// JSON recipe or - for stdin.
+    file: String,
+    /// Separate JSON array of records (instead of inline rows).
+    #[arg(long)]
+    data: Option<String>,
+    /// Create this offline HTML file. Omit to validate and inspect only.
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+}
+
+pub fn compose(args: Compose) -> Result<Value> {
+    let read = |file: &str| -> Result<Value> {
+        Ok(holorune::parse_unique(super::input(file)?.as_bytes())?)
+    };
+    let mut value = read(&args.file)?;
+    if let Some(file) = args.data {
+        anyhow::ensure!(
+            value.is_object() && value.get("rows").is_none(),
+            "use either inline rows or --data"
+        );
+        value["rows"] = read(&file)?;
+    }
+    let package = holorune::compose::compile(value)?;
+    let mut report = package.report();
+    if let Some(path) = args.out {
+        let html = package.html()?;
+        report["bytes"] = json!(html.len());
+        report["file"] = json!(path);
+        write_exports(vec![(path, html.into_bytes())])?;
+    }
+    Ok(report)
+}
+
+#[derive(Args)]
 pub struct Eval {
     #[arg(default_value = "-")]
     file: String,

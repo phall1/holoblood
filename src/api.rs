@@ -13,6 +13,7 @@ pub fn guide() -> Value {
     json!({
         "format":FORMAT,
         "artifact":holorune_core::guide(),
+        "compose":crate::compose::guide(),
         "script":script::GUIDE,
         "query":analysis::GUIDE,
         "feed":feed::GUIDE,
