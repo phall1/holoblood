@@ -76,6 +76,21 @@ fn agent_session_round_trip() {
 }
 
 #[test]
+fn ncsx_goal_object_scene() {
+    let lab = Lab::new();
+    lab.cmd(&["open"]);
+    let receipt = lab.cmd(&["script", "demo/ncsx.js"]);
+    assert_eq!(receipt["result"]["coils"], 18);
+    assert_eq!(receipt["result"]["coil_triangles"], 9216);
+    assert_eq!(receipt["result"]["plasma_triangles"], 1728);
+    assert_eq!(lab.cmd(&["inspect"])["entities"], 19);
+    assert_eq!(lab.cmd(&["query", r#"{"kind":"mesh"}"#])["count"], 19);
+    // Re-running replaces its own entities instead of duplicating them.
+    lab.cmd(&["script", "demo/ncsx.js"]);
+    assert_eq!(lab.cmd(&["inspect"])["entities"], 19);
+}
+
+#[test]
 fn live_telemetry_measure_and_undo() {
     let lab = Lab::new();
     lab.cmd(&["open"]);

@@ -178,6 +178,20 @@ holo -s assembly show
 | `demo/charts.js` | Sparkline, 3D histogram and vector field |
 | `demo/investigation.js` | Focused investigation after `holo demo` |
 | [Earth](demo/earth/README.md) | NOAA weather observations and predicted ISS/Tiangong tracks from CelesTrak elements |
+| `demo/ncsx.js` | BRepGPU's NCSX goal object: 18 modular-coil envelopes and the FOCUS plasma boundary from SIMSOPT Fourier coefficients |
+
+```sh
+holo -s ncsx open
+holo -s ncsx script demo/ncsx.js
+holo -s ncsx render ncsx.png --clean --width 1600 --height 1000
+```
+
+The NCSX study embeds the pinned `NCSX.dat` coil centerlines (30 modes, three
+base coils) and `input.NCSX_c09r00_halfTeslaTF` plasma boundary modes (136
+modes) from SIMSOPT commit
+`81436b4f7c655a4099eadadb168b7cc27923e555`. Three field periods and
+stellarator symmetry give 18 coils. Coil-pack sections are illustrative
+rectangles and the plasma boundary is not the vacuum vessel.
 
 Use separate sessions for independent scenes. `layout --steps 48` computes a deterministic 3D force layout, preserving atlas coordinates; add `--planar` for XY. `measure A B` reports atlas center distances and great-circle metrics for globe use. `slice x -0.4 0.4` clips visible triangle meshes and hides outside nodes; `explode 1.5` separates parts. Snapshot before editing geometry.
 
