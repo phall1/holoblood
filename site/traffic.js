@@ -11,7 +11,7 @@ const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const radians = Math.PI/180;
 const plane = new Path2D("M6 0 Q6 -1 1 -1 L-1 -5 -2 -5 -1 -1 -4 -.6 -5 -2 -6 -2 -5 0 -6 2 -5 2 -4 .6 -1 1 -2 5 -1 5 1 1 Q6 1 6 0");
 const ink = "#29281f", red = "#b93310";
-let width, height, selected, hits = [], feed, visible = false, pending = false;
+let width, height, land, selected, hits = [], feed, visible = false, pending = false;
 let earth, sphere=false, sampled, frame;
 let showFlights=true;
 
@@ -21,14 +21,21 @@ const project = (lon,lat)=>sphere ? earth.project(lon,lat) : [x(lon),y(lat)];
 const utc = seconds => new Date(Math.floor(seconds)*1000).toISOString().slice(11,19);
 const hhmm = seconds => utc(seconds).slice(0,5);
 
-function background(polygons) {
+function background() {
   width = canvas.clientWidth;
   height = canvas.clientHeight;
   const scale = Math.min(devicePixelRatio,2);
-  paper.width = canvas.width = Math.round(width*scale);
-  paper.height = canvas.height = Math.round(height*scale);
+  canvas.width = Math.round(width*scale);
+  canvas.height = Math.round(height*scale);
   ctx.setTransform(scale,0,0,scale,0,0);
   if (sphere) return earth.update();
+  if (paper.width===canvas.width && paper.height===canvas.height) return;
+  paper.width=canvas.width;
+  paper.height=canvas.height;
+  drawPaper(scale);
+}
+
+function drawPaper(scale) {
   const g = paper.getContext("2d");
   g.scale(scale,scale);
   g.fillStyle = "#faf7ee";
@@ -36,7 +43,7 @@ function background(polygons) {
   g.fillStyle = "#ddd9c8";
   g.strokeStyle = "#bdb8a5";
   g.lineWidth = .65;
-  for (const polygon of polygons) {
+  for (const polygon of land) {
     g.beginPath();
     for (const ring of polygon) {
       ring.forEach(([lon,lat],i) => i ? g.lineTo(x(lon),y(lat)) : g.moveTo(x(lon),y(lat)));
@@ -253,7 +260,14 @@ function view(on) {
   el("tip").textContent=on ? "Drag or use arrows to rotate · Pinch or scroll to zoom." : "Select Earth for satellite imagery.";
   if (on) locate();
   else earth?.stop();
-  if (canvas.clientWidth===width && canvas.clientHeight===height) refresh();
+  // Equal-sized views don't trigger ResizeObserver, even after a globe resize.
+  if (canvas.clientWidth===width && canvas.clientHeight===height) resize();
+}
+
+function resize() {
+  background();
+  refresh();
+  if (!sphere) panToSelection();
 }
 
 function earthControls() {
@@ -314,13 +328,12 @@ function connect() {
 }
 
 async function start() {
-  const [engine,land]=await Promise.all([createRuntime(),fetch("/land.json").then(r=>r.json())]);
+  const [engine,polygons]=await Promise.all([createRuntime(),fetch("/land.json").then(r=>r.json())]);
+  land=polygons;
   feed=flightFeed(engine,flights);
   if (reduced.matches) clock.toggle();
   new ResizeObserver(()=>{
-    background(land);
-    refresh();
-    if (!sphere) panToSelection();
+    resize();
     if (!el("flight").options.length) {
       connect();
       el("flight").value=selected;
