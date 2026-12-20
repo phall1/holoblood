@@ -1,0 +1,130 @@
+# HoloRune
+
+An agent programs a persistent 3D scene in [Psychoscript](https://github.com/anomalyco/psychoscript). A [Rune](https://github.com/anomalyco/rune) window follows the session. Operators can orbit, inspect, change views and scrub time while scripts and telemetry update the world.
+
+![Situation Room: synthetic relay delay between Nairobi and Dubai](demo/situation-room.png)
+
+## First session
+
+Rust 1.100 and a native GPU. Tested on Apple silicon with Metal. Use `cargo gc` in this workspace; plain Cargo works on machines without the build-cache wrapper.
+
+```sh
+cargo gc build --locked --release --bin holo
+export PATH="$PWD/target/release:$PATH"
+holo demo
+holo show
+```
+
+`demo` creates a new session and refuses to replace one. Run `holo show` directly to resume. `--session NAME` (default `default`) and `--root DIR` (default `.holorune` under the working directory) apply to every command. Use an absolute root when different clients share a room.
+
+Meridian is a **synthetic network exercise** on 18 real city coordinates. The 184 ms event and all circuits are simulated. Atlas, Graph and Field are local projections in the viewer. Click a point or a row, drag to orbit, scroll to zoom, drag the timeline to seek, press Space to pause, arrows to step, R to reset the camera, Esc to deselect. `SYNCED` refers to the local session file. The viewer's clock and controls stay local.
+
+## Agent loop
+
+In a second shell in the same directory, with `holo` on PATH:
+
+```sh
+holo describe script
+holo script demo/check.js
+holo snapshot baseline
+holo script --dry-run demo/graph.js
+holo script demo/graph.js
+holo inspect
+holo diff baseline
+holo render graph.png --width 1600 --height 900
+holo script demo/field.js
+holo capture field-room.png
+holo restore baseline
+```
+
+`render` draws the scene and label overlay. `capture` runs the entire Rune application headlessly. Both use the saved world; `render --time 3` samples without committing. Pick a new output path. `inspect` reports projected anchors, estimated label collisions, render limits, link and provenance diagnostics. An anchor inside the viewport does not guarantee an object is unobscured.
+
+Write a program on stdin or supply a file. Host reads return copies. Staged writes become visible together at commit. An uncaught error, invalid world, or stale revision rejects the edit. A read-only script preserves undo. `restore previous` swaps back one generation; named snapshots survive further edits. Saving the same snapshot key replaces it.
+
+```sh
+holo script - <<'JS'
+const route = world.get("route.nbo.dxb")
+world.patch("alert", {color:"#ff8756", label:`SIM / ${route.data.latency_ms} ms`})
+world.select("alert")
+return world.measure("city.nbo", "city.dxb")
+JS
+holo branch alternate --from baseline
+holo query '{"status":"simulated","kind":"path"}'
+holo export > world.json
+holo -s replay import world.json
+```
+
+`holo guide` is the machine-readable reference. `holo search particles`, `holo describe motion`, `holo describe charts` and `holo describe feed` narrow it. Inspect `result`, `diff`, `committed` and `revision` in script receipts. CLI errors go to stderr as JSON after argument parsing.
+
+### MCP
+
+Start `holo --root /absolute/session/directory --session default mcp` as a local stdio server against an existing session. Use the absolute path to the built binary in your client's command array. Available tools: `guide`, `script`, `read`, `query`, `inspect`, `diff`, `snapshot`, `restore`, `preview`. The last returns an inline PNG. One server serves one session. No network listener or filesystem tool is exposed to scripts.
+
+### More worlds
+
+```sh
+holo -s assembly open
+holo -s assembly script demo/assembly.js
+holo -s assembly show
+```
+
+| Program | What to look for |
+|---|---|
+| `demo/assembly.js` | 100,000 stable particle IDs morph between a shell and a helix. Compare seconds 1, 3.5, 6. |
+| `demo/vortex.js` | GPU spiral and figure-eight particle motion |
+| `demo/morph.js` | Mesh reconstruction and camera keyframes |
+| `demo/charts.js` | Sparkline, 3D histogram and vector field |
+| `demo/investigation.js` | Focused investigation after `holo demo` |
+| [Earth](demo/earth/README.md) | NOAA weather observations and predicted ISS/Tiangong tracks from CelesTrak elements |
+
+Use separate sessions for independent scenes. `layout --steps 48` computes a deterministic 3D force layout, preserving atlas coordinates; add `--planar` for XY. `measure A B` reports atlas center distances and great-circle metrics for globe use. `slice x -0.4 0.4` clips visible triangle meshes and hides outside nodes; `explode 1.5` separates parts. Snapshot before editing geometry.
+
+## Live data and Blender
+
+```sh
+holo -s earth open
+holo -s earth script demo/earth/weather.js
+holo -s earth ingest demo/quakes.geojson
+holo -s earth watch --once
+```
+
+`ingest` accepts GeoJSON Points and LineStrings or telemetry. `stream` reads one JSON batch per line and commits each independently. It stops at a bad batch, retaining earlier commits. For example:
+
+```json
+{"source":"exercise","status":"simulated","tracks":{"probe":[[0,0,0,1],[10,1,0,0]]}}
+```
+
+Coordinates are Y-up; a unit globe faces +Z at 0° longitude, 0° latitude. Track samples are `[seconds,x,y,z]` relative to the entity position. The script controls the time origin. Data sources should use consistent units and explicitly mark predictions and simulated records. The included observations are snapshots.
+
+For a running local [Baku](https://github.com/anomalyco/baku) session `studio`, create a separate HoloRune session for the assembly:
+
+```sh
+holo -s model open
+holo -s model baku studio
+ba session watch studio --format binary | holo -s model baku studio --stream
+```
+
+The bridge follows evaluated visible triangles, transforms, base colors and removals. A reconnect needs a fresh full snapshot. Baku owns its scene; a refresh replaces the imported meshes. Cameras, lights, materials beyond base color and wire-only objects stay in Blender.
+
+## Embed and verify
+
+[`examples/embed.rs`](examples/embed.rs) places two independent GPU views inside a Rune layout. Use `canvas::viewport(mark)` with a unique mark and install `canvas::Canvas` on the Rune app. The callback receives app state, mark and pixel size. Return `scene::build` for each viewport. `Canvas::render_with` lets other effects share the compositor.
+
+```sh
+cargo gc run --locked --example embed
+cargo gc fmt --all -- --check
+cargo gc clippy --locked --all-targets -- -D warnings
+cargo gc test --locked -- --include-ignored
+HOLO=./target/debug/holo node compat/parity.mjs
+node --test compat/parity.test.mjs
+uv run --offline demo/earth/refresh.py --check
+```
+
+The ignored tests require a GPU. The last check needs cached `sgp4`. See [compatibility checks](compat/README.md) and the [integration ledger](ROADMAP.md). Validation is local.
+
+## Operating limits
+
+- Sessions store current and previous worlds together, with a file lock and atomic replacement. Use a trusted local directory; session JSON and PNGs are plaintext. Do not expose the process as a public service.
+- The Rust Psychoscript VM has no ambient I/O. Programs have a 256 KiB source cap, 2 million steps, a 3 s VM timeout, 64 MiB VM heap and 16 MiB cumulative host argument budget. Native calls, serialization and GPU work have separate costs.
+- A world is limited to 31 MiB of serialized interchange data, 100,000 entities and 500,000 geometry entries plus links combined. CPU projection budgets 16,384 anchors and 160,000 triangles. GPU compute adds up to 131,072 particles across 64 clouds. Check `viewport.truncated` before interpreting a dense visualization.
+- The renderer uses additive HDR, bloom and projected geometry. Dense transparent surfaces can obscure each other. Use the data query and evidence fields for quantitative decisions. The spherical basemap, orbital approximations and synthetic scenarios are for visualization.

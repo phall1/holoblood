@@ -1,0 +1,17 @@
+pub mod analysis;
+pub mod api;
+pub mod baku;
+pub mod canvas;
+pub mod charts;
+pub mod compute;
+pub mod feed;
+pub mod gpu;
+pub mod instruments;
+pub mod mcp;
+pub mod model;
+pub mod motion;
+pub mod overlay;
+pub mod room;
+pub mod scene;
+pub mod script;
+pub mod store;

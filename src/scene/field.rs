@@ -1,0 +1,160 @@
+use super::*;
+
+impl Frame {
+    pub(super) fn path(&mut self, p: Vec3, rgb: Vec3, e: &Entity) {
+        let points = rows(&e.data["points"]);
+        let phase = ((self.time * 0.21).fract() as f32
+            + p.x
+            + points.first().and_then(|v| number(&v[0])).unwrap_or(0.))
+        .rem_euclid(1.);
+        let cursor = phase * points.len().saturating_sub(1) as f32;
+        for (i, pair) in points.windows(2).enumerate() {
+            let (Some(a), Some(b)) = (xyz(&pair[0], 0), xyz(&pair[1], 0)) else {
+                continue;
+            };
+            let t = cursor - i as f32;
+            self.line(p + a, p + b, rgb, 0.72, 1.45);
+            if (0.0..1.).contains(&t)
+                && let Some(q) = self.project(p + a.lerp(b, t))
+            {
+                self.halo(q, 7., rgb, 0.42);
+                self.dot(q, 2., rgb.lerp(Vec3::ONE, 0.48), 1.);
+            }
+        }
+    }
+
+    pub(super) fn trail(&mut self, time: f64, p: Vec3, rgb: Vec3, e: &Entity) {
+        let samples = rows(&e.data["samples"]);
+        let span = e.data["trail"].as_f64().unwrap_or(8.);
+        let start = time - span;
+        let Some(local) = track_at(samples, start) else {
+            return;
+        };
+        let origin = Vec3::from(e.position);
+        let mut prev = origin + local;
+        for key in samples {
+            let Some(t) = key[0].as_f64() else {
+                continue;
+            };
+            if t <= start {
+                continue;
+            }
+            if t >= time {
+                break;
+            }
+            let Some(v) = xyz(key, 1) else {
+                continue;
+            };
+            let alpha = ((t - start) / span) as f32;
+            self.line(prev, origin + v, rgb, alpha * 0.84, 2.);
+            prev = origin + v;
+        }
+        if span > 0. {
+            self.line(prev, p, rgb, 0.92, 2.);
+        }
+    }
+
+    pub(super) fn mesh(&mut self, p: Vec3, rgb: Vec3, e: &Entity) {
+        for face in rows(&e.data["points"]).as_chunks::<3>().0 {
+            let (Some(a), Some(b), Some(c)) =
+                (xyz(&face[0], 0), xyz(&face[1], 0), xyz(&face[2], 0))
+            else {
+                continue;
+            };
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            let light = Vec3::new(self.time.cos() as f32, 1.5, self.time.sin() as f32).normalize();
+            let strength = 0.08 + 0.24 * normal.dot(light).abs();
+            self.facet([p + a, p + b, p + c], rgb, strength);
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                self.line(p + u, p + v, rgb, 0.44, 1.1);
+            }
+        }
+    }
+
+    fn facet(&mut self, points: [Vec3; 3], rgb: Vec3, alpha: f32) {
+        if let [Some(a), Some(b), Some(c)] = points.map(|v| self.project(v)) {
+            self.triangle([a, b, c], rgb, [alpha; 3]);
+        }
+    }
+
+    fn grid(&mut self, p: Vec3, r: f32, rgb: Vec3) {
+        for i in -20..=20 {
+            let f = i as f32 / 20.;
+            let major = i % 5 == 0;
+            let alpha = if major { 0.58 } else { 0.22 };
+            for (a, b) in [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)] {
+                let c = p + a * r * f;
+                self.line(
+                    c - b * r,
+                    c + b * r,
+                    rgb,
+                    alpha,
+                    if major { 1.25 } else { 0.9 },
+                );
+            }
+        }
+    }
+
+    pub(super) fn field(&mut self, p: Vec3, r: f32, rgb: Vec3, e: &Entity) {
+        if e.kind == "grid" {
+            return self.grid(p, r, rgb);
+        }
+        let values = rows(&e.data["values"]);
+        let cols = values.first().map_or(0, |v| rows(v).len());
+        let measured = values.len() > 1 && cols > 1;
+        let amp = number(&e.data["amplitude"]).unwrap_or(1.);
+        let (nx, nz) = if measured {
+            ((cols - 1).min(96), (values.len() - 1).min(96))
+        } else {
+            (48, 48)
+        };
+        self.truncated |= measured && (cols > 97 || values.len() > 97);
+        let phase = self.angle(1.6);
+        self.draw_surface(nx, nz, rgb, |i, j| {
+            let x = 2. * i as f32 / nx as f32 - 1.;
+            let z = 2. * j as f32 / nz as f32 - 1.;
+            let h = if measured {
+                number(&values[j * (values.len() - 1) / nz][i * (cols - 1) / nx]).unwrap_or(0.)
+            } else {
+                let d = x.hypot(z);
+                0.22 * r * (d * 10. - phase).cos() * (-d * d * 1.8).exp()
+            } * amp;
+            (p + Vec3::new(x * r, h, z * r), (h / r).clamp(0., 1.))
+        });
+    }
+
+    fn draw_surface(
+        &mut self,
+        nx: usize,
+        nz: usize,
+        rgb: Vec3,
+        sample: impl Fn(usize, usize) -> (Vec3, f32),
+    ) {
+        let mut prev = vec![Vec3::ZERO; nx + 1];
+        for j in 0..=nz {
+            let z = 2. * j as f32 / nz as f32 - 1.;
+            let mut left = Vec3::ZERO;
+            let mut diagonal = Vec3::ZERO;
+            for (i, above) in prev.iter_mut().enumerate() {
+                let (q, peak) = sample(i, j);
+                let ink = rgb.lerp(Vec3::new(1., 0.76, 0.27), peak.powi(2));
+                let scan =
+                    (1. - (z - (self.time * 0.38).rem_euclid(2.) as f32 + 1.).abs() * 12.).max(0.);
+                if i > 0 {
+                    self.line(left, q, ink, 0.41 + scan * 0.44, 1.12);
+                }
+                if j > 0 {
+                    self.line(*above, q, ink, 0.25 + peak * 0.4, 1.);
+                }
+                if i > 0 && j > 0 {
+                    let alpha = 0.028 + peak * 0.15;
+                    self.facet([diagonal, left, q], ink, alpha);
+                    self.facet([diagonal, q, *above], ink, alpha);
+                }
+                left = q;
+                diagonal = *above;
+                *above = q;
+            }
+        }
+    }
+}

@@ -1,0 +1,69 @@
+use crate::{
+    analysis, baku, feed, gpu,
+    model::{self, World},
+    overlay, scene, script,
+    store::Store,
+};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+
+pub const FORMAT: &str = "holorune.world/1";
+
+pub fn guide() -> Value {
+    json!({
+        "format":FORMAT,
+        "script":script::GUIDE,
+        "query":analysis::GUIDE,
+        "feed":feed::GUIDE,
+        "motion":crate::motion::GUIDE,
+        "compute":crate::compute::GUIDE,
+        "charts":crate::charts::GUIDE,
+        "baku":baku::GUIDE,
+        "views":model::VIEWS,
+        "kinds":model::KINDS,
+        "evidence":model::STATUSES,
+        "entity":model::Entity::default(),
+        "camera":model::Camera::default(),
+        "coordinates":"Y up, +Z faces camera at yaw 0. Unit globe: [cos(lat)*sin(lon),sin(lat),cos(lat)*cos(lon)]. Timeline seconds. Color #rrggbb.",
+        "geometry":"mesh data.points triangle triples; path data.points polyline; track data.samples ordered [seconds,x,y,z]; data.graph_position [x,y,z] for graph layout.",
+        "transaction":"Read current session, run one isolated program, validate, compare revision and commit atomically. Use snapshot before larger edits. restore previous undoes one change."
+    })
+}
+
+pub fn apply(store: &Store, name: &str, code: &str, dry_run: bool) -> Result<Value> {
+    let before = store.load(name)?;
+    let (mut after, result) = script::execute(&before, code)?;
+    after.revision = before.revision;
+    model::validate(&after)?;
+    let changed = after != before;
+    let committed = changed && !dry_run;
+    if committed {
+        after = store.commit(name, before.revision, &after)?;
+    }
+    Ok(
+        json!({"revision":after.revision,"changed":changed,"committed":committed,"result":result,"diff":analysis::diff(&before,&after)}),
+    )
+}
+
+pub fn check_size(width: u32, height: u32) -> Result<()> {
+    ensure!(
+        (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 16_777_216,
+        "invalid frame size (1–8192 per axis, max 16 MP)"
+    );
+    Ok(())
+}
+
+pub fn preview(world: &World, width: u32, height: u32) -> Result<Vec<u8>> {
+    check_size(width, height)?;
+    model::validate(world)?;
+    let scene = scene::build(world, width, height);
+    let mut pixels = gpu::render(&scene, width, height)?;
+    overlay::paint(&mut pixels, width, height, world, &scene);
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    encoder.write_header()?.write_image_data(&pixels)?;
+    Ok(png)
+}

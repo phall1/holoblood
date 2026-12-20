@@ -1,0 +1,31 @@
+[package]
+name = "holorune"
+edition = "2024"
+version = "0.1.0"
+publish = false
+default-run = "holo"
+
+[[bin]]
+name = "holo"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+font8x8 = "0.3"
+anyhow = "1"
+serde = {version="1", features=["derive"]}
+serde_json = { version="1", features=["float_roundtrip"] }
+clap = {version="4", features=["derive"]}
+png = "0.18"
+psychoscript = {git="https://github.com/anomalyco/psychoscript", rev="e51492a4010f5341ea0786803a53aeaa5a9eec96", default-features=false, features=["compiler","preserve-order"]}
+rune = {git="https://github.com/anomalyco/rune", rev="3062e9b86b5a02b97c8ed4e8f49fcfc4d6902fc1"}
+wgpu = {version="30", default-features=false, features=["std","parking_lot","metal","wgsl","vulkan","dx12"]}
+bytemuck = {version="1.25", features=["derive"]}
+pollster = "0.4"
+glam = "0.33"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0

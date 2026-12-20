@@ -1,0 +1,32 @@
+{
+  "type": "FeatureCollection",
+  "metadata": {
+    "title": "USGS Earthquakes",
+    "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=2024-01-01&endtime=2024-01-02&minmagnitude=6",
+    "count": 2
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "us6000m0xm",
+      "properties": {
+        "mag": 6.2, "place": "8 km SW of Anamizu, Japan",
+        "title": "M 6.2 - 8 km SW of Anamizu, Japan",
+        "time": 1704093521584, "status": "reviewed", "type": "earthquake",
+        "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us6000m0xm"
+      },
+      "geometry": {"type": "Point", "coordinates": [136.8272, 37.1895, 10]}
+    },
+    {
+      "type": "Feature",
+      "id": "us6000m0xl",
+      "properties": {
+        "mag": 7.5, "place": "2024 Noto Peninsula, Japan Earthquake",
+        "title": "M 7.5 - 2024 Noto Peninsula, Japan Earthquake",
+        "time": 1704093009476, "status": "reviewed", "type": "earthquake",
+        "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us6000m0xl"
+      },
+      "geometry": {"type": "Point", "coordinates": [137.271, 37.4874, 10]}
+    }
+  ]
+}

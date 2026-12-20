@@ -1,0 +1,378 @@
+use anyhow::{Context, Result, ensure};
+use clap::{Args, Parser, Subcommand};
+use holorune::{
+    analysis, api, baku, feed, instruments, mcp,
+    model::{World, validate},
+    room, scene, script,
+    store::Store,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, BufRead, Read, Write},
+    path::PathBuf,
+    time::Duration,
+};
+
+#[derive(Parser)]
+#[command(version, about = "HoloRune • agent-programmable spatial analytics")]
+struct Cli {
+    #[arg(long, default_value = ".holorune", global = true)]
+    root: PathBuf,
+    #[arg(long, short, default_value = "default", global = true)]
+    session: String,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    #[command(flatten)]
+    Sessions(Sessions),
+    #[command(flatten)]
+    Edit(Edit),
+    #[command(flatten)]
+    Readout(Readout),
+    /// Run the live native Rune viewer.
+    Show,
+    /// Capture the full Rune application including the inspector.
+    Capture { file: PathBuf },
+    /// Serve a session over MCP stdio.
+    Mcp,
+    /// Ingest one JSON batch per line from stdin; emit a receipt per commit.
+    Stream,
+    /// Emit an NDJSON summary when the session revision changes.
+    Watch {
+        #[arg(long)]
+        once: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Sessions {
+    /// Create an empty session or resume it without resetting.
+    Open,
+    List,
+    /// Create the Situation Room demo in a fresh session.
+    Demo,
+    Snapshot {
+        key: String,
+    },
+    Restore {
+        #[arg(default_value = "previous")]
+        key: String,
+    },
+    /// Copy current or saved state to a new independent session.
+    Branch {
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Create a session from a holorune.world/1 JSON file.
+    Import {
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum Edit {
+    /// Run Psychoscript from a file or stdin (-).
+    Script {
+        #[arg(default_value = "-")]
+        file: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Import a GeoJSON or telemetry batch.
+    Ingest {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Read evaluated geometry from a local Baku session.
+    Baku {
+        source: String,
+        #[arg(long)]
+        stream: bool,
+    },
+    Layout {
+        #[arg(long)]
+        planar: bool,
+        #[arg(long, default_value_t = 48)]
+        steps: u32,
+    },
+    Timeline {
+        #[arg(long, allow_hyphen_values = true)]
+        time: Option<f64>,
+        #[arg(long, allow_hyphen_values = true)]
+        speed: Option<f64>,
+    },
+    #[command(allow_negative_numbers = true)]
+    Slice {
+        axis: String,
+        min: f32,
+        max: f32,
+    },
+    Explode {
+        factor: f32,
+    },
+}
+
+#[derive(Args)]
+struct Frame {
+    #[arg(long, default_value_t = 1600)]
+    width: u32,
+    #[arg(long, default_value_t = 900)]
+    height: u32,
+    #[arg(long)]
+    time: Option<f64>,
+}
+
+#[derive(Subcommand)]
+enum Readout {
+    Guide,
+    Search {
+        term: String,
+    },
+    Describe {
+        topic: String,
+    },
+    Inspect {
+        #[command(flatten)]
+        frame: Frame,
+    },
+    Query {
+        #[arg(default_value = "{}")]
+        filter: String,
+    },
+    Measure {
+        a: String,
+        b: String,
+    },
+    Diff {
+        #[arg(default_value = "previous")]
+        key: String,
+    },
+    /// Print portable world JSON to stdout.
+    Export,
+    /// Save a GPU-rendered PNG.
+    Render {
+        file: PathBuf,
+        #[command(flatten)]
+        frame: Frame,
+    },
+}
+
+fn input(file: &str) -> Result<String> {
+    let reader: Box<dyn Read> = if file == "-" {
+        Box::new(io::stdin())
+    } else {
+        Box::new(fs::File::open(file).with_context(|| file.to_owned())?)
+    };
+    let mut data = String::new();
+    reader
+        .take(32 * 1024 * 1024 + 1)
+        .read_to_string(&mut data)?;
+    ensure!(data.len() <= 32 * 1024 * 1024, "input exceeds 32 MiB");
+    Ok(data)
+}
+
+fn summary(name: &str, w: &World) -> Value {
+    json!({"session":name,"revision":w.revision,"entities":w.entities.len(),"time":w.time,"speed":w.speed,"view":w.view,"selected":w.selected})
+}
+
+fn branch(store: &Store, name: &str, dest: &str, from: Option<String>) -> Result<Value> {
+    let world = match from {
+        Some(key) => store.read_snapshot(name, &key)?,
+        None => store.load(name)?,
+    };
+    store.create(dest, &world)?;
+    Ok(summary(dest, &store.load(dest)?))
+}
+
+fn import(store: &Store, name: &str, file: &str) -> Result<()> {
+    let data: Value = serde_json::from_str(&input(file)?)?;
+    ensure!(data["format"] == api::FORMAT, "unsupported world format");
+    store.create(name, &serde_json::from_value(data["world"].clone())?)
+}
+
+fn open(store: &Store, name: &str) -> Result<()> {
+    if !store.list()?.iter().any(|s| s == name) {
+        store.create(name, &World::default())?;
+    }
+    Ok(())
+}
+
+fn sessions(store: &Store, name: &str, cmd: Sessions) -> Result<Value> {
+    match cmd {
+        Sessions::Open => open(store, name)?,
+        Sessions::List => return Ok(json!(store.list()?)),
+        Sessions::Demo => {
+            let (world, _) = script::execute(&World::default(), include_str!("../demo/room.js"))?;
+            store.create(name, &world)?;
+        }
+        Sessions::Snapshot { key } => store.snapshot(name, &key)?,
+        Sessions::Restore { key } => return Ok(summary(name, &store.restore(name, &key)?)),
+        Sessions::Branch { name: dest, from } => return branch(store, name, &dest, from),
+        Sessions::Import { file } => import(store, name, &file)?,
+    }
+    Ok(summary(name, &store.load(name)?))
+}
+
+fn ingest(store: &Store, name: &str, batch: &str) -> Result<Value> {
+    let mut w = store.load(name)?;
+    let count = feed::ingest(&mut w, &serde_json::from_str(batch)?)?;
+    let saved = store.commit(name, w.revision, &w)?;
+    Ok(json!({"ingested":count,"revision":saved.revision}))
+}
+
+fn edit(store: &Store, name: &str, cmd: Edit) -> Result<Value> {
+    let mut w = store.load(name)?;
+    match cmd {
+        Edit::Script { file, dry_run } => return api::apply(store, name, &input(&file)?, dry_run),
+        Edit::Ingest { file } => return ingest(store, name, &input(&file)?),
+        Edit::Baku { source, .. } => {
+            baku::import(&mut w, &source)?;
+        }
+        Edit::Layout { steps, planar } => {
+            layout(&mut w, steps, planar)?;
+            w.view = "graph".into();
+        }
+        Edit::Timeline { time, speed } => {
+            w.time = time.unwrap_or(w.time);
+            w.speed = speed.unwrap_or(w.speed);
+        }
+        Edit::Slice { axis, min, max } => {
+            instruments::slice(&mut w, &axis, min, max)?;
+        }
+        Edit::Explode { factor } => {
+            instruments::explode(&mut w, factor)?;
+        }
+    }
+    Ok(summary(name, &store.commit(name, w.revision, &w)?))
+}
+
+fn layout(world: &mut World, steps: u32, planar: bool) -> Result<()> {
+    if planar {
+        analysis::planar(world, steps)
+    } else {
+        analysis::layout(world, steps)
+    }
+}
+
+fn frame_world(store: &Store, name: &str, f: &Frame) -> Result<World> {
+    api::check_size(f.width, f.height)?;
+    let mut w = store.load(name)?;
+    w.time = f.time.unwrap_or(w.time);
+    validate(&w)?;
+    Ok(w)
+}
+
+fn render(store: &Store, name: &str, file: PathBuf, f: Frame) -> Result<Value> {
+    let w = frame_world(store, name, &f)?;
+    let bytes = api::preview(&w, f.width, f.height)?;
+    let mut out = fs::File::create_new(&file).context("choose a new PNG path")?;
+    out.write_all(&bytes)?;
+    Ok(json!({"file":file,"revision":w.revision,"width":f.width,"height":f.height,"time":w.time}))
+}
+
+fn readout(store: &Store, name: &str, cmd: Readout) -> Result<Value> {
+    match cmd {
+        Readout::Guide => Ok(api::guide()),
+        Readout::Search { term } => {
+            let mut guide = api::guide();
+            let needle = term.to_lowercase();
+            guide.as_object_mut().unwrap().retain(|k, v| {
+                k.contains(&needle) || v.to_string().to_lowercase().contains(&needle)
+            });
+            Ok(guide)
+        }
+        Readout::Describe { topic } => api::guide()
+            .get(topic)
+            .cloned()
+            .context("unknown topic; run holo guide"),
+        Readout::Inspect { frame: f } => {
+            let w = frame_world(store, name, &f)?;
+            Ok(analysis::inspect(
+                &w,
+                &scene::build(&w, f.width, f.height),
+                f.width,
+                f.height,
+            ))
+        }
+        Readout::Render { file, frame } => render(store, name, file, frame),
+        Readout::Query { filter } => {
+            analysis::query(&store.load(name)?, &serde_json::from_str(&filter)?)
+        }
+        Readout::Measure { a, b } => instruments::measure(&store.load(name)?, &a, &b),
+        Readout::Diff { key } => {
+            let (before, current) = store.comparison(name, &key)?;
+            Ok(analysis::diff(&before, &current))
+        }
+        Readout::Export => Ok(json!({"format":api::FORMAT,"world":store.load(name)?})),
+    }
+}
+
+fn emit(value: &Value) -> Result<()> {
+    writeln!(io::stdout().lock(), "{value}")?;
+    Ok(())
+}
+
+fn stream(store: &Store, name: &str) -> Result<()> {
+    let mut reader = io::stdin().lock();
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .by_ref()
+            .take(8 * 1024 * 1024 + 1)
+            .read_line(&mut line)?;
+        if n == 0 {
+            return Ok(());
+        }
+        ensure!(n <= 8 * 1024 * 1024, "batch exceeds 8 MiB");
+        emit(&ingest(store, name, &line)?)?;
+    }
+}
+
+fn watch(store: &Store, name: &str, once: bool) -> Result<()> {
+    let mut cursor = holorune::store::Cursor::default();
+    loop {
+        if let Some(w) = cursor.read(store, name)? {
+            emit(&summary(name, &w))?;
+        }
+        if once {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let store = Store::new(cli.root.clone());
+    let name = &cli.session;
+    let value = match cli.command {
+        Command::Sessions(c) => sessions(&store, name, c)?,
+        Command::Edit(Edit::Baku {
+            source,
+            stream: true,
+        }) => return baku::stream(&store, name, &source, io::stdin().lock()),
+        Command::Edit(c) => edit(&store, name, c)?,
+        Command::Readout(c) => readout(&store, name, c)?,
+        Command::Show => return room::run(cli.root, cli.session),
+        Command::Capture { file } => {
+            ensure!(!file.try_exists()?, "choose a new capture path");
+            return room::capture(cli.root, cli.session, file);
+        }
+        Command::Mcp => return mcp::serve(cli.root, cli.session),
+        Command::Stream => return stream(&store, name),
+        Command::Watch { once } => return watch(&store, name, once),
+    };
+    emit(&value)
+}
+
+fn main() -> std::process::ExitCode {
+    if let Err(e) = run(Cli::parse()) {
+        eprintln!("{}", json!({"error":format!("{e:#}")}));
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
