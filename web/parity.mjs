@@ -25,6 +25,11 @@ for (const name of ["orbit","bloom","resonance","feedback"]) {
   console.log(name, "native / Wasm addresses, lengths and ranges agree");
 }
 const state = runtime.inspect();
+assert.throws(() => runtime.load([1,1,{a:{op:"u"}},{x:"a"},{}]));
+assert.throws(() => runtime.patch({
+  expect: {lobes: state.definitions.lobes}, nodes: {lobes:["const",[],3,null,null]}
+}));
+assert.deepEqual(runtime.inspect(), state);
 runtime.step(0,{speed:.25});
 const edit = {expect:{lobes:state.definitions.lobes},nodes:{lobes:{op:"const",value:7}}};
 assert.ok(runtime.patch(edit).reused>0);

@@ -106,17 +106,7 @@ impl Engine {
         if expected != self.revision {
             return Err(format!("stale revision; current {}", self.revision));
         }
-        if source.len() > 1024 * 1024 {
-            return Err("program exceeds 1 MiB".into());
-        }
-        let program: Program = parse_unique(source.as_bytes()).map_err(|e| e.to_string())?;
-        if serde_json::to_vec(&program)
-            .map_err(|e| e.to_string())?
-            .len()
-            > 1024 * 1024
-        {
-            return Err("canonical program exceeds 1 MiB".into());
-        }
+        let program = strict::program(source)?;
         let plan = Plan::compile(&program)?;
         let old = self.live.as_ref().map(|c| &c.plan.keys);
         let prior: BTreeSet<_> = old.into_iter().flat_map(|m| m.values()).copied().collect();

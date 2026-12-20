@@ -56,3 +56,32 @@ pub fn parse_unique<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> serde_json::Resu
     serde_json::from_slice::<Check>(bytes)?;
     serde_json::from_slice(bytes)
 }
+
+pub(super) fn program(source: &str) -> Result<super::Program, String> {
+    use serde_json::Value;
+    const LIMIT: usize = 1024 * 1024;
+    if source.len() > LIMIT {
+        return Err("program exceeds 1 MiB".into());
+    }
+    // Serde's derived struct deserializers also accept positional arrays.
+    // Require named JSON fields so declaration order never becomes part of v1.
+    let raw: Value = parse_unique(source.as_bytes()).map_err(|e| e.to_string())?;
+    let nodes = raw
+        .get("nodes")
+        .and_then(Value::as_object)
+        .ok_or("expected program with a nodes object")?;
+    for (id, node) in nodes {
+        if !node.is_object() {
+            return Err(format!("{id}: expected a node object"));
+        }
+    }
+    let program = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+    if serde_json::to_vec(&program)
+        .map_err(|e| e.to_string())?
+        .len()
+        > LIMIT
+    {
+        return Err("canonical program exceeds 1 MiB".into());
+    }
+    Ok(program)
+}

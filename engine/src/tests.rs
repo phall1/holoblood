@@ -1,4 +1,20 @@
 use super::*;
+
+#[test]
+fn positional_arrays_never_replace_live_definitions() -> Result<(), String> {
+    let mut e = Engine::default();
+    e.load_str(LIVE)?;
+    let before = e.inspect()?;
+    assert!(
+        e.load_str(r#"[1,1,{"a":{"op":"u"}},{"x":"a"},{}]"#)
+            .is_err()
+    );
+    let edit = json!({"expect":{"lobes":before["definitions"]["lobes"]},
+        "nodes":{"lobes":["const",[],3,null,null]}});
+    assert!(e.patch(&edit).is_err());
+    assert_eq!(e.inspect()?, before);
+    Ok(())
+}
 #[test]
 fn rejects_escaped_duplicate_aliases_and_retains_signed_zero() -> Result<(), String> {
     let mut e = Engine::default();
