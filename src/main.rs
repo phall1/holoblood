@@ -201,7 +201,11 @@ fn input(file: &str) -> Result<String> {
 }
 
 fn summary(name: &str, w: &World) -> Value {
-    json!({"session":name,"revision":w.revision,"entities":w.entities.len(),"time":w.time,"speed":w.speed,"view":w.view,"selected":w.selected})
+    let mut report = json!({"session":name,"revision":w.revision,"entities":w.entities.len(),"time":w.time,"speed":w.speed,"view":w.view,"selected":w.selected});
+    if let Some(d) = &w.density {
+        report["density"] = d.summary();
+    }
+    report
 }
 
 fn branch(store: &Store, name: &str, dest: &str, from: Option<String>) -> Result<Value> {
@@ -386,8 +390,7 @@ fn save_atlas(store: &Store, name: &str, w: &World, start: std::time::Instant) -
     let elapsed = start.elapsed().as_secs_f64();
     store.create(name, w)?;
     let mut report = summary(name, w);
-    if let Some(d) = &w.density {
-        report["density"] = d.summary();
+    if w.density.is_some() {
         report["aggregation_seconds"] = json!(elapsed);
     }
     Ok(report)

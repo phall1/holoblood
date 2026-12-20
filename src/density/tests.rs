@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn diff_reports_moved_points_even_with_identical_totals() -> Result<()> {
+    let world = |input: &[u8]| -> Result<World> {
+        Ok(World {
+            density: Some(Density::ingest(
+                input,
+                false,
+                "fixture".into(),
+                "observed".into(),
+            )?),
+            ..World::default()
+        })
+    };
+    let a = world(b"10,20\n")?;
+    let b = world(b"11,20\n")?;
+    let diff = crate::analysis::diff;
+    assert_eq!(diff(&a, &b)["settings"]["density"]["changed_cells"], 2);
+    assert_eq!(
+        diff(&a, &World::default())["settings"]["density"]["changed_cells"],
+        1
+    );
+    assert!(diff(&a, &a)["settings"].get("density").is_none());
+    Ok(())
+}
+
+#[test]
 #[ignore = "regenerates one billion synthetic records; run in release mode"]
 fn briefing_grid_matches_billion_point_session() -> Result<()> {
     let fresh = Density::synthetic(1_000_000_000, 42)?;

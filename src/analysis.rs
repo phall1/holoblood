@@ -158,8 +158,33 @@ pub fn diff(before: &World, after: &World) -> Value {
         }
     }
     let settings = |w: &World| json!({"camera":w.camera,"time":w.time,"speed":w.speed,"view":w.view,"selected":w.selected});
+    let mut delta = changes(settings(before), settings(after));
+    if let Some(change) = density_change(before, after) {
+        delta["density"] = change;
+    }
     json!({"from":before.revision,"to":after.revision,"added":added,"removed":removed,
-        "changed":changed,"settings":changes(settings(before),settings(after))})
+        "changed":changed,"settings":delta})
+}
+
+fn density_change(before: &World, after: &World) -> Option<Value> {
+    let a = before.density.as_ref();
+    let b = after.density.as_ref();
+    if a == b {
+        return None;
+    }
+    // Distributions can change even when totals and metadata are identical.
+    let changed_cells = match (a, b) {
+        (Some(old), Some(new)) => old.grid.levels[0]
+            .iter()
+            .zip(&new.grid.levels[0])
+            .filter(|(x, y)| x != y)
+            .count(),
+        (Some(d), None) | (None, Some(d)) => d.grid.occupied,
+        (None, None) => return None,
+    };
+    Some(
+        json!({"before":a.map(crate::density::Density::summary),"after":b.map(crate::density::Density::summary),"changed_cells":changed_cells}),
+    )
 }
 
 #[cfg(test)]

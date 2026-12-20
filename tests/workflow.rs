@@ -163,6 +163,7 @@ fn density_session_shares_counts_between_scripts_and_cli() {
     lab.run(&["density", "--source", "fixture"], "20,30\n20,30\n", true);
     let cell = lab.cmd(&["cell", "20", "30"]);
     assert_eq!(cell["count"], 2);
+    assert_eq!(lab.cmd(&["open"])["density"]["nodes"], 2);
     let result = lab.run(
         &["script"],
         "world.select('earth');return world.cell(20,30)",
@@ -183,4 +184,5 @@ fn density_session_shares_counts_between_scripts_and_cli() {
         false,
     );
     assert_eq!(lab.cmd(&["list"]), json!(["default"]));
+    assert_eq!(lab.cmd(&["branch", "copy"])["density"]["nodes"], 2);
 }
