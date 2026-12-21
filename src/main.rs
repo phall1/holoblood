@@ -19,6 +19,7 @@ mod observatory;
 mod plan;
 mod player;
 mod sequence;
+mod term;
 
 #[derive(Parser)]
 #[command(version, about = "HoloRune • programmable visual computing engine")]
@@ -48,6 +49,18 @@ enum Command {
         file: PathBuf,
         #[arg(long, default_value = "{}", value_parser=artifact::parse_inputs)]
         inputs: holorune::Inputs,
+    },
+    /// Play an x/y/z program inside a terminal (Kitty graphics), e.g. a phux
+    /// pane. Hot-reloads saved edits; JSON objects on piped stdin set inputs.
+    Term {
+        file: PathBuf,
+        #[arg(long, default_value = "{}", value_parser=artifact::parse_inputs)]
+        inputs: holorune::Inputs,
+        #[arg(long, default_value_t = 20.)]
+        fps: f64,
+        /// Longest frame side in pixels; the terminal scales it to the pane.
+        #[arg(long, default_value_t = 640)]
+        max: u32,
     },
     #[command(flatten)]
     Sessions(Sessions),
@@ -474,6 +487,12 @@ fn run(cli: Cli) -> Result<()> {
         Command::Run(args) => return plan::run(&store, name, args),
         Command::Live => return artifact::live(),
         Command::Play { file, inputs } => return player::play(file, inputs),
+        Command::Term {
+            file,
+            inputs,
+            fps,
+            max,
+        } => return term::term(file, inputs, fps, max),
         Command::Density {
             file,
             source,

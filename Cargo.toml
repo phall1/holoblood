@@ -33,7 +33,7 @@ required-features = ["cli"]
 
 [features]
 default = ["cli"]
-cli = ["renderer", "dep:clap", "dep:psychoscript", "dep:rune", "dep:png"]
+cli = ["renderer", "dep:clap", "dep:libc", "dep:psychoscript", "dep:rune", "dep:png"]
 renderer = [
     "dep:anyhow", "dep:base64", "dep:bytemuck", "dep:flate2", "dep:font8x8",
     "dep:glam", "dep:pollster", "dep:serde", "dep:serde_json", "dep:wgpu",
@@ -48,6 +48,7 @@ serde = { version = "1", features = ["derive", "rc"], optional = true }
 flate2 = { version = "1", optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
+libc = { version = "0.2", optional = true }
 png = { version = "0.18", optional = true }
 psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "b753e7989404c5d481a6fa87766e6d4df90a7934", default-features = false, features = ["compiler", "preserve-order"], optional = true }
 # Release builds need tooling for the viewer's --snap capture path.

@@ -1,0 +1,13 @@
+id = "io.phall.holorune"
+name = "HoloRune"
+version = "0.1.0"
+min_phux_version = "0.183.0"
+description = "Live HoloRune visuals in phux panes, starting with your agent fleet as a galaxy."
+platforms = ["linux", "macos"]
+
+[[panes]]
+id = "galaxy"
+title = "HoloRune: agent galaxy"
+description = "Working agents add arms and spin; blocked agents make the core throb."
+placement = "split"
+command = ["sh", "fleet.sh"]

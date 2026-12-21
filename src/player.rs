@@ -17,7 +17,7 @@ use std::{
 const LIMIT: u64 = 1024 * 1024;
 const SIZE: [u32; 2] = [960, 720];
 
-fn read_program(path: &Path) -> Result<String> {
+pub(crate) fn read_program(path: &Path) -> Result<String> {
     let metadata = path.metadata()?;
     ensure!(metadata.is_file(), "expected a regular program file");
     ensure!(metadata.len() <= LIMIT, "program exceeds 1 MiB");
@@ -29,14 +29,14 @@ fn read_program(path: &Path) -> Result<String> {
     Ok(source)
 }
 
-struct Player {
+pub(crate) struct Player {
     engine: Engine,
-    inputs: Inputs,
-    last: Outputs,
+    pub(crate) inputs: Inputs,
+    pub(crate) last: Outputs,
 }
 
 impl Player {
-    fn new(source: &str, inputs: Inputs) -> Result<Self> {
+    pub(crate) fn new(source: &str, inputs: Inputs) -> Result<Self> {
         let mut player = Self {
             engine: Engine::default(),
             inputs,
@@ -56,7 +56,7 @@ impl Player {
         Ok(())
     }
 
-    fn sample(&mut self, time: f64, [w, h]: [u32; 2]) -> Result<Scene> {
+    pub(crate) fn sample(&mut self, time: f64, [w, h]: [u32; 2]) -> Result<Scene> {
         // Even finite results can collapse to a point. Commit next only after projection.
         let mut draft = self.engine.clone();
         let outputs = draft.step(time, &self.inputs).map_err(Error::msg)?;
@@ -67,13 +67,13 @@ impl Player {
     }
 }
 
-struct Watch {
-    path: PathBuf,
-    seen: String,
+pub(crate) struct Watch {
+    pub(crate) path: PathBuf,
+    pub(crate) seen: String,
 }
 
 impl Watch {
-    fn refresh(&mut self, player: &mut Player, time: f64, size: [u32; 2]) -> Result<()> {
+    pub(crate) fn refresh(&mut self, player: &mut Player, time: f64, size: [u32; 2]) -> Result<()> {
         // Reopen by path for atomic saves. Compare bytes even for same-size, same-mtime edits.
         let source = read_program(&self.path)?;
         if source != self.seen {
