@@ -15,7 +15,30 @@ fn channel<'a>(outputs: &'a BTreeMap<String, Vec<f64>>, key: &str) -> Result<&'a
     Ok(values)
 }
 
-fn coordinates(outputs: &BTreeMap<String, Vec<f64>>) -> Result<(Vec<DVec3>, bool)> {
+/// Optional linear HDR `r`, `g`, `b` (0..8, scalar or per sample) replace the
+/// depth tint. All three or none.
+fn colors(outputs: &BTreeMap<String, Vec<f64>>, count: usize) -> Result<Option<[&[f64]; 3]>> {
+    let rgb = ["r", "g", "b"].map(|k| outputs.get(k).map(Vec::as_slice));
+    if rgb.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let rgb = rgb.map(|c| c.unwrap_or_default());
+    for c in rgb {
+        ensure!(
+            c.len() == 1 || c.len() == count,
+            "r, g, b must all be present, as scalars or one per x/y/z sample"
+        );
+        ensure!(
+            c.iter().all(|v| (0. ..=8.).contains(v)),
+            "r, g, b must be in 0..8"
+        );
+    }
+    Ok(Some(rgb))
+}
+
+type Points = (Vec<DVec3>, Option<Vec<Vec3>>, bool);
+
+fn coordinates(outputs: &BTreeMap<String, Vec<f64>>) -> Result<Points> {
     let axes = [
         channel(outputs, "x")?,
         channel(outputs, "y")?,
@@ -33,15 +56,19 @@ fn coordinates(outputs: &BTreeMap<String, Vec<f64>>) -> Result<(Vec<DVec3>, bool
             "non-finite curve coordinate"
         );
     }
+    let rgb = colors(outputs, count)?;
     let kept = count.min(MAX_POINTS);
+    // Include both endpoints, using the same source index for every axis.
+    let index = |i: usize| (i as u128 * (count - 1) as u128 / (kept - 1) as u128) as usize;
     let points = (0..kept)
-        .map(|i| {
-            // Include both endpoints, using the same source index for every axis.
-            let index = (i as u128 * (count - 1) as u128 / (kept - 1) as u128) as usize;
-            DVec3::from_array(axes.map(|a| a[index % a.len()]))
-        })
+        .map(|i| DVec3::from_array(axes.map(|a| a[index(i) % a.len()])))
         .collect();
-    Ok((points, kept < count))
+    let tints = rgb.map(|rgb| {
+        (0..kept)
+            .map(|i| Vec3::from_array(rgb.map(|c| c[index(i) % c.len()] as f32)))
+            .collect()
+    });
+    Ok((points, tints, kept < count))
 }
 
 fn bounds(points: &[DVec3]) -> (DVec3, DVec3) {
@@ -82,9 +109,10 @@ fn project(points: &mut [DVec3], half: Vec2) -> Result<()> {
 }
 
 // Four samples across the ribbon: transparent edges and a bright central filament.
-fn ribbon(p: Vec3, normal: Vec2, half: Vec2, opacity: f32) -> [Vertex; 4] {
+fn ribbon(p: Vec3, color: Option<Vec3>, normal: Vec2, half: Vec2, opacity: f32) -> [Vertex; 4] {
     let near = 1. - p.z;
-    let tint = Vec3::new(0.34, 0.12, 1.2).lerp(Vec3::new(0.12, 1.9, 2.4), near);
+    let tint =
+        color.unwrap_or_else(|| Vec3::new(0.34, 0.12, 1.2).lerp(Vec3::new(0.12, 1.9, 2.4), near));
     let radius = ((half.min_element() * 0.0028).clamp(0.75, 3.) * (0.55 + near))
         .min(half.min_element() * 0.04);
     [(-4., 0.), (-1., 1.), (1., 1.), (4., 0.)].map(|(offset, alpha)| {
@@ -98,18 +126,28 @@ fn ribbon(p: Vec3, normal: Vec2, half: Vec2, opacity: f32) -> [Vertex; 4] {
     })
 }
 
-fn scatter(mut points: Vec<DVec3>, radius: &[f64], half: Vec2, truncated: bool) -> Result<Scene> {
+fn scatter(
+    points: Vec<DVec3>,
+    tints: Option<Vec<Vec3>>,
+    radius: &[f64],
+    half: Vec2,
+    truncated: bool,
+) -> Result<Scene> {
     ensure!(
         radius.len() == 1 && (0.1..=128.).contains(&radius[0]),
         "radius_px must be a scalar in 0.1..128"
     );
-    points.sort_by(|a, b| b.z.total_cmp(&a.z));
+    let mut order: Vec<usize> = (0..points.len()).collect();
+    order.sort_by(|&a, &b| points[b].z.total_cmp(&points[a].z));
     let mut vertices = Vec::with_capacity(points.len() * 12);
     let directions = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y, Vec2::X];
-    for point in points {
-        let p = point.as_vec3();
+    for i in order {
+        let p = points[i].as_vec3();
         let xy = p.truncate() / half;
-        let hue = Vec3::new(1.4, 0.38, 0.08).lerp(Vec3::new(0.04, 1.4, 1.2), p.z);
+        let hue = tints.as_ref().map_or_else(
+            || Vec3::new(1.4, 0.38, 0.08).lerp(Vec3::new(0.04, 1.4, 1.2), p.z),
+            |t| t[i],
+        );
         let vertex = |pos: Vec2, a| Vertex {
             pos: pos.extend(p.z).to_array(),
             color: hue.extend(a).to_array(),
@@ -135,10 +173,19 @@ fn scatter(mut points: Vec<DVec3>, radius: &[f64], half: Vec2, truncated: bool) 
 pub fn scene(outputs: &BTreeMap<String, Vec<f64>>, width: u32, height: u32) -> Result<Scene> {
     ensure!(width > 0 && height > 0, "empty viewport");
     let half = Vec2::new(width as f32, height as f32) * 0.5;
-    let (mut points, truncated) = coordinates(outputs)?;
+    let (mut points, tints, truncated) = coordinates(outputs)?;
     project(&mut points, half)?;
     if let Some(radius) = outputs.get("radius_px") {
-        return scatter(points, radius, half, truncated);
+        return scatter(points, tints, radius, half, truncated);
+    }
+    let mut tints = tints.map(|t| t.into_iter().map(Some).collect::<Vec<_>>());
+    if let Some(t) = &mut tints {
+        let mut kept = points.iter().map(|p| p.truncate());
+        let mut prev = None;
+        t.retain(|_| {
+            let p = kept.next();
+            std::mem::replace(&mut prev, p) != p
+        });
     }
     points.dedup_by(|a, b| a.truncate() == b.truncate());
     // Limit overdraw brightness when thousands of loops share the same pixels.
@@ -166,7 +213,13 @@ pub fn scene(outputs: &BTreeMap<String, Vec<f64>>, width: u32, height: u32) -> R
                 normal = -normal;
             }
             previous_normal = normal;
-            ribbon(p.as_vec3(), normal, half, opacity)
+            ribbon(
+                p.as_vec3(),
+                tints.as_ref().and_then(|t| t[i]),
+                normal,
+                half,
+                opacity,
+            )
         })
         .collect();
 
@@ -258,6 +311,38 @@ mod tests {
     }
 
     #[test]
+    fn rgb_outputs_tint_points_and_survive_depth_sort_and_dedup() {
+        let mut data = curve(vec![0., 0., 1., 2.]);
+        data.insert("z".into(), vec![0., 0., 3., -3.]);
+        data.insert("r".into(), vec![1., 1., 0., 0.]);
+        data.insert("g".into(), vec![0., 0., 2., 0.]);
+        data.insert("b".into(), vec![0.5]);
+        // Points: each center vertex carries its own sample's colour.
+        let mut points = data.clone();
+        points.insert("radius_px".into(), vec![2.]);
+        let colors: Vec<[f32; 3]> = scene(&points, 100, 100)
+            .unwrap()
+            .vertices
+            .iter()
+            .filter(|v| v.color[3] == 1.)
+            .map(|v| [v.color[0], v.color[1], v.color[2]])
+            .collect();
+        for want in [[1., 0., 0.5], [0., 2., 0.5], [0., 0., 0.5]] {
+            assert!(colors.contains(&want), "{want:?} missing from {colors:?}");
+        }
+        // Curve: the duplicate first sample collapses, colours stay aligned.
+        let mesh = scene(&data, 100, 100).unwrap();
+        assert_eq!(mesh.vertices.len(), 2 * 18);
+        assert!(mesh.vertices.iter().any(|v| v.color[..3] == [0., 2., 0.5]));
+        assert!(mesh.vertices.iter().all(|v| v.color[2] == 0.5));
+        // All three or none, in range.
+        data.remove("g");
+        assert!(scene(&data, 100, 100).is_err());
+        data.insert("g".into(), vec![9.]);
+        assert!(scene(&data, 100, 100).is_err());
+    }
+
+    #[test]
     fn bloom_draws_separate_points() {
         let mut e = holorune_core::Engine::default();
         e.load_str(include_str!("../demo/bloom.holo")).unwrap();
@@ -284,7 +369,7 @@ mod tests {
     #[test]
     fn decimation_covers_entire_input_and_checks_skipped_samples() {
         let mut data = curve((0..48_000).map(|i| i as f64).collect());
-        let (points, truncated) = coordinates(&data).unwrap();
+        let (points, _, truncated) = coordinates(&data).unwrap();
         assert!(truncated);
         assert_eq!(points.len(), MAX_POINTS);
         assert_eq!(points[0].x, 0.);
