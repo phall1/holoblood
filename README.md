@@ -124,6 +124,24 @@ An optional scalar `radius_px` (0.1–128) draws individual points instead of
 joining samples. The browser ribbon also uses `x2`, `y2`, `z2`. Renderer settings live in the
 host. The WAV adapter reads all `audio` samples as mono PCM16 at 48 kHz.
 
+## Play in a terminal
+
+`holo term` plays the same programs inside any terminal that speaks the Kitty
+graphics protocol (Kitty, Ghostty, WezTerm, phux panes on desktop and phone):
+
+```sh
+holo term demo/orbit.holo
+holo term demo/feedback.holo --inputs '{"speed":0.015}' --fps 30
+```
+
+Saved edits hot-reload as in `play`. When stdin is piped, each line is a JSON
+object of inputs, so another process can drive the picture live. Frames are
+zlib RGB at 5 bits per channel, sized to the pane and capped by `--max`
+(default 640 px, about 190 KB a frame); lower `--max` or `--fps` over slow links.
+
+[`integrations/phux`](integrations/phux/README.md) is a phux plugin built on
+this: your agent fleet as a galaxy.
+
 ## Embed the engine
 
 Depend on `holorune-core` at `engine/` for the standalone runtime. It requires

@@ -1367,6 +1367,7 @@ dependencies = [
  "font8x8",
  "glam",
  "holorune-core",
+ "libc",
  "png",
  "pollster 0.4.0",
  "psychoscript",
