@@ -268,6 +268,8 @@ Ignored tests exercise a GPU and regeneration of a billion simulated points. The
 
 ## Public briefing
 
+`site/` is a single page with two interactive studies: the live
+`portrait.holo` graph diff and the NCSX stellarator mesh viewer.
 Run `sh web/build.sh` with `wasm32-unknown-unknown` and wasm-bindgen CLI
 0.2.130 and Node 24 to regenerate the browser module, bindings, gallery
 sources, `portrait.holo` and `resonance.holo`.
@@ -284,22 +286,12 @@ The schedule and renderer stay outside the runtime. A different evaluator
 can implement `load`, `frame` and `exportText`; validate it against the
 same samples before switching. There is no Blood runtime dependency.
 
-Earth loads on demand. WebGL2 draws the surface only when the camera,
-viewport or imagery changes. A separate canvas draws the flights. The
-base image is a 4096×2048 resampling of NASA GIBS BlueMarble_ShadedRelief
-(EPSG:4326, 500m matrix, level 3, July 2004). Zoom requests levels 4–7
-directly from NASA, with four concurrent downloads and 32 resident
-512×512 RGBA tiles (32 MiB plus the base and render targets). Camera
-movement can expose coarser imagery while tiles load. The flat map uses
-Natural Earth 1:110m land polygons, v5.1.2, rounded to 0.001 degrees.
-
 `wrangler.jsonc` serves only `site/` on the Cloudflare custom domain. Verify
 changes locally before a manual `bunx wrangler deploy`. GitHub Actions are
 disabled. Never place private data or session files in `site/`. `atlas.bin`
-contains only the simulated count grid from the one-billion-point demo with
-seed 42. The browser decompresses it locally and sums adjacent cells.
-`cargo gc test --release --locked briefing_grid -- --ignored` regenerates the
-points and compares the full count grid with the published asset.
+retains the simulated count grid from the one-billion-point demo with seed 42
+for the density test. `cargo gc test --release --locked briefing_grid -- --ignored`
+regenerates the points and compares the full count grid with that asset.
 
 ## Operating limits
 

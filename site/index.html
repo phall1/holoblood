@@ -3,43 +3,67 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f2e8">
+  <meta name="theme-color" content="#06090c">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%239ef4da' stroke-width='2'%3E%3Cellipse id='a' cx='20' cy='20' rx='8' ry='19'/%3E%3Cuse href='%23a' transform='rotate(60 20 20)'/%3E%3Cuse href='%23a' transform='rotate(120 20 20)'/%3E%3C/svg%3E">
-  <meta name="description" content="Edit a running HoloRune program. Trace its dependencies, compare two outputs at the same instant, and take the executable graph with you.">
-  <title>HoloRune — Inside a running program</title>
+  <meta name="description" content="HoloRune is an embeddable engine for turning computation into interactive media. Edit a running program, follow the graph, and take the executable curve with you.">
+  <title>HoloRune — computation into interactive media</title>
   <link rel="stylesheet" href="/style.css">
-  <link rel="stylesheet" href="/atlas.css">
-  <link rel="stylesheet" href="/portrait.css">
   <script type="module" src="/portrait.js"></script>
-  <script type="module" src="/traffic.js"></script>
-  <script type="module" src="/gallery.js"></script>
   <script type="module" src="/ncsx.js"></script>
-  <script defer src="/app.js"></script>
-  <script type="module" src="/sound.js"></script>
 </head>
 <body id="top">
-<header class="wrap">
-  <a class="brand" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(120 20 20)"/></svg>HoloRune</a>
-  <nav aria-label="Explore"><a href="#architecture">Engine</a><a href="#flights">Flights</a><a href="#forms">Forms</a><a href="#ncsx">NCSX</a><a href="#scale">Atlas</a><a href="#agent">CLI</a></nav>
-  <a href="#views" class="gallery-link">Gallery &amp; code ↘</a>
+<header class="bar">
+  <a class="brand" href="#top">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(120 20 20)"/></svg>
+    HoloRune
+  </a>
+  <nav aria-label="Explore">
+    <a href="#live">Live program</a>
+    <a href="#ncsx">NCSX</a>
+    <a href="#embed">Embed</a>
+    <a href="https://github.com/phall1/holorune" rel="me">GitHub ↗</a>
+  </nav>
 </header>
+
 <main>
-  <section id="architecture" class="wrap" aria-labelledby="portrait-title">
-    <div class="mast">
-      <div><small>Inside the engine · Live visual diff</small><h1 id="portrait-title">HoloRune<span>.</span></h1></div>
-      <p>An embeddable engine for turning computation into interactive media. Change a definition below. Follow the edit through the graph and into the drawing.</p>
+  <section class="hero" aria-labelledby="title">
+    <div class="orb" aria-hidden="true">
+      <svg viewBox="0 0 40 40"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="13" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="5" ry="19" transform="rotate(120 20 20)"/></svg>
     </div>
-    <fieldset id="experiment" disabled>
+    <div class="hero-copy">
+      <small class="eyebrow">Embeddable engine · Rust + Wasm</small>
+      <h1 id="title">HoloRune<span>.</span></h1>
+      <p class="lede">Turn computation into interactive media. Supply a numeric program, time and inputs; take back signals for geometry, audio or another computation.</p>
+      <div class="actions">
+        <a class="button primary" href="#live">Edit a running program ↓</a>
+        <a class="button" href="#ncsx">Explore the stellarator ↓</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="live" class="section" aria-labelledby="live-title">
+    <div class="head">
+      <div>
+        <small class="eyebrow">01 · Live edit</small>
+        <h2 id="live-title">Change the math while it runs.</h2>
+      </div>
+      <p>Two copies of <code>portrait.holo</code> run in lockstep in WebAssembly. Move a control to patch one definition, follow the edit through the graph, and compare the new curve with the shape before it.</p>
+    </div>
+
+    <fieldset id="experiment" class="controls" disabled>
       <legend>Live program controls</legend>
       <label>Petals <input type="range" min="2" max="12" value="7" id="petals"><output for="petals" id="petal-count">7</output></label>
       <label>Radius <input type="range" min="105" max="225" value="145" id="core-radius"><output for="core-radius" id="radius-count">1.45</output></label>
-      <button id="freeze">Pause</button>
-      <button id="pin" title="Use the current graph as the comparison baseline">Set as before</button>
-      <button id="undo-portrait">Revert</button>
+      <div class="control-buttons">
+        <button id="freeze">Pause</button>
+        <button id="pin" title="Use the current graph as the comparison baseline">Set as before</button>
+        <button id="undo-portrait">Revert</button>
+      </div>
     </fieldset>
+
     <div class="portrait-grid">
       <div class="wiring">
-        <div class="plate"><strong>Definitions</strong><span id="diff-summary" role="status">Loading HoloRune…</span></div>
+        <div class="plate"><strong>Definitions</strong><span id="diff-summary" role="status">Loading engine…</span></div>
         <div id="network" aria-label="Program dependencies. Select a definition to inspect it." role="group">
           <svg viewBox="0 0 480 396" aria-hidden="true"></svg>
         </div>
@@ -53,16 +77,20 @@
             <button aria-pressed="false" data-layer="after">After</button>
           </div>
         </div>
-        <canvas id="drawing" aria-label="Overlaid curves from two HoloRune programs sharing the same rotation"></canvas>
+        <div class="drawing-wrap">
+          <canvas id="drawing" aria-label="Overlaid curves from two HoloRune programs sharing the same rotation"></canvas>
+        </div>
         <div class="key"><span id="before-label"></span><span id="after-label"></span></div>
       </div>
     </div>
+
     <div class="probe-row">
       <div><small>Definition · <span id="definition-status"></span></small><code id="expression"></code></div>
       <div><small>Address · before → after</small><code id="addresses"></code></div>
       <div><small>State · rotation</small><code id="rotation"></code></div>
       <div><small>Last edit · same frame</small><code id="recomputed"></code></div>
     </div>
+
     <div class="trace">
       <div class="trace-head">
         <strong>Execution order</strong>
@@ -72,141 +100,37 @@
       <div id="plan" role="group" aria-label="After program, in compiler order"></div>
       <p>Filled names ran in the latest frame. The rest came from cache. Step once to advance rotation, then repeat the frame to see what the engine can reuse.</p>
     </div>
+
     <div class="boundary" aria-label="Live path through the library">
       <div><small>Host → Wasm</small><code id="host-input"></code><span id="revision"></span></div>
       <div><small>Plan::compile</small><code id="plan-position"></code><span id="read-set"></span></div>
       <div><small>Frame::compute</small><code id="cache-result"></code><span id="state-write"></span></div>
       <div><small>Outputs → Canvas</small><code id="binding"></code><canvas id="signals" width="480" height="74" aria-label="The first turn of the after program’s x and y outputs"></canvas></div>
     </div>
-    <details id="live-source">
+
+    <details id="live-source" class="source-details">
       <summary>Inspect the running programs &amp; download</summary>
       <p>The host sends a speed to two copies of <code>portrait.holo</code>. The Rust core runs in WebAssembly. Each step returns coordinates, then updates the rotation slot. The browser draws the coordinates as lines. Both copies keep the same rotation through edits.</p>
       <p>Each address includes the operation and its dependencies. Editing a constant changes addresses downstream. The last edit count measures work immediately after the patch, with rotation held still. The dashed connection writes state for the next step.</p>
-      <p>The wiring is a second HoloRune program. The viewer supplies node locations and reads dependencies from the running program. HoloRune computes the curves connecting them. <a href="/portrait.js">Viewer source ↗</a> · <a href="/diagram.js">Graph source ↗</a></p>
-      <div class="source"><div><label>Source <select id="which-source"><option value="after">After</option><option value="before">Before</option><option value="edit">Last patch</option><option value="diagram">Wiring</option></select></label>
-        <button id="save-portrait">Download</button></div><pre tabindex="0"><code id="portrait-code"></code></pre></div>
+      <p>The wiring is a second HoloRune program. The viewer supplies node locations and reads dependencies from the running program. HoloRune computes the curves connecting them.</p>
+      <div class="source">
+        <div><label>Source <select id="which-source"><option value="after">After</option><option value="before">Before</option><option value="edit">Last patch</option><option value="diagram">Wiring</option></select></label>
+          <button id="save-portrait">Download</button></div>
+        <pre tabindex="0"><code id="portrait-code"></code></pre>
+      </div>
       <p>Run the downloaded curve locally: <code>holo play after.holo --inputs '{"speed":0.01}'</code>. The program starts with its original rotation. A patch is an address-checked edit to its preceding revision.</p>
     </details>
   </section>
-  <section id="flights" class="wrap" aria-labelledby="flight-title">
-    <div class="mast">
-      <div><small>HoloRune / Field study 01</small><h2 id="flight-title">Air traffic<span>.</span></h2></div>
-      <p>One day of simulated flights. Select a plane to follow its route, drag through the last 24 hours or join the simulation at the current time.</p>
-    </div>
-    <div class="chart">
-      <div class="chart-top">
-        <div><strong id="airborne">—</strong> airborne <small>Simulated · Seed 42</small></div>
-        <div class="tools"><button id="flat" aria-pressed="true">Map</button><button id="globe" aria-pressed="false">Earth</button></div>
-        <time id="utc">Loading engine…</time>
-      </div>
-      <div class="map-window" tabindex="0" aria-label="World map. Scroll horizontally on small screens. Select a flight below for keyboard navigation.">
-        <canvas id="earth" hidden></canvas>
-        <canvas id="traffic" aria-label="Simulated flight positions. Select an aircraft to see its route."></canvas>
-        <div id="zoom" hidden><span id="resolution"></span> <button id="overlay" aria-pressed="true">Hide flights</button> <button id="center">Locate</button> <button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button></div>
-      </div>
-      <div class="manifest">
-        <select id="flight" aria-label="Track a simulated flight"></select>
-        <strong id="itinerary"></strong>
-        <span id="journey"></span>
-        <span id="distance"></span>
-      </div>
-    </div>
-    <div class="timestrip">
-      <button id="restart" title="Restart the last 24 hours" aria-label="Restart replay">↺</button>
-      <button id="playback" aria-label="Pause replay">Ⅱ</button>
-      <select id="pace" aria-label="Replay speed">
-        <option value="60">1 min/s</option><option value="600">10 min/s</option>
-        <option value="1800" selected>30 min/s</option><option value="3600">1 hr/s</option>
-      </select>
-      <div class="scrub">
-        <input id="seek" aria-label="Simulation time" type="range" min="0" max="86400" step="1" value="21600">
-        <div><small id="first"></small><small id="mode">Replay</small><small id="last"></small></div>
-      </div>
-      <button id="live" aria-pressed="false">Go live</button>
-    </div>
-    <div class="credit"><span>Fictional schedule · <a href="https://www.naturalearthdata.com/">Natural Earth</a> · <a href="https://earthdata.nasa.gov/gibs">NASA GIBS / Blue Marble</a> · <span id="tip">Select Earth for satellite imagery.</span></span>
-      <button id="flight-export" disabled>Download flight program ↓</button></div>
-    <details><summary>How it works &amp; source</summary>
-      <p>A seeded schedule repeats every UTC day. The same Wasm graph samples 1,356 flights from a timestamp. Replay advances a virtual clock; simulated live follows your device clock at 1×. No airline data is collected. The download contains the trajectory graph. Use UTC seconds since midnight for <code>holo eval flights.holo --time 43200</code>.</p>
-      <p>Earth uses NASA’s Blue Marble shaded relief mosaic. Zooming requests regional imagery from NASA GIBS, down to about 500 m per pixel at the equator. The base map stays available if tiles fail. Imagery is historical.</p>
-      <p><a href="/flights.js">Schedule, graph and clocks ↗</a> &nbsp; <a href="/traffic.js">Map renderer ↗</a> &nbsp; <a href="/earth.js">Earth renderer ↗</a></p>
-    </details>
-  </section>
-  <section id="forms" class="hero" aria-labelledby="title">
-    <div class="stage">
-      <div class="intro">
-        <small id="status" role="status">Loading WebAssembly…</small>
-        <h2 id="title">Living <i>forms</i></h2>
-        <p>An engine for turning computation into motion and sound. Edit it as it runs.</p>
-        <a href="#equations">Inside the curve <span>↓</span></a>
-        <button id="export" disabled>Export .holo ↓</button>
-      </div>
-      <div class="scope">
-        <canvas id="glow" aria-hidden="true"></canvas>
-        <canvas id="sculpture" tabindex="0" aria-label="Luminous curve. Drag or use the arrow keys to orbit."></canvas>
-        <small class="hint"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="11" ry="5" transform="rotate(-25 12 12)"/><circle cx="12" cy="12" r="2"/></svg>Drag to orbit</small>
-      </div>
-    </div>
-    <div class="deck wrap">
-      <div class="transport">
-        <button id="pause" aria-label="Pause" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
-        <div><small id="index">Form 01 / 03</small><strong id="name">Silk knot</strong></div>
-        <button id="prev" aria-label="Previous form" disabled>‹</button>
-        <button id="forward" aria-label="Next form" disabled>›</button>
-      </div>
-      <div><label for="folds">Folds <output for="folds" id="count">5</output></label><input type="range" id="folds" min="1" max="13" value="5" disabled></div>
-      <div><label for="depth">Amplitude <output for="depth" id="amount">0.62</output></label><input type="range" id="depth" min="0.1" max="0.95" step="0.01" value="0.62" disabled></div>
-      <div><label for="speed">Speed <output for="speed" id="rate">1.0×</output></label><input type="range" id="speed" min="0.1" max="2" step="0.1" value="1" disabled></div>
-      <button id="reset" aria-label="Reset form and view" title="Reset form and view" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg></button>
-    </div>
-    <div class="telemetry wrap"><small id="receipt" aria-live="polite"></small><small id="renderer"></small></div>
-  </section>
-  <section class="wrap chapter" id="equations">
-    <div class="kicker">01 &nbsp; / &nbsp; Engine</div>
-    <h2>From equation to light.</h2>
-    <p class="lede">Every strand starts with a graph of math operations. The Rust engine runs locally in WebAssembly. The browser draws the result.</p>
-    <div class="columns sample">
+
+  <section id="ncsx" class="section" aria-labelledby="ncsx-title">
+    <div class="head">
       <div>
-        <h3>One graph, 4,096 samples</h3>
-        <p>Each sample gets a position <code>u</code> from zero to one. A shared clock moves the curves. On every frame the engine returns two sets of 3D coordinates. The renderer stretches fine threads between them and adds a soft glow.</p>
-        <h3>Edit a running program</h3>
-        <p>Change Folds or Amplitude to replace a single definition. Each operation has an address derived from its parameters and dependencies. Edits check the old address before applying a change. Unaffected computations keep their results. Pause to compare shapes at a fixed instant.</p>
-        <p>Export saves the graph as JSON in a <code>.holo</code> file. Run <code>holo play silk-knot.holo</code> to see the first edge in Rune. Save edits to the file while it runs. Camera angle, playback speed and color belong to the viewer.</p>
+        <small class="eyebrow">02 · Native study</small>
+        <h2 id="ncsx-title">Stellarator<span>.</span></h2>
       </div>
-      <div class="source"><div><small>Current program</small><a href="#forms">Edit ↑</a></div><pre tabindex="0"><code id="program">Loading graph…</code></pre></div>
+      <p>Eighteen modular-coil envelopes and a three-period plasma boundary, rebuilt as a HoloRune mesh scene from pinned SIMSOPT Fourier coefficients. Drag to orbit the field.</p>
     </div>
-    <div class="columns sample">
-      <div>
-        <h3>Hear the same curve</h3>
-        <p>In this second program, three oscillators draw a curve in space. Mix those same coordinates into a single channel and you get a one-second chord. The moving point follows the playback clock.</p>
-        <div class="legend"><button id="listen" disabled>Play chord ▶</button><a href="/resonance.holo" download>Resonance.holo ↓</a></div>
-        <p id="soundStatus" role="status"></p>
-      </div>
-      <canvas id="resonance" width="960" height="480" aria-label="Projection of three oscillators from the Resonance program"></canvas>
-    </div>
-  </section>
-  <section class="wrap chapter" id="native">
-    <div class="kicker">Native demos &nbsp; / &nbsp; CLI + Rune</div>
-    <h2>Inside a native session.</h2>
-    <p class="lede">The original HoloRune demos use a separate scene workflow. An agent edits a local session with Psychoscript. A native Rune window follows each committed revision. Select a stage to trace the handoff.</p>
-    <div class="pipeline" role="group" aria-label="Architecture map">
-      <button aria-pressed="true"><svg viewBox="0 0 40 40"><rect x="4" y="7" width="32" height="26" rx="4"/><path d="m10 15 6 5-6 5m10 0h9"/></svg>Agent</button>
-      <button aria-pressed="false"><svg viewBox="0 0 40 40"><path d="m13 12-9 8 9 8m14-16 9 8-9 8M23 6l-6 28"/></svg>Psychoscript</button>
-      <button aria-pressed="false"><svg viewBox="0 0 40 40"><path d="M20 3 34 9v9q0 12-14 19Q6 30 6 18V9zM13 19l5 5 9-10"/></svg>Transaction</button>
-      <button aria-pressed="false"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="16"/><ellipse cx="20" cy="20" rx="7" ry="16"/><path d="M4 20h32M7 11q13 5 26 0M7 29q13-5 26 0"/></svg>World</button>
-      <button aria-pressed="false"><svg viewBox="0 0 40 40"><rect x="8" y="8" width="24" height="24" rx="3"/><path d="M15 15h10v10H15zM15 3v5m10-5v5M15 32v5m10-5v5M3 15h5m-5 10h5m24-10h5m-5 10h5"/></svg>GPU</button>
-      <button aria-pressed="false"><svg viewBox="0 0 40 40"><rect x="3" y="6" width="34" height="25" rx="3"/><path d="M20 31v5m-9 0h18M3 13h34m-9 0v18"/></svg>Rune</button>
-    </div>
-    <div class="detail" aria-live="polite">
-      <div><small id="step">01 / 06</small><h3 id="stage">Agent</h3></div>
-      <p id="explain">The agent discovers the world API with guide, queries entities by ID or kind, then submits a program through the CLI or a local MCP client.</p>
-      <button id="next" aria-label="Next architecture stage">→</button>
-    </div>
-  </section>
-  <section class="wrap chapter" id="ncsx" aria-labelledby="ncsx-title">
-    <div class="kicker">Native study · BRepGPU / NCSX goal object</div>
-    <h2 id="ncsx-title">Stellarator.</h2>
-    <p class="lede">Eighteen modular-coil envelopes and a three-period plasma boundary, rebuilt as a HoloRune mesh scene from pinned SIMSOPT Fourier coefficients. Drag to orbit the field.</p>
+
     <div class="ncsx-frame">
       <canvas id="ncsx-canvas" tabindex="0" aria-label="Interactive 18-coil NCSX stellarator and plasma boundary mesh. Drag, scroll or use arrow keys to orbit."></canvas>
       <img id="ncsx-fallback" src="/ncsx.webp" width="1600" height="1000" alt="HoloRune render of 18 NCSX modular coils around the plasma boundary" hidden>
@@ -217,8 +141,9 @@
         <span id="ncsx-mode">Loading mesh…</span>
       </div>
     </div>
-    <div class="columns sample">
-      <div>
+
+    <div class="split">
+      <div class="prose">
         <h3>From Fourier modes to mesh</h3>
         <p>This browser viewer evaluates the same pinned source tables as <code>demo/ncsx.js</code>: 30 coil Fourier modes expanded through three field periods and stellarator symmetry, plus a 136-mode FOCUS plasma boundary. Geometry is built locally when the page loads.</p>
         <p>In a native session the same scene runs through Psychoscript and HoloRune’s mesh renderer. Coil-pack sections are illustrative rectangles; the plasma boundary is not the vacuum vessel.</p>
@@ -232,81 +157,49 @@ holo -s ncsx render ncsx.png --clean --width 1600 --height 1000</code></pre>
       </div>
     </div>
   </section>
-  <section class="wrap chapter" id="scale">
-    <div class="kicker">02 &nbsp; / &nbsp; Scale explorer</div>
-    <h2>One billion points.</h2>
-    <p class="lede">Run <code>holo demo --nodes 1000000000</code> in a fresh session to process one billion individual simulated points. Each adds one to a geographic cell. HoloRune stores exact counts separately from editable objects.</p>
-    <div class="explorer">
+
+  <section id="embed" class="section" aria-labelledby="embed-title">
+    <div class="head">
       <div>
-        <div class="map"><canvas width="2048" height="1024" aria-label="Simulated Atlas counts. Tap to inspect a cell, or focus and use the arrow keys." tabindex="0"></canvas></div>
-        <div class="legend"><small>Simulation · log scale</small><small>Low <i></i> High</small></div>
-        <p id="probe" aria-live="polite">Loading the demo grid…</p>
+        <small class="eyebrow">03 · Embed</small>
+        <h2 id="embed-title">A small engine you can hold.</h2>
       </div>
-      <div class="readout">
-        <label for="level">Mip level <output for="level" id="number">4 / 10</output></label>
-        <input id="level" type="range" min="0" max="10" value="4" disabled>
-        <div class="legend"><small>Finest</small><small>Coarsest</small></div>
-        <dl>
-          <dt>Grid</dt><dd id="grid">128 × 64</dd>
-          <dt>Cells</dt><dd id="cells">8,192</dd>
-          <dt>Base cells per cell</dt><dd id="base">256</dd>
-          <dt>Total count</dt><dd id="total">1,000,000,000</dd>
-        </dl>
+      <p>A <code>.holo</code> program is JSON: scalar inputs, constants, vectors and operations over time. The host decides what the outputs mean. The same core drives the native CLI, Rune playback, sound and this page.</p>
+    </div>
+
+    <div class="embed-grid">
+      <div class="prose">
+        <h3>One graph, many surfaces</h3>
+        <p>Each definition has an address derived from its operation and dependencies. Edits check the old address before applying a change; unaffected computations keep their cached results. Branches clone state without copying immutable buffers.</p>
+        <p>Depend on <code>holorune-core</code> for a standalone runtime that needs no graphics device or VM. Add the <code>renderer</code> feature for native rendering, or the default <code>cli</code> for the <code>holo</code> executable, Psychoscript sessions and MCP.</p>
+        <p>Session worlds add editable geometry, links and scripts. Agents can inspect, patch, diff, snapshot and render the same saved world through the CLI or a local MCP server.</p>
       </div>
-    </div>
-    <div class="columns">
-      <article><h3>Four cells become one</h3><p>This is the native demo’s grid. The generator placed roughly a quarter of the simulated points near cities and the rest over land. Move the slider to sum groups of four across 11 levels. Tap the map to read a cell. Colors are relative to the busiest cell at each level.</p></article>
-      <article><h3>One pixel samples a surface</h3><p>The GPU casts a ray onto the globe and blends area-adjusted density from adjacent levels according to the pixel footprint. For an exact base count, query <code>world.cell(lon, lat)</code>.</p></article>
-    </div>
-    <p class="lede">In one local Apple silicon run, generating and counting the points took 0.58 seconds. The command finished in 0.97 seconds with 138 MiB peak resident memory. The result filled 705,657 cells.</p>
-  </section>
-  <section class="wrap chapter" id="views">
-    <div class="kicker">03 &nbsp; / &nbsp; Native views</div>
-    <h2>Gallery &amp; code.</h2>
-    <p>Hover over a capture or select Code to see the script and commands behind it.</p>
-    <div class="choices" role="group" aria-label="Scene captures">
-      <button aria-pressed="true" data-image="room">Rune UI</button>
-      <button aria-pressed="false" data-image="atlas">Atlas</button>
-      <button aria-pressed="false" data-image="graph">Graph</button>
-      <button aria-pressed="false" data-image="field">Field</button>
-      <button aria-pressed="false" data-image="helix">Helix</button>
-    </div>
-    <figure>
-      <div id="capture">
-        <a href="/room.webp" aria-label="Open full-resolution capture"><img loading="lazy" src="/room.webp" alt="Rune viewer with inspection panels and timeline"></a>
-        <button id="reveal" aria-controls="listing" aria-expanded="false">Code &lt;/&gt;</button>
-        <div id="listing" hidden>
-          <div><strong id="script-name"></strong><button id="copy-source">Copy</button></div>
-          <pre tabindex="0"><code id="script-source"></code></pre>
+      <div class="stack">
+        <div class="source">
+          <div><small>Run it locally</small></div>
+          <pre tabindex="0"><code>cargo gc build --locked --release --bin holo
+holo play demo/portrait.holo --inputs '{"speed":0.012}'
+holo eval demo/orbit.holo --inspect --png orbit.png
+holo -s ncsx open
+holo -s ncsx script demo/ncsx.js
+holo -s ncsx render ncsx.png --clean --width 1600 --height 1000</code></pre>
         </div>
       </div>
-      <figcaption aria-live="polite">Rune viewer with inspection panels and timeline</figcaption>
-    </figure>
-  </section>
-  <section class="wrap chapter" id="agent">
-    <div class="kicker">04 &nbsp; / &nbsp; Native CLI · Agent API</div>
-    <h2>Make an edit.</h2>
-    <div class="columns sample">
-      <div>
-        <p>In a fresh local session, <code>holo demo</code> creates the simulated Meridian network. Save this Psychoscript as <code>route.js</code>. Preview the change with <code>holo script --dry-run route.js</code>, then apply it with <code>holo script route.js</code>.</p>
-        <p>Check the receipt for <code>committed</code>, <code>revision</code>, <code>diff</code> and the returned measurement. Run <code>holo show</code> to inspect the scene.</p>
-      </div>
-      <div class="source">
-        <div><small>route.js · Psychoscript</small><button id="copy">Copy</button></div>
-        <pre><code><b>const</b> route = world.get(<em>"route.nbo.dxb"</em>);
-world.patch(<em>"alert"</em>, {
-  color: <em>"#ff8756"</em>,
-  label: <em>`SIM / ${route.data.latency_ms} ms`</em>
-});
-world.select(<em>"alert"</em>);
-<b>return</b> world.measure(<em>"city.nbo"</em>, <em>"city.dxb"</em>);</code></pre>
-      </div>
     </div>
-    <details open><summary>MCP · local agent access</summary><p><code>holo mcp</code> accepts an inline .holo program through <code>materialize</code> and returns output statistics and an optional PNG. The separate session tools are guide, script, read, query, inspect, diff, snapshot, restore and preview. Keep plaintext session files in a trusted local directory.</p></details>
-    <details><summary>Baku · Blender bridge</summary><p><code>holo baku studio</code> imports evaluated visible triangles, transforms and base colors from a local Baku session named studio. A binary watch stream can update the meshes. Blender keeps ownership of cameras, lights and animation. Reconnect with a full snapshot.</p></details>
-    <details><summary>Limits · execution and rendering</summary><p>Psychoscript allows 256 KiB of source, 2 million steps, a 3-second VM timeout and a 64 MiB VM heap. Native calls and GPU work have separate costs.</p><p>A world supports up to 100,000 editable entities within 31 MiB of serialized data. CPU projection budgets 16,384 anchors and 160,000 triangles. GPU compute supports 131,072 particles. Check <code>viewport.truncated</code> and query the underlying data before drawing conclusions.</p></details>
+
+    <div class="links-row">
+      <a href="https://github.com/phall1/holorune">GitHub ↗</a>
+      <a href="https://github.com/phall1/holorune#readme">README ↗</a>
+      <a href="https://github.com/phall1/holorune/blob/main/engine/README.md">Program semantics ↗</a>
+      <a href="/portrait.holo">portrait.holo ↓</a>
+      <a href="/resonance.holo">resonance.holo ↓</a>
+    </div>
   </section>
 </main>
-<footer class="wrap"><small>HoloRune / Rust + Wasm</small><a href="#top">Back to top ↑</a></footer>
+
+<footer>
+  <span>HoloRune · Rust + Wasm</span>
+  <a href="#top">Back to top ↑</a>
+</footer>
 </body>
 </html>

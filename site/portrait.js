@@ -150,7 +150,7 @@ function plot({x,y}) {
   for (const values of [x,y]) {
     signals.beginPath();
     for (let i=0;i<=count;i++) signals.lineTo(i*width/count,height*(.5-values[i]/7));
-    signals.strokeStyle=values===x ? "#29281f" : "#ad3213";
+    signals.strokeStyle=values===x ? "#d8e7e6" : "#ffb46a";
     signals.lineWidth=2.5;
     signals.stroke();
   }
@@ -166,8 +166,8 @@ function redraw() {
   ctx.clearRect(0,0,width,height);
   ctx.setTransform(scale,0,0,-scale,width/2,height/2);
   const weight=Math.min(devicePixelRatio,2)/scale;
-  if (layer!=="after") draw(a,layer==="both" ? "#383b3466" : "#272d27cc",weight*.83);
-  if (layer!=="before") draw(b,"#c0300ac9",weight*.9);
+  if (layer!=="after") draw(a,layer==="both" ? "#8a9c9e66" : "#8a9c9ecc",weight*.83);
+  if (layer!=="before") draw(b,"#ffae66d9",weight*.9);
   el("rotation").textContent=`${b.phase[0].toFixed(3)} rad`;
 }
 
