@@ -10,6 +10,6 @@ command -v "$holo" >/dev/null || { echo "holo not found: build HoloRune and put 
 while :; do
   "$phux" agent list 2>/dev/null |
     awk -F '\t' 'NF >= 4 { c[$4]++; n++ }
-      END { printf "{\"working\":%d,\"blocked\":%d,\"total\":%d}\n", c["working"], c["blocked"], n }' || true
+      END { printf "{\"working\":%d,\"blocked\":%d,\"done\":%d,\"total\":%d}\n", c["working"], c["blocked"], c["done"], n }' || true
   sleep 2
-done | exec "$holo" term "$here/fleet.holo" --inputs '{"working":0,"blocked":0,"total":0}' "$@"
+done | exec "$holo" term "$here/fleet.holo" --inputs '{"working":0,"blocked":0,"done":0,"total":0}' "$@"
