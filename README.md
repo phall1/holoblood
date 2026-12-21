@@ -121,7 +121,8 @@ program running. This example advances once per rendered frame.
 refuses to overwrite exports. The native curve adapter reads `x`, `y`, `z`
 and evenly samples up to 16,384 vertices (`truncated` reports decimation).
 An optional scalar `radius_px` (0.1–128) draws individual points instead of
-joining samples. The browser ribbon also uses `x2`, `y2`, `z2`. Renderer settings live in the
+joining samples. Optional `r`, `g`, `b` outputs (linear HDR 0–8, scalars or one
+per sample, all three or none) replace the depth tint. The browser ribbon also uses `x2`, `y2`, `z2`. Renderer settings live in the
 host. The WAV adapter reads all `audio` samples as mono PCM16 at 48 kHz.
 
 ## Play in a terminal
