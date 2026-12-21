@@ -1,6 +1,7 @@
 """Serve one trusted maritime HTML export and its local snapshots on loopback."""
 
 import argparse
+from datetime import datetime
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -10,6 +11,8 @@ import stat
 import subprocess
 import sys
 import threading
+import time
+from tempfile import TemporaryDirectory
 
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +20,7 @@ SCRIPTS = {name: HERE / f"{name}.py" for name in ("ais", "ports", "registry", "s
 OUTPUT_OPTION = {"ais", "ports"}
 PAGE_LIMIT = 64 * 1024 * 1024
 SNAPSHOT_LIMIT = 16 * 1024 * 1024
+FINTRAFFIC = "https://www.digitraffic.fi/en/marine-traffic/"
 
 
 def read_file(path, limit):
@@ -45,15 +49,24 @@ def unique_object(pairs):
     return obj
 
 
-def snapshots(data, errors):
+def read_snapshot(path):
+    raw = read_file(path, SNAPSHOT_LIMIT)
+    # Validate, then embed verbatim to preserve the original number precision.
+    json.loads(raw.decode("utf-8"), parse_constant=invalid_constant,
+               object_pairs_hook=unique_object)
+    return raw
+
+
+def snapshots(data, errors, freshness):
     parts = []
     unavailable = {}
     for name in SCRIPTS:
         try:
-            raw = read_file(data / f"{name}.json", SNAPSHOT_LIMIT)
-            # Validate, then embed verbatim to preserve the original number precision.
-            json.loads(raw.decode("utf-8"), parse_constant=invalid_constant,
-                       object_pairs_hook=unique_object)
+            raw = read_snapshot(data / f"{name}.json")
+            if name in freshness:
+                state = freshness[name].copy()
+                state["current"] = state.pop("digest") == hashlib.sha256(raw).digest()
+                freshness[name] = state
             parts.append(b'"' + name.encode() + b'":' + raw)
         except (OSError, ValueError, RecursionError):
             unavailable[name] = f"{name}.json unavailable or invalid"
@@ -62,26 +75,84 @@ def snapshots(data, errors):
         return 503, json.dumps(failure).encode()
     if errors:
         parts.append(b'"errors":' + json.dumps(errors, sort_keys=True).encode())
+    if freshness:
+        parts.append(b'"freshness":' + json.dumps(freshness, sort_keys=True).encode())
     return 200, b"{" + b",".join(parts) + b"}"
 
 
-def refresh(names, interval, errors, stop, data):
+def sample_time(doc):
+    acquired = datetime.fromisoformat(doc["fetched"].replace("Z", "+00:00"))
+    if acquired.tzinfo is None or acquired.timestamp() > time.time():
+        raise ValueError("invalid acquisition time")
+    latest = max(row["points"][-1][0] for row in doc["vessels"])
+    if not acquired.timestamp() - 3600 <= latest <= acquired.timestamp():
+        raise ValueError("expected a fix from the last hour")
+    return acquired, latest
+
+
+def verify_sample(raw, previous):
+    doc = json.loads(raw)
+    if not isinstance(doc, dict) or doc.get("source") != FINTRAFFIC:
+        raise ValueError("expected Fintraffic AIS")
+    if doc.get("license") != "https://creativecommons.org/licenses/by/4.0/":
+        raise ValueError("missing Fintraffic license")
+    try:
+        acquired, latest = sample_time(doc)
+        if previous.get("source") == FINTRAFFIC:
+            before, fix = sample_time(previous)
+            if acquired <= before or latest < fix:
+                raise ValueError("AIS sample did not advance or last fix regressed")
+    except (AttributeError, IndexError, KeyError, TypeError, OverflowError) as exc:
+        raise ValueError("invalid Fintraffic sample") from exc
+
+
+def collect(name, data):
+    path = data / f"{name}.json"
+    command = [sys.executable, str(SCRIPTS[name])]
+    with TemporaryDirectory(dir=data) as tmp:
+        output = path
+        previous = {}
+        if name in OUTPUT_OPTION:
+            output = Path(tmp) / path.name
+            # AIS uses the previous generation to retain track history.
+            if name == "ais" and path.exists():
+                history = read_snapshot(path)
+                previous = json.loads(history)
+                output.write_bytes(history)
+            command.extend(["--output", str(output)])
+        subprocess.run(command, cwd=HERE.parent,
+                       stdin=subprocess.DEVNULL, timeout=300, check=True)
+        raw = read_snapshot(output)
+        if name == "ais":
+            verify_sample(raw, previous)
+        if output != path:
+            output.replace(path)
+        return hashlib.sha256(raw).digest()
+
+
+def refresh(name, interval, server, stop):
+    failures = 0
+    success = digest = None
     while not stop.is_set():
-        for name in names:
-            if stop.is_set():
-                return
-            command = [sys.executable, str(SCRIPTS[name])]
-            if name in OUTPUT_OPTION:
-                command.extend(["--output", str(data / f"{name}.json")])
-            try:
-                subprocess.run(command, cwd=HERE.parent,
-                               stdin=subprocess.DEVNULL, timeout=300, check=True)
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"{name} refresh failed: {exc}", file=sys.stderr, flush=True)
-                errors[name] = f"Refresh failed: {type(exc).__name__}"
+        try:
+            digest = collect(name, server.data)
+        except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
+            print(f"{name} refresh failed: {exc}", file=sys.stderr, flush=True)
+            error = f"Refresh failed: {type(exc).__name__}"
+            failures += 1
+        else:
+            success = int(time.time())
+            failures = 0
+        delay = min(threading.TIMEOUT_MAX, interval * 2 ** min(failures, 4))
+        with server.read_lock:
+            if failures:
+                server.errors[name] = error
             else:
-                errors.pop(name, None)
-        stop.wait(interval)
+                server.errors.pop(name, None)
+            server.freshness[name] = dict(lastSuccess=success, digest=digest,
+                                          interval=interval, failures=failures,
+                                          nextAttempt=int(time.time() + delay))
+        stop.wait(delay)
 
 
 class Server(ThreadingHTTPServer):
@@ -89,6 +160,7 @@ class Server(ThreadingHTTPServer):
         self.page = read_file(page, PAGE_LIMIT)
         self.data = data
         self.errors = {}
+        self.freshness = {}
         self.read_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
@@ -124,19 +196,20 @@ class Handler(BaseHTTPRequestHandler):
         if path != "/snapshots.json":
             return self.reply(404, b"Not found")
         with self.server.read_lock:
-            status, body = snapshots(self.server.data, self.server.errors.copy())
-            if status != 200:
-                return self.reply(status, body, "application/json")
-            tag = '"' + hashlib.sha256(body).hexdigest() + '"'
-            validators = self.headers.get("If-None-Match", "").split(",")
-            if any(item.strip() in ("*", tag, "W/" + tag) for item in validators):
-                status = 304
-            self.reply(status, body, "application/json", tag)
+            status, body = snapshots(self.server.data, self.server.errors.copy(),
+                                     self.server.freshness.copy())
+        if status != 200:
+            return self.reply(status, body, "application/json")
+        tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+        validators = self.headers.get("If-None-Match", "").split(",")
+        if any(item.strip() in ("*", tag, "W/" + tag) for item in validators):
+            status = 304
+        self.reply(status, body, "application/json", tag)
 
     do_HEAD = do_GET
 
 
-def main():
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("page", type=Path, metavar="PAGE.html")
     parser.add_argument("--data", type=Path, default=HERE / "data")
@@ -144,7 +217,7 @@ def main():
     parser.add_argument("--refresh", choices=SCRIPTS, action="append", default=[],
                         help="run immediately and periodically (repeatable); AIS and ports support custom --data")
     parser.add_argument("--interval", type=float, default=300,
-                        help="seconds between refresh rounds (minimum 60, default 300)")
+                        help="seconds after success; failures back off up to 16× (minimum 60, default 300)")
     args = parser.parse_args()
     if not 0 < args.interval <= threading.TIMEOUT_MAX or not 0 <= args.port <= 65535:
         parser.error("expected a positive finite interval and port 0–65535")
@@ -152,19 +225,24 @@ def main():
         parser.error("page must be an .html export")
     if args.refresh and args.interval < 60:
         parser.error("--refresh requires --interval of at least 60 seconds")
-    data = args.data.resolve()
+    args.data = args.data.resolve()
     fixed = set(args.refresh) - OUTPUT_OPTION
-    if fixed and data != (HERE / "data").resolve():
+    if fixed and args.data != (HERE / "data").resolve():
         parser.error(f"refreshing {', '.join(sorted(fixed))} requires --data maritime/data")
+    return args, parser
+
+
+def main():
+    args, parser = arguments()
     try:
-        server = Server(args.page, data, args.port)
+        server = Server(args.page, args.data, args.port)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     with server:
         stop = threading.Event()
-        if args.refresh:
+        for name in dict.fromkeys(args.refresh):
             threading.Thread(target=refresh, daemon=True,
-                             args=(dict.fromkeys(args.refresh), args.interval, server.errors, stop, data)).start()
+                             args=(name, args.interval, server, stop)).start()
         print(f"http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()

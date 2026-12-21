@@ -1,3 +1,27 @@
+// Local policy: a live sample needs both a recent collector success and a
+// recent position. HTTP revalidation alone says nothing about either clock.
+function aisStatus(world, state, now) {
+  const ages = [world.fetched.ais, world.stats.last].map((t) => now - t);
+  if (state?.lastSuccess != null) ages.push(now - state.lastSuccess);
+  const limit = Math.min(600, 2 * (state?.interval ?? 300));
+  if (ages.some((age) => age < 0 || age > limit)) return "STALE AIS";
+  if (world.data.ais.source !== "https://www.digitraffic.fi/en/marine-traffic/")
+    return "LOCAL SNAPSHOT";
+  if (!state?.current || !state.lastSuccess || state.failures)
+    return "LOCAL SNAPSHOT";
+  return "LIVE AIS · sampled";
+}
+
+function restoreWithheldCollections(data) {
+  // The HTML exporter keeps only metadata for withheld sources.
+  for (const [key, rows] of Object.entries({
+    ais: "vessels", sanctions: "vessels", registry: "edges", ports: "ports",
+  })) {
+    if (data[key].withheld === true && data[key][rows] === undefined)
+      data[key][rows] = [];
+  }
+}
+
 function startObservatory({ data, query }, land) {
   const $ = (id) => document.getElementById(id);
   const write = (id, text) => ($(id).textContent = text);
@@ -25,6 +49,9 @@ function startObservatory({ data, query }, land) {
     following = query.time == null,
     graphMode = !!query.to,
     playing = 0;
+  let pending, checked, disconnected, tagValue;
+  let freshness = {}, errors = {};
+  const sourceStatus = new Map();
   const map = createMaritimeMap($("map"), land, pick);
   const graph = createEvidenceGraph($("graph"), pick);
   const clock = $("clock");
@@ -35,6 +62,9 @@ function startObservatory({ data, query }, land) {
 
   function inventory() {
     const s = world.stats;
+    sourceStatus.clear();
+    $("aisRights").hidden = !!world.data.ais.withheld;
+    $("ukRights").hidden = !!world.data.sanctions.withheld;
     const stats = [
       ["AIS vessels", s.tracks],
       ["IMO matches", s.matched],
@@ -58,6 +88,9 @@ function startObservatory({ data, query }, land) {
       ...["ais", "sanctions", "registry", "ports"].map((key) => {
         const p = tag("p", "");
         const doc = world.data[key];
+        if (doc.withheld) return tag("p", `${key} · withheld`);
+        const status = tag("small", "");
+        sourceStatus.set(key, status);
         p.append(
           link(key),
           tag(
@@ -65,11 +98,11 @@ function startObservatory({ data, query }, land) {
             `${key === "ports" ? "Archived" : "Fetched"} ${doc.fetched}${doc.reportDate ? " · Report " + doc.reportDate : ""}`,
           ),
         );
-        if (doc.withheld)
-          p.append(tag("small", "Records excluded by knowledge cutoff"));
+        p.append(status);
         if (doc.archive)
           p.append(tag("small", `Retrieved from archive: ${doc.archive}`));
-        if (doc.changes) p.append(tag("small", doc.changes));
+        for (const text of [doc.attribution, doc.license, doc.changes, doc.notice])
+          if (typeof text === "string") p.append(tag("small", text));
         if (key === "ports")
           p.append(
             tag(
@@ -333,16 +366,31 @@ function startObservatory({ data, query }, land) {
   }
   function retainSelection() {
     if (!world.byId.has(selected))
-      selected = (world.matches[0] ?? world.tracks[0] ?? world.vessels[0]).id;
+      selected = (world.matches[0] ?? world.tracks[0] ?? world.nodes[0]).id;
     if (!world.byId.has(origin)) origin = null;
   }
-  function install(data) {
+  function scopedView() {
+    const node = world.byId.get(selected);
+    if (node.kind === "port") $("scope").value = "ports";
+    else if (node.kind !== "vessel") $("scope").value = "nodes";
+    else if (node.points.length) $("scope").value = node.listed ? "matches" : "tracks";
+    else $("scope").value = node.listed ? "listed" : "linked";
+    if (!world.stats.fixes) {
+      graphMode = graphMode || node.kind !== "port";
+      $("latest").disabled = true;
+    }
+  }
+  function prepare(data) {
     const next = buildMaritimeWorld(snapshotAt(data, query.knownAt));
-    requireField(next.vessels.length, "Empty vessel inventory");
+    requireField(query.scoped ? next.nodes.length : next.vessels.length, "Empty inventory");
     prepareSearch(next);
+    return next;
+  }
+  function install(next) {
     pause();
     world = next;
     retainSelection();
+    if (query.scoped) scopedView();
     const { first, last, matched } = world.stats;
     if (!matched && $("scope").value === "matches") $("scope").value = "tracks";
     const cutoff = following ? last : time;
@@ -398,6 +446,12 @@ function startObservatory({ data, query }, land) {
   $("latest").onclick = () => {
     pause();
     following = true;
+    if (pending) {
+      install(pending);
+      pending = null;
+      report();
+      return;
+    }
     seek(world.stats.last);
   };
   $("export").onclick = () => {
@@ -421,8 +475,13 @@ function startObservatory({ data, query }, land) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
-  install(data);
+  restoreWithheldCollections(data);
+  install(prepare(data));
   write("sync", "EMBEDDED SNAPSHOT");
+  if (query.scoped === true) {
+    write("sync", "SCOPED SNAPSHOT · offline");
+    return;
+  }
   if (query.knownAt != null) {
     write("sync", "FROZEN · known by " + utc(query.knownAt));
     return;
@@ -432,31 +491,75 @@ function startObservatory({ data, query }, land) {
     !["127.0.0.1", "localhost"].includes(location.hostname)
   )
     return;
-  let tagValue,
-    warning = "";
+  function accept({ freshness: states = {}, errors: warnings = {}, ...docs }) {
+    const next = prepare(docs);
+    const previous = pending ?? world;
+    requireField(next.stats.last >= previous.stats.last, "AIS fixes regressed");
+    requireField(next.fetched.ais >= previous.fetched.ais, "Older AIS snapshot");
+    // A sliding sample can lose both historical fixes and selected entities.
+    // Keep the entire evidence view pinned until Latest explicitly releases it.
+    if (!following || !next.byId.has(selected) || (origin && !next.byId.has(origin)))
+      pending = next;
+    else {
+      install(next);
+      pending = null;
+    }
+    freshness = states;
+    errors = warnings;
+  }
+  function sourceReport(key, el, now, warnings) {
+    const state = freshness[key];
+    if (!state) {
+      el.textContent = "Snapshot only · no scheduled refresh";
+      return;
+    }
+    const success = state.lastSuccess;
+    let message = `Collector last success: ${success ? utc(success) : "none this session"}`;
+    if (state.failures) message += ` · retry ${utc(state.nextAttempt)}`;
+    else if (success && now - success > 2 * state.interval)
+      warnings.push(`${key}: refresh overdue`);
+    else if (success && !state.current)
+      warnings.push(`${key}: file changed outside collector`);
+    el.textContent = message;
+  }
+  function report() {
+    const now = Date.now() / 1000;
+    const warnings = Object.entries(errors).map(([k, v]) => `${k}: ${v}`);
+    for (const [key, el] of sourceStatus) sourceReport(key, el, now, warnings);
+    let status = aisStatus(world, freshness.ais, now);
+    if (status === "STALE AIS") warnings.push("Check AIS observation age and system clock.");
+    if (pending) {
+      status = "SNAPSHOT HELD";
+      warnings.push("Update waiting · Latest applies it and may change selection.");
+    }
+    if (errors.ais || disconnected) status = "DISCONNECTED";
+    if (disconnected) warnings.push(`Keeping last snapshot · ${disconnected}`);
+    write("sync", status + (checked ? ` · last local check ${utc(checked)}` : ""));
+    write("alert", warnings.join(" · "));
+  }
+  let delay = 15000;
   async function refresh() {
     try {
       const response = await fetch("/snapshots.json", {
         headers: tagValue ? { "If-None-Match": tagValue } : {},
         cache: "no-store",
+        redirect: "error",
         signal: AbortSignal.timeout(10000),
       });
       if (response.status !== 304) {
         if (!response.ok) throw Error(`HTTP ${response.status}`);
-        const updated = await response.json();
-        install(updated);
+        accept(await response.json());
         tagValue = response.headers.get("etag");
-        warning = Object.entries(updated.errors ?? {})
-          .map(([k, v]) => `${k}: ${v}`)
-          .join(" · ");
-      }
-      write("sync", `LOCAL FEED · checked ${utc(Date.now() / 1000)}`);
-      write("alert", warning);
+      } else requireField(tagValue, "Unexpected 304 without a verified snapshot");
+      checked = Date.now() / 1000;
+      disconnected = null;
+      delay = 15000;
     } catch (error) {
-      write("sync", "FEED UNAVAILABLE");
-      write("alert", `Keeping last snapshot · ${error.message}`);
+      delay = Math.min(delay * 2, 120000);
+      disconnected = `${error.message} · retry in ${delay / 1000}s`;
     }
-    setTimeout(refresh, 15000);
+    report();
+    setTimeout(refresh, delay);
   }
   refresh();
 }

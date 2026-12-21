@@ -16,7 +16,9 @@ use std::{
 
 mod artifact;
 mod observatory;
+mod plan;
 mod player;
+mod sequence;
 
 #[derive(Parser)]
 #[command(version, about = "HoloRune • programmable visual computing engine")]
@@ -31,6 +33,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Execute a native analysis and editing plan atomically. See `holo describe run`.
+    Run(plan::Args),
     /// Validate maritime evidence, trace a path, or export the interactive observatory.
     Observe(observatory::Args),
     /// Compile data and linked .holo views into one offline interactive page.
@@ -62,15 +66,19 @@ enum Command {
         #[arg(long)]
         binary: bool,
     },
-    /// Read one full-resolution cell in degrees.
-    #[command(allow_negative_numbers = true)]
-    Cell { lon: f64, lat: f64 },
-    /// Reconstruct a simulated node by zero-based ID.
-    Locate { id: u32 },
     /// Run the live native Rune viewer.
-    Show,
+    Show {
+        /// Link the atlas and relationship graph side by side.
+        #[arg(long)]
+        linked: bool,
+    },
     /// Capture the full Rune application including the inspector.
-    Capture { file: PathBuf },
+    Capture {
+        file: PathBuf,
+        /// Capture linked atlas and graph panes.
+        #[arg(long)]
+        linked: bool,
+    },
     /// Serve a session over MCP stdio.
     Mcp,
     /// Ingest one JSON batch per line from stdin; emit a receipt per commit.
@@ -168,6 +176,18 @@ struct Frame {
 
 #[derive(Subcommand)]
 enum Readout {
+    /// Read one full-resolution cell in degrees.
+    #[command(allow_negative_numbers = true)]
+    Cell {
+        lon: f64,
+        lat: f64,
+    },
+    /// Reconstruct a simulated node by zero-based ID.
+    Locate {
+        id: u32,
+    },
+    /// Render timestamped PNGs from one session revision on one GPU device.
+    Frames(sequence::Args),
     Guide,
     Search {
         term: String,
@@ -277,8 +297,7 @@ fn edit(store: &Store, name: &str, cmd: Edit) -> Result<Value> {
             baku::import(&mut w, &source)?;
         }
         Edit::Layout { steps, planar } => {
-            layout(&mut w, steps, planar)?;
-            w.view = "graph".into();
+            holorune::operations::arrange(&mut w, steps, planar)?;
         }
         Edit::Timeline { time, speed } => {
             w.time = time.unwrap_or(w.time);
@@ -292,14 +311,6 @@ fn edit(store: &Store, name: &str, cmd: Edit) -> Result<Value> {
         }
     }
     Ok(summary(name, &store.commit(name, w.revision, &w)?))
-}
-
-fn layout(world: &mut World, steps: u32, planar: bool) -> Result<()> {
-    if planar {
-        analysis::planar(world, steps)
-    } else {
-        analysis::layout(world, steps)
-    }
 }
 
 fn frame_world(store: &Store, name: &str, f: &Frame) -> Result<World> {
@@ -320,6 +331,9 @@ fn render(store: &Store, name: &str, file: PathBuf, f: Frame, clean: bool) -> Re
 
 fn readout(store: &Store, name: &str, cmd: Readout) -> Result<Value> {
     match cmd {
+        Readout::Cell { lon, lat } => holorune::density::cell(&store.load(name)?, lon, lat),
+        Readout::Locate { id } => locate(store, name, id),
+        Readout::Frames(args) => sequence::render(store, name, args),
         Readout::Guide => Ok(api::guide()),
         Readout::Search { term } => {
             let mut guide = api::guide();
@@ -457,6 +471,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Eval(args) => artifact::eval(args)?,
         Command::Compose(args) => artifact::compose(args)?,
         Command::Observe(args) => observatory::run(args)?,
+        Command::Run(args) => return plan::run(&store, name, args),
         Command::Live => return artifact::live(),
         Command::Play { file, inputs } => return player::play(file, inputs),
         Command::Density {
@@ -465,8 +480,6 @@ fn run(cli: Cli) -> Result<()> {
             status,
             binary,
         } => load_density(&store, name, &file, source, status, binary)?,
-        Command::Cell { lon, lat } => holorune::density::cell(&store.load(name)?, lon, lat)?,
-        Command::Locate { id } => locate(&store, name, id)?,
         Command::Sessions(c) => sessions(&store, name, c)?,
         Command::Edit(Edit::Baku {
             source,
@@ -474,8 +487,9 @@ fn run(cli: Cli) -> Result<()> {
         }) => return baku::stream(&store, name, &source, io::stdin().lock()),
         Command::Edit(c) => edit(&store, name, c)?,
         Command::Readout(c) => readout(&store, name, c)?,
-        Command::Show => return room::run(cli.root, cli.session),
-        Command::Capture { file } => return capture(cli.root, cli.session, file),
+        Command::Show { linked: false } => return room::run(cli.root, cli.session),
+        Command::Show { linked: true } => return room::run_linked(cli.root, cli.session),
+        Command::Capture { file, linked } => return capture(cli.root, cli.session, file, linked),
         Command::Mcp => return mcp::serve(cli.root, cli.session),
         Command::Stream => return stream(&store, name),
         Command::Watch { once } => return watch(&store, name, once),
@@ -483,9 +497,13 @@ fn run(cli: Cli) -> Result<()> {
     emit(&value)
 }
 
-fn capture(root: PathBuf, session: String, file: PathBuf) -> Result<()> {
+fn capture(root: PathBuf, session: String, file: PathBuf, linked: bool) -> Result<()> {
     ensure!(!file.try_exists()?, "choose a new capture path");
-    room::capture(root, session, file)
+    if linked {
+        room::capture_linked(root, session, file)
+    } else {
+        room::capture(root, session, file)
+    }
 }
 
 fn main() -> std::process::ExitCode {

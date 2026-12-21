@@ -1,0 +1,12 @@
+{
+  "create": true,
+  "steps": [
+    {"op":"script","input":"world.globe('earth',{size:1}); world.camera({yaw:0.48,pitch:1.05,distance:2}); world.select('imo:9252967'); return world.get('imo:9252967').label;"},
+    {"op":"path","input":{"from":"designation:RUS2187","to":"company:56398"}},
+    {"op":"path","input":{"from":"designation:RUS2187","to":"company:56398","exclude_sources":["registry"]}},
+    {"op":"nearby","input":{"lon":28.4,"lat":60.1,"limit":5}},
+    {"op":"volume","input":{"id":"track-density","kind":"track","cell":0.02,"threshold":4}},
+    {"op":"layout","input":{"steps":48,"planar":true}},
+    {"op":"view","input":"atlas"}
+  ]
+}

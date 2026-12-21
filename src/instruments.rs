@@ -36,10 +36,10 @@ pub fn measure(world: &World, a: &str, b: &str) -> Result<Value> {
             .entities
             .get(id)
             .with_context(|| format!("unknown entity {id}"))?;
+        let position = crate::scene::observed_position(world, entity)
+            .with_context(|| format!("no physical position for {id} at {}", world.time))?;
         if entity.kind == "track" {
-            return Ok(DVec3::from_array(
-                crate::scene::position(entity, world).map(f64::from),
-            ));
+            return Ok(DVec3::from_array(position.map(f64::from)));
         }
         center(entity)
     };

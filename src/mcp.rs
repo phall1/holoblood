@@ -73,7 +73,7 @@ fn handle(store: &Store, session: &str, line: &[u8]) -> Option<Value> {
         "ping" => json!({}),
         "tools/list" => json!({"tools": tools()}),
         "tools/call" => match parse_call(params) {
-            Ok(call) => invoke(store, session, call).unwrap_or_else(
+            Ok(call) => invoke(store, session, call, &id).unwrap_or_else(
                 |err| json!({"isError":true,"content":[{"type":"text","text":err.to_string()}]}),
             ),
             Err(err) => return Some(error(id, -32602, &err.to_string())),
@@ -118,6 +118,14 @@ fn tools() -> Value {
             &["code"]
         ),
         tool("read", "Read the current world as JSON.", json!({}), &[]),
+        tool(
+            "run",
+            crate::operations::GUIDE,
+            json!({"plan":{"type":"object","required":["steps"],"additionalProperties":false,
+                "properties":{"steps":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","required":["op","input"]}},
+                "create":{"type":"boolean"},"expect":{"type":"integer","minimum":0},"dry_run":{"type":"boolean"}}}}),
+            &["plan"]
+        ),
         tool(
             "inspect",
             "Inspect projected visibility, labels and links (default 960 × 540).",
@@ -185,6 +193,9 @@ enum Call {
         dry_run: bool,
     },
     Read {},
+    Run {
+        plan: crate::operations::Plan,
+    },
     Inspect(Frame),
     Query {
         #[serde(default)]
@@ -269,7 +280,7 @@ fn parse_call(params: &Value) -> Result<Call> {
     Ok(serde_json::from_value(args)?)
 }
 
-fn invoke(store: &Store, session: &str, call: Call) -> Result<Value> {
+fn invoke(store: &Store, session: &str, call: Call, id: &Value) -> Result<Value> {
     match call {
         Call::Inspect(frame) => inspect(store, session, frame),
         Call::Query { filter } => query(store, session, Value::Object(filter)),
@@ -278,6 +289,18 @@ fn invoke(store: &Store, session: &str, call: Call) -> Result<Value> {
         Call::Materialize(args) => materialize(args),
         Call::Compose { recipe, html } => compose(recipe, html),
         Call::Guide {} => Ok(text(api::guide())),
+        Call::Run { plan } => {
+            crate::operations::run_checked(store, session, plan, MAX_LINE as usize, |receipt| {
+                let response = json!({"jsonrpc":"2.0","id":id,"result":text(receipt.clone())});
+                ensure!(
+                    serde_json::to_vec(&response)?.len() < MAX_LINE as usize,
+                    "encoded run response exceeds 1 MiB"
+                );
+                Ok(())
+            })
+            .map(text)
+            .map_err(|e| anyhow::anyhow!("{e:#}"))
+        }
         Call::Script { code, dry_run } => api::apply(store, session, &code, dry_run).map(text),
         Call::Read {} => store
             .load(session)
@@ -423,6 +446,26 @@ mod tests {
     fn request(store: &Store, name: &str, args: Value) -> Value {
         let req = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":name,"arguments":args}});
         exchange(store, req.to_string().as_bytes()).remove(0)
+    }
+
+    #[test]
+    fn plan_checks_the_encoded_reply_before_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path().into());
+        let mut args = json!({"plan":{"create":true,"steps":[{"op":"script","input":r#"return '"'.repeat(300000);"#}]}});
+        let failed = request(&store, "run", args.clone());
+        assert!(
+            failed["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("encoded run response"),
+            "{failed}"
+        );
+        assert!(store.list().unwrap().is_empty());
+        args["plan"]["steps"][0] = json!({"op":"view","input":"graph"});
+        let ok = request(&store, "run", args);
+        assert!(ok["result"]["isError"].is_null());
+        assert_eq!(store.load("test").unwrap().view, "graph");
     }
 
     #[test]

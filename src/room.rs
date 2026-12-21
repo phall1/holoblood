@@ -15,22 +15,32 @@ use std::{
     time::Duration,
 };
 
+mod overview;
 #[cfg(test)]
 mod tests;
 mod ui;
 mod views;
 
 const STAGE: u32 = 1;
+const GRAPH: u32 = 2;
 const GLOBE_RADIUS: f32 = 1.;
 const MIN_ALTITUDE: f32 = 0.004;
 const REFRESH: Duration = Duration::from_millis(250);
 
 pub fn run(root: PathBuf, name: String) -> Result<()> {
+    open(root, name, false)
+}
+
+pub fn run_linked(root: PathBuf, name: String) -> Result<()> {
+    open(root, name, true)
+}
+
+fn open(root: PathBuf, name: String, linked: bool) -> Result<()> {
     let store = Store::new(root);
     let world = store.load(&name)?;
     let (_lifetime, stop) = mpsc::channel();
     let updates = watch(store, name.clone(), stop)?;
-    app(Room::new(name, world, updates))
+    app(Room::new(name, world, updates).with_layout(linked)?)
         .try_run()
         .map_err(anyhow::Error::msg)
 }
@@ -38,10 +48,18 @@ pub fn run(root: PathBuf, name: String) -> Result<()> {
 /// Draw the same window at the stored simulation time, without opening a
 /// display or watching later commits while the snapshot renders.
 pub fn capture(root: PathBuf, name: String, file: PathBuf) -> Result<()> {
+    snapshot(root, name, file, false)
+}
+
+pub fn capture_linked(root: PathBuf, name: String, file: PathBuf) -> Result<()> {
+    snapshot(root, name, file, true)
+}
+
+fn snapshot(root: PathBuf, name: String, file: PathBuf, linked: bool) -> Result<()> {
     let world = Store::new(root).load(&name)?;
     let path = file.to_str().context("Rune needs a UTF-8 capture path")?;
     let (_sender, updates) = mpsc::channel();
-    app(Room::new(name, world, updates))
+    app(Room::new(name, world, updates).with_layout(linked)?)
         .args(["--snap".into(), path.into(), "--at".into(), "0".into()])
         .try_run()
         .map_err(anyhow::Error::msg)
@@ -92,11 +110,17 @@ fn watch(store: Store, name: String, stop: Receiver<()>) -> Result<Receiver<Resu
 
 struct Projection {
     scene: Scene,
+    sampled: bool,
     size: [u32; 2],
     scale: f32,
 }
 
 impl Projection {
+    fn contains(&self, x: f32, y: f32) -> bool {
+        (0.0..self.size[0] as f32).contains(&(x * self.scale))
+            && (0.0..self.size[1] as f32).contains(&(y * self.scale))
+    }
+
     fn pick_cell(&self, x: f32, y: f32) -> Option<Cell> {
         self.scene
             .density
@@ -127,36 +151,35 @@ impl Projection {
 
 #[derive(Default)]
 struct Viewer {
-    painter: Option<(wgpu::TextureFormat, Painter)>,
+    painters: [Option<(wgpu::TextureFormat, Painter)>; 2],
 }
 
 impl Compositor<Room> for Viewer {
     fn render(&mut self, frame: &mut Frame<'_, Room>) {
         let clear = frame.rt.clear_color();
-        let projection = frame
-            .rt
-            .state
-            .projection
-            .get_mut()
-            .as_ref()
-            .expect("view precedes paint");
-        let [w, h] = projection.size;
-        if self
-            .painter
-            .as_ref()
-            .is_none_or(|(format, _)| *format != frame.format)
-        {
-            self.painter = Some((frame.format, Painter::new(frame.device, frame.format)));
+        let room = &mut frame.rt.state;
+        let panes = [room.projection.get_mut(), room.graph_projection.get_mut()];
+        for (slot, pane) in self.painters.iter_mut().zip(panes) {
+            let Some(projection) = pane else {
+                *slot = None;
+                continue;
+            };
+            let [w, h] = projection.size;
+            if slot
+                .as_ref()
+                .is_none_or(|(format, _)| *format != frame.format)
+            {
+                *slot = Some((frame.format, Painter::new(frame.device, frame.format)));
+            }
+            slot.as_mut().unwrap().1.prepare(
+                frame.device,
+                frame.queue,
+                frame.encoder,
+                &projection.scene,
+                w,
+                h,
+            );
         }
-        let (_, painter) = self.painter.as_mut().unwrap();
-        painter.prepare(
-            frame.device,
-            frame.queue,
-            frame.encoder,
-            &projection.scene,
-            w,
-            h,
-        );
         frame.ui.prepare(
             frame.device,
             frame.queue,
@@ -167,7 +190,10 @@ impl Compositor<Room> for Viewer {
         frame
             .ui
             .draw_with(frame.encoder, frame.target, clear, &mut |pass, site| {
-                if site.mark == STAGE {
+                if matches!(site.mark, STAGE | GRAPH) {
+                    let (_, painter) = self.painters[usize::from(site.mark == GRAPH)]
+                        .as_ref()
+                        .unwrap();
                     let [x, y, w, h] = site.instance.rect;
                     painter.draw(
                         pass,
@@ -218,6 +244,10 @@ struct Room {
     labels: bool,
     page: usize,
     projection: RefCell<Option<Projection>>,
+    graph_projection: RefCell<Option<Projection>>,
+    graph: Option<RefCell<World>>,
+    graph_home: Camera,
+    graph_active: bool,
 }
 
 impl Room {
@@ -240,10 +270,31 @@ impl Room {
             labels: true,
             page: 0,
             projection: RefCell::default(),
+            graph_projection: RefCell::default(),
+            graph: None,
+            graph_home: Camera::default(),
+            graph_active: false,
         }
     }
 
-    fn merge(&mut self, mut next: World) {
+    fn merge(&mut self, next: World) {
+        let linked = self.graph.take();
+        self.merge_world(next);
+        if let Some(graph) = linked {
+            let camera = graph.into_inner().camera;
+            let moved = camera != self.graph_home;
+            if self.link().is_ok() {
+                if moved {
+                    self.graph.as_mut().unwrap().get_mut().camera = camera;
+                }
+            } else {
+                self.unlink();
+                self.view_error = true;
+            }
+        }
+    }
+
+    fn merge_world(&mut self, mut next: World) {
         constrain_camera(&mut next);
         let old = std::mem::replace(&mut self.remote, Controls::from(&next));
         let same_session_view =
@@ -326,12 +377,16 @@ impl Room {
     }
 
     fn zoom(&mut self, amount: f32) {
-        let globe = self.world.atlas_density().is_some();
-        let camera = &mut self.world.camera;
+        let globe = !self.graph_active && overview::globe_camera(&self.world);
+        let camera = self.active_camera();
         camera.distance = zoom_distance(camera.distance, amount, globe);
     }
 
     fn reset_camera(&mut self) {
+        if self.graph_active {
+            *self.active_camera() = self.graph_home.clone();
+            return;
+        }
         self.world.camera.clone_from(&self.home);
         constrain_camera(&mut self.world);
     }
@@ -360,23 +415,35 @@ impl Room {
     fn select(&mut self, id: Option<String>) {
         self.world.selected = id;
         self.cell = None;
+        if self.graph.is_some() {
+            self.reveal_selection();
+        }
     }
 
     fn inspect(&mut self, x: f32, y: f32) {
-        let projection = self.projection.get_mut().as_ref();
-        self.world.selected = projection.and_then(|p| p.pick(x, y, &self.world));
-        self.cell = if self.world.selected.is_none() {
-            projection.and_then(|p| p.pick_cell(x, y))
+        let projection = if self.graph_active {
+            &mut self.graph_projection
+        } else {
+            &mut self.projection
+        };
+        let Some(projection) = projection.get_mut().as_ref().filter(|p| p.contains(x, y)) else {
+            return;
+        };
+        let selected = projection.pick(x, y, &self.world);
+        let cell = if selected.is_none() {
+            projection.pick_cell(x, y)
         } else {
             None
         };
+        self.select(selected);
+        self.cell = cell;
     }
 
     fn drag(&mut self, d: &mut Drag, tx: &mut Tx) {
         tx.instant();
-        let globe = self.world.atlas_density().is_some();
-        let camera = &mut self.world.camera;
+        let globe = !self.graph_active && overview::globe_camera(&self.world);
         if d.phase == Phase::Down {
+            let camera = self.active_camera();
             self.orbit = Some([camera.yaw, camera.pitch]);
             return;
         }
@@ -386,6 +453,7 @@ impl Room {
         if d.phase == Phase::Up {
             self.orbit = None;
         }
+        let camera = self.active_camera();
         if d.cancelled() || d.dx.hypot(d.dy) < 4. {
             camera.yaw = yaw;
             camera.pitch = pitch;
@@ -406,7 +474,7 @@ impl Room {
 }
 
 fn constrain_camera(world: &mut World) {
-    if world.atlas_density().is_some() {
+    if overview::globe_camera(world) {
         world.camera.distance = world.camera.distance.max(GLOBE_RADIUS + MIN_ALTITUDE);
     }
 }
@@ -439,6 +507,7 @@ fn key(s: &mut Room, event: &KeyEvent, _: &mut Tx) -> bool {
     match &event.key {
         Key::Text(k) if k == " " => s.toggle(),
         Key::Text(k) if k == "r" => s.reset_camera(),
+        Key::Text(k) if k == "l" => s.toggle_linked(),
         Key::Escape => s.select(None),
         Key::Left => s.world.time -= 1.,
         Key::Right => s.world.time += 1.,

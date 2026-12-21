@@ -36,6 +36,9 @@ pub struct Args {
     /// Add derived links to the nearest port within 25 km of each last AIS fix.
     #[arg(long)]
     proximity: bool,
+    /// Freeze a prefiltered export; never subscribe to a local feed.
+    #[arg(long, requires = "out")]
+    offline: bool,
 }
 
 const MODEL: &str = concat!(
@@ -89,7 +92,7 @@ startObservatory(JSON.parse(document.getElementById("bundle").textContent),{land
     )
 }
 
-fn snapshots(directory: &std::path::Path) -> Result<Value> {
+pub(super) fn snapshots(directory: &std::path::Path) -> Result<Value> {
     let mut data = json!({});
     for key in ["ais", "registry", "sanctions", "ports"] {
         let path = directory.join(format!("{key}.json"));
@@ -104,13 +107,13 @@ fn snapshots(directory: &std::path::Path) -> Result<Value> {
 pub fn run(args: Args) -> Result<Value> {
     let data = snapshots(&args.data)?;
     let query = json!({"from":args.from,"to":args.to,"time":args.at,"knownAt":args.known_at,
-        "excludeSources":args.exclude,"includeRegimes":args.include_regimes,"proximity":args.proximity});
+        "excludeSources":args.exclude,"includeRegimes":args.include_regimes,"proximity":args.proximity,"scoped":args.offline});
     let mut bundle = json!({"data":data,"query":query});
     let mut report = inspect(&bundle.to_string())?;
     if let Some(path) = args.out {
         ensure!(
-            report["vessels"] != 0,
-            "no vessels available for this cutoff"
+            report["vessels"] != 0 || (args.offline && report["ports"] != 0),
+            "no records available for this cutoff"
         );
         for key in ["ais", "registry", "sanctions", "ports"] {
             if report["sources"][key]["withheld"] == true {

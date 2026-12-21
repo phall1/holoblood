@@ -19,6 +19,10 @@ world.remove(id)           remove entity, inbound links and its selection
 world.get(id)              entity or null
 world.entities()           object keyed by id
 world.query(filterObject)  CLI filters, e.g. {kind:"node"}; returns {count, ids, entities}
+world.path(request)        evidence paths and neighborhoods; see holo describe path
+world.nearby(request)      one or more spherical searches; see holo describe nearby
+world.terrain(tile)         import a height grid; see holo describe terrain
+world.volume(request)      derive voxel mesh and provenance; see holo describe volume
 world.inspect()            staged world including density metadata
 world.cell(lon,lat)        exact aggregate count and bounds, degrees
 world.select(id)           select by id; pass null to clear
@@ -129,6 +133,10 @@ fn api(state: &Arc<Mutex<Transaction>>) -> HostValue {
         bind("inspect", 0, |w, _| Ok(crate::api::describe_world(w))),
         bind("cell", 2, cell),
         bind("query", 1, |w, a| crate::analysis::query(w, &a[0])),
+        bind("path", 1, |w, a| crate::traversal::query(w, a[0].clone())),
+        bind("nearby", 1, |w, a| crate::spatial::query(w, a[0].clone())),
+        bind("terrain", 1, |w, a| crate::terrain::apply(w, a[0].clone())),
+        bind("volume", 1, |w, a| crate::volume::apply(w, a[0].clone())),
         bind("select", 1, |w, a| {
             w.selected = serde_json::from_value(a[0].clone())?;
             Ok(to_value(&w.selected)?)
@@ -209,7 +217,13 @@ fn remove(world: &mut World, args: &[Value]) -> Result<Value> {
         world.selected = None;
     }
     for entity in world.entities.values_mut() {
+        let previous = entity.links.len();
         entity.links.retain(|link| link != id);
+        if previous != entity.links.len()
+            && let Some(edges) = entity.data.get_mut("edges").and_then(Value::as_array_mut)
+        {
+            edges.retain(|edge| edge["to"] != id);
+        }
     }
     Ok(true.into())
 }
@@ -236,6 +250,24 @@ fn timeline(world: &mut World, args: &[Value]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analysis_bindings_share_staged_data() -> Result<()> {
+        let (_, result) = execute(
+            &World::default(),
+            r#"
+            world.graph("a",{position:[0,0,1],links:["b"],data:{geo:true,edges:[{to:"b",source:"provider"}]}});
+            world.graph("b",{position:[1,0,0]});
+            let path=world.path({from:"a",to:"b"});
+            let nearest=world.nearby({lon:0,lat:0});
+            world.remove("b");
+            let count=world.volume({id:"bins",cell:0.1}).samples;
+            return [path.path.hops, nearest.hits[0].id, world.path({from:"a"}).neighbors.length,count];
+        "#,
+        )?;
+        assert_eq!(result, json!([1, "a", 0, 1]));
+        Ok(())
+    }
 
     #[test]
     fn staged_edits_and_json_result() {

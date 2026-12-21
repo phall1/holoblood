@@ -2,13 +2,18 @@
 //! - `graph_position`: [x,y,z] overrides the anchor in graph view.
 //! - `points`: local XYZ triples for paths and triangle-list meshes.
 //! - `samples`: ascending [seconds,x,y,z] track keys, local to position.
-//!   Tracks hold their endpoints. `trail` is the visible history in seconds.
+//!   Observed tracks start at the first fix. `interpolation: "step"` holds
+//!   each fix without drawing a connecting trail. `trail` is history in seconds.
+//! - `graph_only: true`: entity has no physical position.
 //! - `values`: rectangular rows of heights for a surface, rows along +Z,
 //!   columns along +X. `amplitude` scales heights (default 1).
 //! - `tilt`: ring inclination around X in radians; `speed`: radians/sec
 //!   for ring sweep and particle motion. `count`: particles (1..4096).
 //! - `land`: false disables the globe's illustrative continent stipple.
 //! - `width`, `height`: panel dimensions in pixels.
+//! - `missing: true` suppresses an unavailable observation. `uncertainty_km`
+//!   is a horizontal great-circle radius on Earth. Both keys can also live
+//!   in GeoJSON `properties`. Unknown confidence or time never implies either.
 
 use crate::model::{Camera, Entity, World};
 use glam::{Vec2, Vec3, Vec4};
@@ -18,6 +23,7 @@ use std::f32::consts::{PI, TAU};
 
 mod atlas;
 mod field;
+mod horizon;
 
 #[derive(Debug, Default)]
 pub struct Scene {
@@ -45,6 +51,7 @@ pub struct Vertex {
 }
 
 const MAX_TRIANGLES: usize = 160_000;
+const GLOBE_COST: usize = 24_000;
 const MAX_POINTS: usize = 16_384;
 const NEAR: f32 = 0.001;
 
@@ -58,6 +65,7 @@ pub(crate) struct Frame {
     pub(crate) focal: f32,
     pub(crate) time: f64,
     triangles: Vec<[Vertex; 3]>,
+    horizons: Vec<horizon::Globe>,
 }
 
 impl Frame {
@@ -77,6 +85,7 @@ impl Frame {
             focal: half.min_element() * 2.45,
             time,
             triangles: Vec::new(),
+            horizons: Vec::new(),
         }
     }
 
@@ -266,14 +275,26 @@ fn radius(e: &Entity, default: f32) -> f32 {
     if e.size > 0. { e.size } else { default }
 }
 
-fn track_at(samples: &[Value], time: f64) -> Option<Vec3> {
+fn track_at(e: &Entity, time: f64) -> Option<Vec3> {
+    let samples = rows(&e.data["samples"]);
     let i = samples.partition_point(|s| s[0].as_f64().is_some_and(|t| t <= time));
+    let step = e.data["interpolation"] == "step";
+    if i == 0 && (e.status == "observed" || step) {
+        return None;
+    }
     let a = samples.get(i.saturating_sub(1))?;
+    let t = a[0].as_f64()?;
     let start = xyz(a, 1)?;
-    let Some(b) = samples.get(i) else {
+    if step || t == time {
+        return Some(start);
+    }
+    interpolate(start, t, samples.get(i), time)
+}
+
+fn interpolate(start: Vec3, t: f64, next: Option<&Value>, time: f64) -> Option<Vec3> {
+    let Some(b) = next else {
         return Some(start);
     };
-    let t = a[0].as_f64()?;
     let dt = b[0].as_f64()? - t;
     if dt <= 0. {
         return Some(start);
@@ -287,26 +308,69 @@ fn anchor(e: &Entity, w: &World) -> Vec3 {
     {
         return p;
     }
-    Vec3::from(position(e, w))
-}
-
-/// Atlas coordinates at the timeline cursor, independent of graph layout.
-pub fn position(e: &Entity, w: &World) -> [f32; 3] {
-    if e.kind != "track" {
-        return e.position;
+    if e.kind == "track" {
+        return Vec3::from(position(e, w));
     }
-    (Vec3::from(e.position) + track_at(rows(&e.data["samples"]), w.time).unwrap_or_default())
-        .to_array()
+    Vec3::from(e.position)
 }
 
-fn visible(e: &Entity, view: &str, incoming: bool) -> bool {
+/// Physical coordinates at the cursor, independent of camera, visibility and graph layout.
+pub fn observed_position(w: &World, e: &Entity) -> Option<[f32; 3]> {
+    if e.data["graph_only"] == true || !available(e) {
+        return None;
+    }
+    let mut p = Vec3::from(e.position);
+    if e.kind == "track" {
+        p += track_at(e, w.time)?;
+    }
+    p.is_finite().then(|| p.to_array())
+}
+
+/// Compatibility accessor. Use `observed_position` to distinguish absent fixes.
+pub fn position(e: &Entity, w: &World) -> [f32; 3] {
+    observed_position(w, e).unwrap_or(e.position)
+}
+
+pub(crate) fn available(e: &Entity) -> bool {
+    if e.data["missing"] == true || e.data["properties"]["missing"] == true {
+        return false;
+    }
+    // Direct build() calls can precede validation. Missing measurements
+    // must never become a zero or a synthetic wave.
+    e.kind != "surface" || measured_surface(e)
+}
+
+fn measured_surface(e: &Entity) -> bool {
+    let Some(values) = e.data.get("values") else {
+        return e.status != "observed";
+    };
+    let cols = rows(&values[0]).len();
+    cols >= 2
+        && rows(values).len() >= 2
+        && rows(values)
+            .iter()
+            .all(|row| rows(row).len() == cols && rows(row).iter().all(|v| number(v).is_some()))
+}
+
+fn present(w: &World, e: &Entity) -> bool {
     if e.hidden {
         return false;
     }
-    match view {
+    if w.view == "graph" && e.data["graph_only"] == true {
+        return available(e) && (e.kind != "track" || track_at(e, w.time).is_some());
+    }
+    observed_position(w, e).is_some()
+}
+
+fn visible(e: &Entity, w: &World, incoming: bool) -> bool {
+    if !present(w, e) {
+        return false;
+    }
+    match w.view.as_str() {
         "graph" => {
             matches!(e.kind.as_str(), "node" | "track" | "panel")
                 || incoming
+                || e.data["graph_only"] == true
                 || !e.links.is_empty()
                 || e.data["graph_position"].is_array()
         }
@@ -338,8 +402,8 @@ impl Frame {
             };
             let tint = rgb.lerp(target, 0.45);
             let phase = ((self.time * 0.24).fract() as f32 + p.x * 0.27 + p.y).rem_euclid(1.);
-            self.line(p, end, tint, 0.35, 1.2);
-            self.line(
+            self.atlas_line(p, end, tint, 0.35, 1.2);
+            self.atlas_line(
                 p.lerp(end, (phase - 0.055).max(0.)),
                 p.lerp(end, phase),
                 tint,
@@ -366,7 +430,7 @@ impl Frame {
     }
 
     fn overlay(&mut self, scene: &mut Scene, w: &World, id: &str, e: &Entity, p: Vec3, rgb: Vec3) {
-        let Some(screen) = self.project(p) else {
+        let Some(screen) = self.atlas_project(p) else {
             return;
         };
         let xy = self.half + screen.truncate() * Vec2::new(1., -1.);
@@ -380,6 +444,7 @@ impl Frame {
         } else if w.view == "graph" || matches!(e.kind.as_str(), "node" | "track") {
             r = radius(e, 3.).clamp(1., 96.);
             self.marker(screen, r, rgb);
+            self.uncertainty(e, p, rgb);
         }
         if w.selected.as_deref() == Some(id) {
             self.selection(screen, r + 9.);
@@ -410,7 +475,12 @@ fn graph_targets(world: &World) -> BTreeSet<&String> {
     if world.view != "graph" {
         return BTreeSet::new();
     }
-    world.entities.values().flat_map(|e| &e.links).collect()
+    world
+        .entities
+        .values()
+        .filter(|e| present(world, e))
+        .flat_map(|e| &e.links)
+        .collect()
 }
 
 fn cost(e: &Entity, view: &str) -> usize {
@@ -418,7 +488,7 @@ fn cost(e: &Entity, view: &str) -> usize {
         return 0;
     }
     match e.kind.as_str() {
-        "globe" => 24_000,
+        "globe" => GLOBE_COST,
         "surface" => 10_000,
         "particles" if !crate::compute::enabled(e) => {
             e.data["count"].as_f64().unwrap_or(850.).clamp(1., 4096.) as usize
@@ -479,7 +549,7 @@ pub fn build(world: &World, width: u32, height: u32) -> Scene {
     let mut entities = world
         .entities
         .iter()
-        .filter(|(id, e)| visible(e, &world.view, incoming.contains(id)))
+        .filter(|(id, e)| visible(e, world, incoming.contains(id)))
         .collect::<Vec<_>>();
     entities.sort_by_key(|&(id, e)| {
         (
@@ -489,23 +559,28 @@ pub fn build(world: &World, width: u32, height: u32) -> Scene {
     });
     frame.truncated = entities.len() > MAX_POINTS;
     entities.truncate(MAX_POINTS);
-    let mut targets = BTreeMap::new();
     // Charge procedural work even if projection rejects every triangle.
     let mut work = MAX_TRIANGLES * 2;
+    entities.retain(|(_, e)| {
+        let Some(remaining) = work.checked_sub(cost(e, &world.view)) else {
+            frame.truncated = true;
+            return false;
+        };
+        work = remaining;
+        true
+    });
+    if matches!(world.view.as_str(), "" | "atlas") {
+        frame.set_horizons(&entities, scene.density.is_some());
+    }
+    let mut targets = BTreeMap::new();
     for &(id, e) in &entities {
         if frame.full() {
             frame.truncated = true;
             break;
         }
-        let cost = cost(e, &world.view);
-        if cost > work {
-            frame.truncated = true;
-            continue;
-        }
-        work -= cost;
         let p = anchor(e, world);
         let rgb = color(e);
-        if frame.draw_entity(&mut scene, world, id, e, p, rgb) {
+        if frame.draw_entity(&mut scene, world, id, e, p, rgb) && !frame.blocked(p) {
             targets.insert(id.as_str(), (p, rgb));
         }
     }

@@ -52,7 +52,7 @@ impl Frame {
                 self.triangle([c, x, y], rgb, [0.015, 0.13, 0.13]);
             }
         }
-        self.graticule(p, r, rgb, eye);
+        self.graticule(p, r, rgb);
         if e.data["land"] == false {
             return;
         }
@@ -64,7 +64,7 @@ impl Frame {
                 continue;
             }
             let at = p + n * r;
-            if let Some(q) = self.project(at) {
+            if let Some(q) = self.atlas_project(at) {
                 let pitch = self.focal * r * PI / 180. / (at - self.eye).dot(self.forward);
                 let strength = (facing * offset * 2.4).min(1.);
                 let band = (1. - (n.dot(sweep) - 0.82).abs() * 16.).max(0.);
@@ -78,15 +78,13 @@ impl Frame {
         }
     }
 
-    fn graticule(&mut self, p: Vec3, r: f32, rgb: Vec3, eye: Vec3) {
+    fn graticule(&mut self, p: Vec3, r: f32, rgb: Vec3) {
         let mut curve = |a: Vec3, b: Vec3, major: bool| {
-            let front = eye.dot(a + b) > 2.;
-            let alpha = if front { 0.39 } else { 0.076 };
-            self.line(
+            self.atlas_line(
                 p + a * r,
                 p + b * r,
                 rgb,
-                alpha,
+                0.39,
                 if major { 1.45 } else { 0.85 },
             );
         };
@@ -116,7 +114,7 @@ impl Frame {
             let a = step * i as f32;
             let v = orbit(a);
             let tail = (1. - (phase - a).rem_euclid(TAU)).max(0.);
-            self.line(
+            self.atlas_line(
                 p + v,
                 p + orbit(a + step),
                 rgb,
@@ -125,10 +123,10 @@ impl Frame {
             );
             if i % 2 == 0 {
                 let scale = if i % 12 == 0 { 1.045 } else { 1.015 };
-                self.line(p + v * 1.006, p + v * scale, rgb, 0.78, 1.);
+                self.atlas_line(p + v * 1.006, p + v * scale, rgb, 0.78, 1.);
             }
         }
-        if let Some(q) = self.project(p + orbit(phase)) {
+        if let Some(q) = self.atlas_project(p + orbit(phase)) {
             self.marker(q, 2.5, rgb);
         }
     }
@@ -150,7 +148,7 @@ impl Frame {
             );
             let at = p + n * r * (0.72 + random() * 0.28);
             let size = 0.65 + random().powi(4) * 1.7;
-            if let Some(q) = self.project(at) {
+            if let Some(q) = self.atlas_project(at) {
                 self.dot(q, size, rgb, 0.36 + 0.23 * (self.angle(1.7) + a * 9.).sin());
             }
         }

@@ -1,65 +1,78 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { compareCase } from "./parity.mjs";
 
-// Protocol doubles only. Execute the trusted fixture in Node to check both inputs.
-test("CLI protocols, missing Blood, and failures", t => {
+function sandbox(t) {
   const bin = mkdtempSync(join(tmpdir(), "parity-test-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
-  function install(name, body) {
-    writeFileSync(join(bin, name), `#!${process.execPath}
-const assert = require("node:assert/strict");
-const args = process.argv.slice(2);
-${body}`, { mode: 0o755 });
-  }
-  function check(env = {}) {
-    const script = fileURLToPath(new URL("parity.mjs", import.meta.url));
-    const run = spawnSync(process.execPath, [script], {
-      env: { PATH: bin, TMPDIR: bin, ...env }, encoding: "utf8",
-    });
-    assert.ifError(run.error);
-    assert.ok(!readdirSync(bin).some(name => name.startsWith("holo-parity-")));
-    return run;
-  }
+  return bin;
+}
 
-  assert.equal(check().status, 1);
-  install("holo", `
-    const fs = require("node:fs");
-    assert.equal(args[0], "--root");
-    const marker = args[1] + "/opened";
-    if (args[2] === "open") fs.writeFileSync(marker, "");
-    else {
-      assert.equal(args[2], "script");
-      assert.ok(fs.existsSync(marker));
-      const result = Function(fs.readFileSync(args[3], "utf8"))();
-      if (process.env.BAD_BASELINE) result.ids.reverse();
-      console.log(JSON.stringify({result}));
-    }`);
+const debug = fileURLToPath(new URL("../target/debug/holo", import.meta.url));
+const name = process.env.HOLO ?? debug;
+const holo = name.includes("/") ? name : process.env.PATH.split(delimiter)
+  .map(dir => join(dir, name)).find(existsSync) ?? name;
+test("Rust CLI contract and strict availability", {
+  skip: process.env.HOLO === undefined && !existsSync(holo) && "build holo or set HOLO",
+}, t => {
+  const bin = sandbox(t);
+  const script = fileURLToPath(new URL("parity.mjs", import.meta.url));
+  function check(env = {}) {
+    const before = readdirSync(bin);
+    const child = spawnSync(process.execPath, [script], {
+      env: { HOLO: holo, PATH: bin, TMPDIR: bin, ...env }, encoding: "utf8",
+    });
+    assert.ifError(child.error);
+    assert.deepEqual(readdirSync(bin), before);
+    return child;
+  }
   const skipped = check();
   assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stdout, /PASS Rust/);
   assert.match(skipped.stdout, /SKIP Blood/);
-  assert.equal(check({ BAD_BASELINE: "1" }).status, 1);
   assert.equal(check({ REQUIRE_BLOOD: "1" }).status, 1);
   assert.equal(check({ PSYCHOSCRIPT_BLOOD: "missing" }).status, 1);
+  assert.equal(check({ HOLO: "missing" }).status, 1);
+  symlinkSync("missing", join(bin, "psychoscript-blood"));
+  const broken = check();
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /psychoscript-blood ENOENT/);
+});
 
-  install("psychoscript-blood", `
-    assert.equal(args[0], "--eval");
-    const value = Function(args[1])();
-    if (process.env.WRONG) value.metadata.ready = 1;
-    console.log(JSON.stringify({ok: !process.env.ERROR, value}));`);
-  const match = check();
-  assert.equal(match.status, 0, match.stderr);
-  assert.match(match.stdout, /PASS Blood/);
-  assert.equal(check({ WRONG: "1" }).status, 1);
-  assert.equal(check({ ERROR: "1" }).status, 1);
-  install("psychoscript-blood", `console.log("invalid JSON");`);
-  assert.equal(check().status, 1);
-  install("psychoscript-blood", `process.exit(2);`);
-  assert.equal(check().status, 1);
-  writeFileSync(join(bin, "psychoscript-blood"), "#!/missing/interpreter\n");
-  assert.equal(check().status, 1);
+// Fixed protocol responses only; no VM parity is inferred from this test.
+test("Blood CLI must match the source, exit status, JSON types and diagnostics", t => {
+  const bin = sandbox(t);
+  const path = join(bin, "psychoscript-blood");
+  const success = { source: "return [true];", value: [true] };
+  const failure = {
+    source: 'throw new TypeError("contract");',
+    error: { kind: "ExecutionFailure", message: "TypeError: contract", line: 1, col: 7 },
+  };
+  function response(item, envelope, status) {
+    writeFileSync(path, `#!${process.execPath}
+require("node:assert/strict").deepEqual(process.argv.slice(2), ["--eval", ${JSON.stringify(item.source)}]);
+console.log(${JSON.stringify(JSON.stringify(envelope))});
+process.exitCode = ${status};
+`, { mode: 0o755 });
+    compareCase(path, item);
+  }
+  const ok = { ok: true, value: success.value };
+  const err = { ok: false, ...failure.error };
+  response(success, ok, 0);
+  response(failure, err, 1);
+  assert.throws(() => response(success, { ...ok, value: [1] }, 0));
+  assert.throws(() => response(success, { ...ok, suspended: true }, 0));
+  assert.throws(() => response(success, ok, 1));
+  assert.throws(() => response(failure, err, 0));
+  assert.throws(() => response(failure, { ...err, col: 2 }, 1));
+  assert.throws(() => response(failure, { ...err, kind: "ParseError" }, 1));
+  assert.throws(() => response(failure, { ...err, message: "wrong" }, 1));
+  assert.throws(() => response(success, undefined, 0), SyntaxError);
+  writeFileSync(path, "#!/missing/interpreter\n");
+  assert.throws(() => compareCase(path, success), { code: "ENOENT" });
 });

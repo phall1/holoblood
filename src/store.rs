@@ -136,6 +136,15 @@ impl Store {
         Ok(names)
     }
 
+    /// Preflight for dry runs. Actual creation always rechecks under the lock.
+    pub fn check_available(&self, name: &str) -> Result<()> {
+        ensure!(
+            !self.path(name)?.try_exists()?,
+            "session {name:?} already exists"
+        );
+        Ok(())
+    }
+
     pub fn create(&self, name: &str, world: &World) -> Result<()> {
         let path = self.path(name)?;
         let _lock = self.lock()?;

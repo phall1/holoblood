@@ -9,7 +9,9 @@ pub const GUIDE: &str = r#"Query takes a JSON object. All supplied filters must 
   {"near":[0,0,0],"radius":2,"since":10,"until":60,"hidden":false}
   {"bounds":[[-1,-1,-1],[1,1,1]],"linked_to":"hub"}
   {"id":"hub"} or {"text":"port"} (case-insensitive substring of id or label)
-Spatial tests use entity.position in world units. near and radius must be paired.
+Spatial tests use entity.position in world units, except that observed tracks
+use their cursor fix. Missing positions and graph-only records are excluded
+from spatial tests. near and radius must be paired.
 since/until are observed_at seconds. Ranges include endpoints; missing confidence
 or time fails the corresponding test. linked_to follows outgoing links.
 Hidden entities are included by default. Returns {count, ids, entities}, with
@@ -75,7 +77,7 @@ impl Filter {
         Ok(f)
     }
 
-    fn matches(&self, id: &str, e: &Entity) -> bool {
+    fn matches(&self, id: &str, e: &Entity, world: &World) -> bool {
         self.id.as_deref().is_none_or(|v| v == id)
             && self.kind.as_ref().is_none_or(|v| v == &e.kind)
             && self.status.as_ref().is_none_or(|v| v == &e.status)
@@ -86,7 +88,21 @@ impl Filter {
                 .as_ref()
                 .is_none_or(|s| id.to_lowercase().contains(s) || e.label.to_lowercase().contains(s))
             && self.provenance(e)
-            && self.spatial(e.position)
+            && self.position_matches(e, world)
+    }
+
+    fn position_matches(&self, e: &Entity, world: &World) -> bool {
+        if self.bounds.is_none() && self.near.is_none() {
+            return true;
+        }
+        let Some(p) = crate::scene::observed_position(world, e) else {
+            return false;
+        };
+        if e.kind == "track" && e.status == "observed" {
+            self.spatial(p)
+        } else {
+            self.spatial(e.position)
+        }
     }
 
     fn provenance(&self, e: &Entity) -> bool {
@@ -122,7 +138,7 @@ pub fn query(world: &World, filter: &Value) -> Result<Value> {
     let entities: BTreeMap<_, _> = world
         .entities
         .iter()
-        .filter(|(id, e)| filter.matches(id, e))
+        .filter(|(id, e)| filter.matches(id, e, world))
         .collect();
     let ids: Vec<_> = entities.keys().collect();
     Ok(json!({"count":ids.len(),"ids":ids,"entities":entities}))

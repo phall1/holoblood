@@ -1,4 +1,4 @@
-use super::{Projection, Room, STAGE, scene};
+use super::{GRAPH, Projection, Room, STAGE, scene};
 use crate::{
     density::{Cell, Density},
     model::{Entity, World},
@@ -54,10 +54,19 @@ fn header(s: &Room, inset: f32) -> El {
         } else {
             &s.world.view
         };
-        modes = modes.child(button(view, title, current == view, move |s| {
-            s.switch_view(view)
-        }));
+        modes = modes.child(button(
+            view,
+            title,
+            s.graph.is_none() && current == view,
+            move |s| s.switch_view(view),
+        ));
     }
+    modes = modes.child(button(
+        "linked",
+        "Linked · L",
+        s.graph.is_some(),
+        Room::toggle_linked,
+    ));
     row()
         .w_full()
         .h(58.)
@@ -133,9 +142,9 @@ fn timeline(s: &Room, start: f64, end: f64) -> El {
 fn footer(s: &Room) -> El {
     let mut panel = col().w_full();
     if let Some((start, end)) = s.samples {
-        panel = panel.child(timeline(s, start, end));
+        panel = panel.child(timeline(s, start, end).key("timeline"));
     }
-    panel.child(transport(s))
+    panel.child(transport(s).key("transport"))
 }
 
 fn transport(s: &Room) -> El {
@@ -190,8 +199,15 @@ pub(super) fn display_name<'a>(id: &'a str, e: &'a Entity) -> &'a str {
         .unwrap_or(id)
 }
 
+pub(super) fn coordinates(e: &Entity, world: &World) -> String {
+    match scene::observed_position(world, e) {
+        Some([x, y, z]) => format!("XYZ   {x:.2}   {y:.2}   {z:.2}"),
+        None if e.data["graph_only"] == true => "Graph only · No physical position".into(),
+        None => "No position at this time".into(),
+    }
+}
+
 fn inspector(id: &str, e: &Entity, world: &World) -> El {
-    let [x, y, z] = scene::position(e, world);
     let title = display_name(id, e);
     let status = if e.status.is_empty() {
         "Unclassified"
@@ -243,7 +259,7 @@ fn inspector(id: &str, e: &Entity, world: &World) -> El {
         )
         .child(typeface(source, 12., INK).w_full().truncate_middle())
         .child(
-            typeface(format!("XYZ   {x:.2}   {y:.2}   {z:.2}"), 11., MUTED)
+            typeface(coordinates(e, world), 11., MUTED)
                 .w_full()
                 .truncate(),
         )
@@ -437,7 +453,11 @@ fn rail(s: &Room) -> El {
     }
     rail = rail
         .child(el().w_full().h(1.).fill(c(LINE)))
-        .child(typeface(format!("ENTITIES    /    {count}"), 11., MUTED))
+        .child(typeface(
+            format!("ENTITIES    /    {}", grouped(count)),
+            11.,
+            MUTED,
+        ))
         .child(list);
     if last > 0 {
         rail = rail.child(
@@ -464,23 +484,35 @@ fn overlaps(occupied: &[[f32; 3]], x: f32, y: f32, width: f32) -> bool {
         .any(|&[left, top, right]| (y - top).abs() < 24. && x < right && x + width > left)
 }
 
-fn annotations(mut stage: El, s: &Room, p: &Projection, [w, h]: [f32; 2]) -> El {
+fn tag_position(label: &scene::Label, scale: f32, w: f32, h: f32) -> [f32; 3] {
+    let width = (label.text.chars().count() as f32 * 7. + 18.).min(178.);
+    let x = label.x / scale + 8.;
+    let x = if x + width > w - 6. {
+        (x - width - 28.).max(0.)
+    } else {
+        x
+    };
+    let y = (label.y / scale - 11.).clamp(0., (h - 56.).max(0.));
+    [x, y, width]
+}
+
+fn annotations(mut stage: El, s: &Room, p: &Projection, [w, h]: [f32; 2], graph: bool) -> El {
     let selected = |label: &&scene::Label| s.world.selected.as_ref() == Some(&label.id);
     let labels = &p.scene.labels;
     let mut occupied: Vec<[f32; 3]> = Vec::new();
+    let limit = ((w * h / 30000.) as usize).clamp(4, 48);
+    let stride = (labels.len() / (limit * 3)).max(1);
     for label in labels
         .iter()
         .filter(selected)
-        .chain(labels.iter().filter(|l| !selected(l)))
-        .take(256)
+        .chain(labels.iter().step_by(stride).filter(|l| !selected(l)))
+        .take(512)
     {
-        let active = selected(&label);
-        let width = (label.text.chars().count() as f32 * 7. + 18.).min(178.);
-        let x = (label.x / p.scale + 8.).min(w - width - 6.);
-        let y = label.y / p.scale - 11.;
-        if x < 0. || y < 0. || y > h - 56. {
-            continue;
+        if occupied.len() >= limit {
+            break;
         }
+        let active = selected(&label);
+        let [x, y, width] = tag_position(label, p.scale, w, h);
         if overlaps(&occupied, x, y, width) {
             continue;
         }
@@ -489,7 +521,7 @@ fn annotations(mut stage: El, s: &Room, p: &Projection, [w, h]: [f32; 2]) -> El 
         let accent = if active { GOLD } else { INK };
         stage = stage.child(
             row()
-                .key(format!("tag:{id}"))
+                .key(format!("tag:{graph}:{id}"))
                 .pin(Some(x), Some(y), None, None)
                 .w(width)
                 .h(22.)
@@ -500,77 +532,137 @@ fn annotations(mut stage: El, s: &Room, p: &Projection, [w, h]: [f32; 2]) -> El 
                 .border(1., c(if active { GOLD } else { LINE }))
                 .hover(c(ICE).alpha(0.14))
                 .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut Room| s.select(Some(id.clone())))
+                .on_press(move |s: &mut Room| {
+                    s.graph_active = graph;
+                    s.select(Some(id.clone()));
+                })
                 .child(typeface(&label.text, 11., accent).w_full().truncate()),
         );
     }
     stage
 }
 
-fn stage(s: &Room, cx: &Cx<Room>) -> El {
-    let bounds = cx.layout_size("stage").unwrap_or([1., 1.]);
-    let scale = cx.env().scale;
-    let size = bounds.map(|v| (v * scale).round().max(1.) as u32);
-    let p = Projection {
-        scene: scene::build(&s.world, size[0], size[1]),
-        size,
-        scale,
-    };
-    let mut stage = el()
-        .key("stage")
+fn canvas(key: &str, graph: bool) -> El {
+    el().key(key)
         .role("canvas")
-        .label("Scene")
-        .effect(STAGE)
-        .w_full()
+        .label(if graph { "Graph" } else { "Scene" })
+        .effect(if graph { GRAPH } else { STAGE })
+        .min_w(0.)
         .grow(1.)
         .min_h(0.)
         .clip_soft(0.)
         .cursor(Cursor::Grab)
-        .on_drag(Room::drag)
-        .on_wheel(|s: &mut Room, event, tx| {
+        .on_drag(move |s: &mut Room, d, tx| {
+            s.graph_active = graph;
+            s.drag(d, tx);
+        })
+        .on_wheel(move |s: &mut Room, event, tx| {
+            s.graph_active = graph;
             s.zoom(-event.dy * 0.004);
             tx.instant();
             true
         })
-        .on_magnify(|s: &mut Room, event, tx| {
+        .on_magnify(move |s: &mut Room, event, tx| {
+            s.graph_active = graph;
             s.zoom(-event.delta);
             tx.instant();
             true
-        });
+        })
+}
+
+fn stage(s: &Room, cx: &Cx<Room>, graph: bool) -> El {
+    let key = if graph { "graph-stage" } else { "stage" };
+    let bounds = cx.layout_size(key).unwrap_or([1., 1.]);
+    let scale = cx.env().scale;
+    let size = bounds.map(|v| (v * scale).round().max(1.) as u32);
+    let p = if graph {
+        let mut layout = s.graph.as_ref().unwrap().borrow_mut();
+        layout.time = s.world.time;
+        layout.speed = s.world.speed;
+        layout.selected.clone_from(&s.world.selected);
+        Projection::build(&layout, size, scale)
+    } else {
+        Projection::build(&s.world, size, scale)
+    };
+    let mut stage = canvas(key, graph);
     if s.labels {
-        stage = annotations(stage, s, &p, bounds);
+        stage = annotations(stage, s, &p, bounds, graph);
     }
-    let hint = if s.view_error {
+    let hint = hint(s, &p, graph);
+    let empty = empty_scene(&p.scene);
+    if graph {
+        s.graph_projection.replace(Some(p));
+    } else {
+        s.projection.replace(Some(p));
+    }
+    if empty {
+        stage = stage
+            .center()
+            .child(typeface("No visible entities", 16., MUTED));
+    }
+    stage.child(
+        row()
+            .pin(Some(14.), None, Some(14.), Some(14.))
+            .center_y()
+            .child(hint.truncate().shrink())
+            .child(spacer())
+            .child(button(
+                if graph { "graph-labels" } else { "labels" },
+                "Labels",
+                s.labels,
+                |s| s.labels = !s.labels,
+            )),
+    )
+}
+
+fn empty_scene(scene: &scene::Scene) -> bool {
+    scene.vertices.is_empty() && scene.density.is_none() && scene.clouds.is_empty()
+}
+
+fn hint(s: &Room, p: &Projection, graph: bool) -> El {
+    if s.view_error {
         typeface(
             "Projection unavailable · Check Meridian entities",
             12.,
             GOLD,
         )
     } else if p.scene.truncated {
-        typeface("Partial scene · Rendering limit reached", 12., GOLD).key("render-limit")
+        typeface("Partial scene · Rendering limit reached", 12., GOLD).key(if graph {
+            "graph-render-limit"
+        } else {
+            "render-limit"
+        })
+    } else if s.graph.is_some() || p.sampled {
+        let title = if graph || s.world.view == "graph" {
+            "GRAPH"
+        } else {
+            "ATLAS"
+        };
+        let color = if graph == s.graph_active { ICE } else { MUTED };
+        let count = grouped(p.scene.points.len());
+        let detail = if p.sampled { "sampled" } else { "visible" };
+        typeface(format!("{title}   /   {count} {detail}"), 11., color)
     } else {
         typeface(
             "Drag to orbit   /   Scroll to zoom   /   Space to play or pause",
             11.,
             MUTED,
         )
-    };
-    s.projection.replace(Some(p));
-    if s.world.entities.is_empty() && s.world.atlas_density().is_none() {
-        stage = stage
-            .center()
-            .child(typeface("Waiting for session entities", 16., INK));
     }
-    stage.child(
-        row()
-            .pin(Some(18.), None, Some(18.), Some(14.))
-            .center_y()
-            .child(hint)
-            .child(spacer())
-            .child(button("labels", "Labels", s.labels, |s| {
-                s.labels = !s.labels
-            })),
-    )
+}
+
+fn workspace(s: &Room, cx: &Cx<Room>) -> El {
+    let first = stage(s, cx, false);
+    if s.graph.is_none() {
+        return first.w_full();
+    }
+    row()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .child(first.w(0.).h_full())
+        .child(el().w(1.).h_full().fill(c(LINE)))
+        .child(stage(s, cx, true).w(0.).h_full())
 }
 
 pub(super) fn view(s: &Room, cx: &mut Cx<Room>) -> El {
@@ -590,7 +682,7 @@ pub(super) fn view(s: &Room, cx: &mut Cx<Room>) -> El {
                         .grow(1.)
                         .min_w(0.)
                         .h_full()
-                        .child(stage(s, cx))
+                        .child(workspace(s, cx))
                         .child(footer(s)),
                 )
                 .child(el().w(1.).h_full().fill(c(LINE)))

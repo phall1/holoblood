@@ -5,6 +5,11 @@ Keep GitHub Actions disabled. Run checks locally. The script contract and
 
 ## Blood compiler / VM
 
+**Blocked upstream, 2026-12-20.** [Compatibility evidence](compat/README.md)
+records the public release checks, compiler requirements and inaccessible
+regex pins. The Rust baseline runs today. Cross-VM results require an
+actual Blood toolchain and its dependencies.
+
 Watch [Blood](https://github.com/anomalyco/blood) source, releases and
 prereleases. At initial inspection the repository had no public compiler;
 the [Blood VM](https://github.com/anomalyco/psychoscript/tree/dev/blood)
@@ -21,21 +26,40 @@ one follow-up here when compiler candidates appear. Check manually after expiry.
 
 ## Native dependencies
 
+Verified Rune `04ef0834` with release snapshot tooling and the matching
+text/window patches. Newer `f9530e70` uses `rune_gpu`; moving beyond this
+pin requires porting the compositor and rechecking native captures.
+PsychoScript `b753e798` passes the HoloRune contract. See `compat/` for
+the upstream debug stack limit. Baku 0.7.5 snapshot and delta imports
+agreed after seven packets; skipping a revision rejected the update.
+
 Rune and Psychoscript track explicit upstream commits in Cargo.toml. For
 each bump, run the local test suite, headless render and live viewer checks.
 For Baku updates, check both snapshot and delta streaming against a disposable
 scene before changing the decoder. Keep private sessions and credentials
 out of fixtures and commits.
 
-## Beyond the first local engine
+When validating parallel changes, assign one owner to Cargo per target
+directory. Start with the pins and feature set settled, run the combined
+workspace suite, then Clippy. Simultaneous per-module builds queued behind
+the same lock and repeated Rune builds during this integration. Browser,
+Python and data checks can run alongside compilation.
 
-- Profile realistic large sessions before replacing CPU projection, force
-  layout or JSON snapshots. Measure seek latency, frame time and peak GPU
-  memory with identical scenes. Validate occlusion and missing-data semantics
-  before adding terrain tiles, volumetric density or uncertainty rendering.
-- For multi-operator deployments, define identity, per-source read rights,
-  retention and tamper-evident audit history before exposing a shared service.
-  Today the local operator controls all clients with access to a session.
-- Feed adapters can already consume streams. Add provider-specific refresh,
-  freshness alarms and disconnected-mode behavior when a real feed contract
-  and its redistribution rights are available.
+## Local engine delivery
+
+- [Transactional plans](examples/baltic.json) share one native API across
+  Rust, CLI and MCP. The checked-in maritime inputs produce 7,009 entities,
+  2,671 documentary edges and 966 fixes. Native traversal distinguishes
+  effective and retrieval times. Spherical searches return source metadata.
+- [Measurements](perf/README.md) cover projection, seek, frame, layout,
+  snapshot and sampled Metal allocation. CPU projection and JSON sessions
+  remain in place. Large layouts use deterministic sampled repulsion once
+  exact work exceeds budget. Headless sequences reuse GPU resources.
+- Linked Rune views share selection and playback. [Visibility tests](tests/visibility.rs)
+  cover horizon clipping, missing measurements and uncertainty. Terrain uses
+  [bounded grids](terrain/README.md); sparse volume meshes retain bin membership.
+  Occlusion uses spheres, with conservative omissions for intersecting fills.
+- [Operator exports and live feeds](maritime/README.md) cover POSIX identity,
+  source grants, expiry, authenticated audit receipts, Fintraffic freshness,
+  backoff and disconnected replay. The dataset covers sampled Baltic traffic.
+  Shared network access remains outside the local trust boundary.

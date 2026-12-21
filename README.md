@@ -14,6 +14,67 @@ The viewer maps node names to positions and builds a second numeric program
 from `args` and `next` to draw the connections. Expand **Inspect the running
 programs** to download either curve, the latest patch or the wiring.
 
+## Build and investigate a world in one transaction
+
+From the repository root with `holo` on PATH and a new session name:
+
+```sh
+holo -s baltic run --maritime maritime/data examples/baltic.json
+holo -s baltic show --linked
+holo -s baltic capture --linked baltic.png
+holo -s baltic frames replay --times 1797805127,1797807000,1797808612
+```
+
+The [plan](examples/baltic.json) loads four public snapshots, traces a UK
+designation to an OFAC interest record, repeats the query without registry
+evidence, finds nearby observations, bins vessel locations and computes a
+planar graph layout. Only the first query returns the two-hop path.
+The nearest-neighbor results and voxel counts are separate analyses;
+neither establishes a relationship. The voxel mesh is a snapshot at its
+recorded time. Recompute it for another time using a new ID.
+
+In Rune, press **L** to toggle linked views. They share selection and time.
+Dense overviews sample markers and links; query the full session for counts.
+`frames` uses one revision and one GPU device. Choose a new directory and
+check `manifest.json` for timestamps and truncation flags. If rendering
+fails, the directory can contain a partial sequence.
+
+`holo run -` reads one plan. `--stream` reads one per line and stops on
+the first failure; earlier commits survive. MCP `run` takes `{"plan":…}`.
+Rust callers deserialize `operations::Plan` and call `operations::run`.
+Use `create:true` only once, `expect` for optimistic concurrency and
+`dry_run:true` to preview changes. Each step sees earlier edits; validation,
+budget or revision failures discard the entire staged update.
+
+```sh
+echo '{"expect":0,"steps":[{"op":"path","input":{"from":"imo:9144782","max_hops":1}}]}' | holo -s baltic run -
+holo describe run
+holo describe nearby
+```
+
+PsychoScript exposes `world.path`, `world.nearby`, `world.terrain` and
+`world.volume`. See [terrain](terrain/README.md) for a real Rainier grid
+and [profiling](perf/README.md) for workloads and measurements. The CLI
+alone reads `--maritime DIR`. Large datasets can be loaded once there and
+queried over MCP using the same root and session. MCP limits requests and
+successful `run` responses to 1 MiB each.
+
+### Cross-check a second dataset
+
+```sh
+jq -s -f examples/port-distances.jq maritime/data/ports.json demo/seismic.rows.json |
+  holo -s pacific run - > distances.json
+jq '.results[1] | min_by(.nearest.distance_km)' distances.json
+```
+
+The [example](examples/port-distances.jq) indexes 3,806 ports, then searches
+that index for the 65 magnitude 5+ epicenters in the bundled USGS window.
+It adds all 928 earthquakes to the world and bins epicenters by location.
+The closest pair is USGS `us6000uh6v` and Lae (`WPI-53230`), 24.34 km
+apart on the sphere. The final step selects that event and measures the
+pair independently. These distances describe geography only; impact
+assessment would require additional evidence.
+
 ## Maritime Observatory
 
 ```sh

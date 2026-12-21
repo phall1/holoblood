@@ -24,6 +24,8 @@ pub mod feed;
 pub mod gpu;
 #[cfg(feature = "cli")]
 pub mod instruments;
+#[cfg(feature = "cli")]
+pub mod maritime;
 #[cfg(feature = "renderer")]
 pub mod materialize;
 #[cfg(feature = "cli")]
@@ -32,6 +34,8 @@ pub mod mcp;
 pub mod model;
 #[cfg(feature = "renderer")]
 pub mod motion;
+#[cfg(feature = "cli")]
+pub mod operations;
 #[cfg(feature = "renderer")]
 pub mod overlay;
 #[cfg(feature = "cli")]
@@ -40,5 +44,13 @@ pub mod room;
 pub mod scene;
 #[cfg(feature = "cli")]
 pub mod script;
+#[cfg(feature = "renderer")]
+pub mod spatial;
 #[cfg(feature = "cli")]
 pub mod store;
+#[cfg(feature = "renderer")]
+pub mod terrain;
+#[cfg(feature = "renderer")]
+pub mod traversal;
+#[cfg(feature = "renderer")]
+pub mod volume;

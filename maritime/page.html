@@ -56,7 +56,7 @@ nav{gap:4px}nav button{padding:7px}input,select{font-size:16px}
 <main>
  <header>
   <div><div class="mono brand">HOLORUNE / OBSERVATORY</div><h1>Maritime evidence</h1></div>
-  <div><div class="mono" id="sync"></div><div class="mono" id="stamp"></div></div>
+  <div><div class="mono" id="sync" role="status"></div><div class="mono" id="stamp"></div></div>
   <button id="export">Export evidence</button>
  </header>
  <div id="alert" role="status"></div>
@@ -100,7 +100,9 @@ nav{gap:4px}nav button{padding:7px}input,select{font-size:16px}
  <details open><summary>Coverage, source timestamps and rights</summary>
   <div id="sources"></div>
   <p>Land: <a href="https://www.naturalearthdata.com/">Natural Earth</a>, 1:50m, generalized coastline. At large zoom levels, reported positions can appear inland.</p>
-  <p>Fintraffic / digitraffic.fi · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · Filtered and sampled self-reported AIS, joined by MMSI. No interpolation. UK Sanctions List · Contains public sector information licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</a>. Only Russian-origin oil carriage text matches are included. A match does not establish present cargo or conduct. Port proximity does not establish a call. For research only; unsuitable for navigation.</p>
+  <p id="aisRights">Fintraffic / digitraffic.fi · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · Filtered and sampled self-reported AIS, joined by MMSI. No interpolation. Live refers to the newest sampled report. Individual positions may be older.</p>
+  <p id="ukRights">UK Sanctions List · Contains public sector information licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</a>. Only Russian-origin oil carriage text matches are included. A match does not establish present cargo or conduct.</p>
+  <p>Port proximity does not establish a call. For research only; unsuitable for navigation.</p>
  </details>
 </main>
 <!--APP-->

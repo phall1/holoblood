@@ -15,11 +15,12 @@ to import from Baku session NAME into an existing HoloRune session ROOM.
 The bridge runs `ba session watch NAME --once --format binary` (Baku 0.7.5).
 It reads the current visible triangles and base colors, converting Blender's
 Z-up coordinates to Y-up (x, z, -y). Cameras and animation stay in Baku.
-For live updates, run `ba session watch NAME --format binary | holo baku NAME --stream`.
+For live updates, run `ba session watch NAME --format binary | holo -s ROOM baku NAME --stream`.
 Use the same NAME on both sides. Start with a fresh watch; each revision prints
 one JSON receipt with the Baku and room revisions and visible mesh count.
-Restart the pipe after a truncated packet or cache error. The last successful
-commit remains available. Neither mode edits or closes the Baku scene.";
+Restart the pipe after a skipped revision, truncated packet or cache error.
+The last successful commit remains available. Neither mode edits or closes
+the Baku scene.";
 
 fn check_session(session: &str) -> Result<()> {
     ensure!(
@@ -97,7 +98,7 @@ fn instances(session: &str, scene: &Scene) -> Result<BTreeMap<String, Entity>> {
 }
 
 fn replace(world: &mut World, session: &str, scene: &Scene) -> Result<usize> {
-    let imported = instances(session, scene)?;
+    let mut imported = instances(session, scene)?;
     let source = format!("baku:{session}");
     for id in imported.keys() {
         ensure!(
@@ -117,6 +118,12 @@ fn replace(world: &mut World, session: &str, scene: &Scene) -> Result<usize> {
         .collect();
     world.entities.retain(|id, e| {
         e.links.retain(|target| !removed.contains(target));
+        // Links are room edits; Baku never sends them.
+        if !e.links.is_empty()
+            && let Some(updated) = imported.get_mut(id)
+        {
+            updated.links = std::mem::take(&mut e.links);
+        }
         !removed.contains(id)
     });
     world.entities.extend(imported);
@@ -140,7 +147,11 @@ fn geometry(mut mesh: &[u8]) -> Result<Geometry<'_>> {
     let positions = take(&mut mesh, vertices)?.as_chunks().0;
     take(&mut mesh, vertices)?; // normals
     let indices = take(&mut mesh, triangles)?;
-    // Optional triangle edge flags follow the indices.
+    // Older producers omit the one-byte edge mask per triangle.
+    ensure!(
+        mesh.is_empty() || mesh.len() == triangles / 12,
+        "invalid Baku edge mask length"
+    );
     Ok(Geometry { positions, indices })
 }
 
@@ -250,6 +261,39 @@ mod tests {
     }
 
     #[test]
+    fn refresh_preserves_room_links_except_removed_targets() -> Result<()> {
+        let mut world = World::default();
+        apply(&mut world, "a", &triangle())?;
+        let id = world.entities.keys().next().unwrap().clone();
+        apply(&mut world, "b", &triangle())?;
+        let other = world.entities.keys().find(|k| **k != id).unwrap().clone();
+        let entity = world.entities.get_mut(&id).unwrap();
+        entity.links.push(other.clone());
+        apply(&mut world, "a", &triangle())?;
+        assert_eq!(world.entities[&id].links, [other]);
+        let empty = packet(
+            json!({"schema":"baku.scene-delta/1","revision":1,"frame":1,"objects":[],"meshes":[]}),
+            &[],
+        );
+        apply(&mut world, "b", &empty)?;
+        assert!(world.entities[&id].links.is_empty());
+        crate::model::validate(&world)
+    }
+
+    #[test]
+    fn edge_masks_must_cover_exactly_one_byte_per_triangle_or_be_absent() {
+        let mut mesh = vec![0; 8 + 2 * 12];
+        mesh[4] = 2;
+        assert!(geometry(&mesh).is_ok());
+        mesh.push(7);
+        assert!(geometry(&mesh).is_err());
+        mesh.push(7);
+        assert!(geometry(&mesh).is_ok());
+        mesh.push(7);
+        assert!(geometry(&mesh).is_err());
+    }
+
+    #[test]
     fn malformed_snapshot_leaves_world_intact() {
         let mut world = World::default();
         let mut bytes = triangle();
@@ -288,13 +332,26 @@ mod tests {
         });
         bytes.extend(delta(3, json!([copy]), &[]));
         bytes.extend(delta(4, json!([]), &["Copy"]));
+        // Hiding removes the object; showing it again does not resend the mesh.
+        bytes.extend(delta(5, json!([]), &["Test plane"]));
+        bytes.extend(delta(
+            6,
+            json!([{"name":"Test plane","visible":true,"mesh_hash":"abc",
+                "matrix_world":matrix,"material_rgba":[0,1,0,1]}]),
+            &[],
+        ));
+        bytes.extend(delta(
+            7,
+            json!([{"name":"Test plane","material_rgba":[1,0,0,1]}]),
+            &[],
+        ));
         let mut out = vec![];
         watch::run(&store, "room", "a", &bytes[..], &mut out)?;
         let receipts: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&out)
             .into_iter()
             .collect::<Result<_, _>>()?;
-        assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 4);
-        for (i, count) in [1, 1, 2, 1].into_iter().enumerate() {
+        assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 7);
+        for (i, count) in [1, 1, 2, 1, 0, 1, 1].into_iter().enumerate() {
             assert_eq!(receipts[i]["revision"], i + 1);
             assert_eq!(receipts[i]["baku_revision"], i + 1);
             assert_eq!(receipts[i]["meshes"], count);
@@ -309,9 +366,15 @@ mod tests {
     }
 
     #[test]
-    fn stale_revision_and_missing_mesh_stop_before_commit() -> Result<()> {
+    fn invalid_delta_stops_before_commit() -> Result<()> {
         for bad in [
             delta(1, json!([]), &["Test plane"]),
+            delta(3, json!([]), &["Test plane"]),
+            packet(
+                json!({"schema":"baku.scene-delta/1","revision":2,"objects":[],
+                    "meshes":[{"mesh_hash":"abc","bytes":8}]}),
+                &[0; 8],
+            ),
             delta(2, json!([{"name":"Test plane","mesh_hash":"missing"}]), &[]),
         ] {
             let dir = tempfile::tempdir()?;
@@ -347,7 +410,17 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&out)?["revision"],
             1
         );
-        for input in [&first[..3], &first[..first.len() - 1], &[255; 4][..]] {
+        let missed_start = packet(
+            json!({"schema":"baku.scene-delta/1","revision":2,"frame":2,"objects":[],"meshes":[]}),
+            &[],
+        );
+        for input in [
+            &[][..],
+            &missed_start,
+            &first[..3],
+            &first[..first.len() - 1],
+            &[255; 4][..],
+        ] {
             assert!(watch::run(&store, "room", "a", input, Vec::new()).is_err());
         }
         for invalid in ["../bad", "_bad", ".bad", "", &"a".repeat(65)] {

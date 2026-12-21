@@ -13,9 +13,9 @@ impl Frame {
                 continue;
             };
             let t = cursor - i as f32;
-            self.line(p + a, p + b, rgb, 0.72, 1.45);
+            self.atlas_line(p + a, p + b, rgb, 0.72, 1.45);
             if (0.0..1.).contains(&t)
-                && let Some(q) = self.project(p + a.lerp(b, t))
+                && let Some(q) = self.atlas_project(p + a.lerp(b, t))
             {
                 self.halo(q, 7., rgb, 0.42);
                 self.dot(q, 2., rgb.lerp(Vec3::ONE, 0.48), 1.);
@@ -26,31 +26,35 @@ impl Frame {
     pub(super) fn trail(&mut self, time: f64, p: Vec3, rgb: Vec3, e: &Entity) {
         let samples = rows(&e.data["samples"]);
         let span = e.data["trail"].as_f64().unwrap_or(8.);
-        let start = time - span;
-        let Some(local) = track_at(samples, start) else {
+        if span <= 0. || e.data["interpolation"] == "step" {
+            return;
+        }
+        let Some(first) = samples.first().and_then(|s| s[0].as_f64()) else {
+            return;
+        };
+        let start = (time - span).max(first);
+        let Some(local) = track_at(e, start) else {
             return;
         };
         let origin = Vec3::from(e.position);
         let mut prev = origin + local;
-        for key in samples {
+        let i = samples.partition_point(|s| s[0].as_f64().is_some_and(|t| t <= start));
+        for key in &samples[i..] {
             let Some(t) = key[0].as_f64() else {
-                continue;
+                return;
             };
-            if t <= start {
-                continue;
-            }
             if t >= time {
                 break;
             }
             let Some(v) = xyz(key, 1) else {
-                continue;
+                return;
             };
             let alpha = ((t - start) / span) as f32;
-            self.line(prev, origin + v, rgb, alpha * 0.84, 2.);
+            self.atlas_line(prev, origin + v, rgb, alpha * 0.84, 2.);
             prev = origin + v;
         }
-        if span > 0. {
-            self.line(prev, p, rgb, 0.92, 2.);
+        if prev != p {
+            self.atlas_line(prev, p, rgb, 0.92, 2.);
         }
     }
 
@@ -66,13 +70,15 @@ impl Frame {
             let strength = 0.08 + 0.24 * normal.dot(light).abs();
             self.facet([p + a, p + b, p + c], rgb, strength);
             for (u, v) in [(a, b), (b, c), (c, a)] {
-                self.line(p + u, p + v, rgb, 0.44, 1.1);
+                self.atlas_line(p + u, p + v, rgb, 0.44, 1.1);
             }
         }
     }
 
     fn facet(&mut self, points: [Vec3; 3], rgb: Vec3, alpha: f32) {
-        if let [Some(a), Some(b), Some(c)] = points.map(|v| self.project(v)) {
+        if let [Some(a), Some(b), Some(c)] = points.map(|v| self.atlas_project(v))
+            && !self.horizons.iter().any(|g| g.overlaps(points))
+        {
             self.triangle([a, b, c], rgb, [alpha; 3]);
         }
     }
@@ -84,7 +90,7 @@ impl Frame {
             let alpha = if major { 0.58 } else { 0.22 };
             for (a, b) in [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)] {
                 let c = p + a * r * f;
-                self.line(
+                self.atlas_line(
                     c - b * r,
                     c + b * r,
                     rgb,
@@ -114,7 +120,8 @@ impl Frame {
             let x = 2. * i as f32 / nx as f32 - 1.;
             let z = 2. * j as f32 / nz as f32 - 1.;
             let h = if measured {
-                number(&values[j * (values.len() - 1) / nz][i * (cols - 1) / nx]).unwrap_or(0.)
+                number(&values[j * (values.len() - 1) / nz][i * (cols - 1) / nx])
+                    .expect("validated surface")
             } else {
                 let d = x.hypot(z);
                 0.22 * r * (d * 10. - phase).cos() * (-d * d * 1.8).exp()
@@ -141,10 +148,10 @@ impl Frame {
                 let scan =
                     (1. - (z - (self.time * 0.38).rem_euclid(2.) as f32 + 1.).abs() * 12.).max(0.);
                 if i > 0 {
-                    self.line(left, q, ink, 0.41 + scan * 0.44, 1.12);
+                    self.atlas_line(left, q, ink, 0.41 + scan * 0.44, 1.12);
                 }
                 if j > 0 {
-                    self.line(*above, q, ink, 0.25 + peak * 0.4, 1.);
+                    self.atlas_line(*above, q, ink, 0.25 + peak * 0.4, 1.);
                 }
                 if i > 0 && j > 0 {
                     let alpha = 0.028 + peak * 0.15;

@@ -1,8 +1,10 @@
 from contextlib import closing
+from datetime import datetime, timezone
 import http.client
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import shutil
 import signal
 import subprocess
@@ -95,6 +97,22 @@ class ServerTests(unittest.TestCase):
 
 
 class RefreshTests(unittest.TestCase):
+    def sample(self):
+        now = datetime.now(timezone.utc)
+        return dict(source=serve.FINTRAFFIC, fetched=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    license="https://creativecommons.org/licenses/by/4.0/",
+                    vessels=[dict(points=[[int(now.timestamp()), 22, 60]])])
+
+    def test_fintraffic_contract(self):
+        doc = self.sample()
+        serve.verify_sample(json.dumps(doc), {})
+        with self.assertRaises(ValueError):
+            serve.verify_sample(json.dumps(doc), doc)
+        for bad in ({"source": ""}, {"license": None}, {"vessels": []},
+                    {"vessels": [{"points": [[1, 0, 0]]}]}, {"fetched": "2099-01-01T00:00:00Z"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                serve.verify_sample(json.dumps({**doc, **bad}), {})
+
     def test_cli_runs_collectors_from_repo_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -105,12 +123,13 @@ class RefreshTests(unittest.TestCase):
             (folder / "page.html").write_bytes(b"map")
             for name in serve.SCRIPTS:
                 (data / f"{name}.json").write_bytes(b"{}")
+            sample = self.sample()
             (folder / "ais.py").write_text(
                 "from pathlib import Path\n"
                 "import sys\n"
                 "assert Path.cwd() == Path(__file__).parent.parent\n"
                 "assert sys.argv[1] == '--output'\n"
-                "Path(sys.argv[2]).write_bytes(b'[1]')\n"
+                f"Path(sys.argv[2]).write_text({json.dumps(sample)!r})\n"
             )
             (folder / "ports.py").write_text("raise SystemExit(3)\n")
             command = [sys.executable, "serve.py", "page.html", "--port", "0", "--data", data.name,
@@ -125,40 +144,84 @@ class RefreshTests(unittest.TestCase):
                         with closing(http.client.HTTPConnection(url.netloc, timeout=2)) as client:
                             client.request("GET", "/snapshots.json")
                             body = json.load(client.getresponse())
-                        if "ports" in body.get("errors", {}):
+                        if "ports" in body.get("errors", {}) and "ais" in body.get("freshness", {}):
                             break
                         time.sleep(0.05)
-                    self.assertEqual(body["ais"], [1])
+                    self.assertEqual(body["ais"], sample)
                     self.assertEqual(body["ports"], {})
                     self.assertIn("ports", body["errors"])
+                    states = body["freshness"]
+                    self.assertTrue(states["ais"]["current"])
+                    self.assertIsInstance(states["ais"]["lastSuccess"], int)
+                    self.assertIsNone(states["ports"]["lastSuccess"])
+                    self.assertEqual(states["ports"]["failures"], 1)
+                    (data / "ais.json").write_bytes(b"[2]")
+                    with closing(http.client.HTTPConnection(url.netloc, timeout=2)) as client:
+                        client.request("GET", "/snapshots.json")
+                        changed = json.load(client.getresponse())
+                    self.assertFalse(changed["freshness"]["ais"]["current"])
                 finally:
                     proc.send_signal(signal.SIGINT)
                     _, log = proc.communicate(timeout=5)
                 self.assertIn("ports refresh failed", log)
 
     def test_periodic_failure_and_recovery(self):
-        errors = {}
+        server = SimpleNamespace(data=None, errors={}, freshness={}, read_lock=threading.Lock())
         rounds = []
         stop = threading.Event()
 
         def wait(seconds):
-            rounds.append((seconds, errors.copy()))
-            if len(rounds) == 2:
+            rounds.append((seconds, server.errors.copy(), server.freshness["ais"]))
+            if len(rounds) == 7:
                 stop.set()
 
         failure = subprocess.CalledProcessError(1, "ais")
         with mock.patch.object(stop, "wait", wait), mock.patch.object(
-            subprocess, "run", side_effect=[failure, None, None, None]
-        ) as run, mock.patch("sys.stderr", new_callable=io.StringIO) as log:
-            serve.refresh(["ais", "ports"], 60, errors, stop, serve.HERE / "data")
+            serve, "collect", side_effect=[b"first", *[failure] * 5, b"last"]
+        ), mock.patch("sys.stderr", new_callable=io.StringIO) as log:
+            serve.refresh("ais", 60, server, stop)
         self.assertIn("ais refresh failed", log.getvalue())
-        self.assertIn("ais", rounds[0][1])
-        self.assertEqual(rounds[1], (60, {}))
-        for call, name in zip(run.call_args_list, ["ais", "ports"] * 2):
-            self.assertEqual(call.args[0], [sys.executable, str(serve.HERE / f"{name}.py"),
-                                            "--output", str(serve.HERE / "data" / f"{name}.json")])
-            self.assertEqual(call.kwargs["cwd"], serve.HERE.parent)
-            self.assertTrue(call.kwargs["check"])
+        self.assertEqual([r[0] for r in rounds], [60, 120, 240, 480, 960, 960, 60])
+        for _, errors, state in rounds[1:-1]:
+            self.assertIn("ais", errors)
+            self.assertEqual(state["lastSuccess"], rounds[0][2]["lastSuccess"])
+            self.assertEqual(state["digest"], b"first")
+        self.assertEqual(rounds[-1][1], {})
+        self.assertEqual(rounds[-1][2]["digest"], b"last")
+
+    def test_failed_collector_cannot_overwrite_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            path = data / "ais.json"
+            path.write_bytes(b'{"vessels":[]}')
+
+            def interrupt(command, **kwargs):
+                output = Path(command[-1])
+                self.assertEqual(output.read_bytes(), path.read_bytes())
+                output.write_bytes(b"{")
+                if timeout:
+                    raise subprocess.TimeoutExpired(command, 300)
+
+            with mock.patch.object(subprocess, "run", interrupt):
+                for timeout in (True, False):
+                    with self.assertRaises(subprocess.TimeoutExpired if timeout else ValueError):
+                        serve.collect("ais", data)
+                    self.assertEqual(path.read_bytes(), b'{"vessels":[]}')
+                    self.assertEqual(list(data.iterdir()), [path])
+
+    def test_empty_success_does_not_replace_real_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            path = data / "ais.json"
+            history = json.dumps(self.sample()).encode()
+            path.write_bytes(history)
+
+            def empty(command, **kwargs):
+                Path(command[-1]).write_text(json.dumps({**self.sample(), "vessels": []}))
+
+            with mock.patch.object(subprocess, "run", empty), self.assertRaises(ValueError):
+                serve.collect("ais", data)
+            self.assertEqual(path.read_bytes(), history)
 
     def test_cli_rejects_invalid_arguments(self):
         for args in (["--interval", "nan"], ["--interval", "0"], ["--refresh", "../other"],

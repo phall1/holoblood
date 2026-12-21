@@ -14,8 +14,15 @@ pub fn guide() -> Value {
         "format":FORMAT,
         "artifact":holorune_core::guide(),
         "compose":crate::compose::guide(),
+        "run":crate::operations::GUIDE,
+        "frames":"holo frames NEW_DIR --times 0,1.5,3 [--width 1600 --height 900 --clean]. A single stored revision, PNGs and manifest.json, one GPU device. holo show --linked or holo capture --linked FILE.png for linked atlas + graph.",
+        "path":crate::traversal::GUIDE,
+        "nearby":crate::spatial::GUIDE,
+        "volume":crate::volume::GUIDE,
+        "terrain":crate::terrain::GUIDE,
+        "maritime":crate::maritime::GUIDE,
         "observe":{
-            "cli":"holo observe [--data maritime/data] [-o page.html] [--from ID --to ID] [--exclude registry,sanctions] [--at UNIX_SECONDS] [--known-at UNIX_SECONDS] [--proximity] [--include-regimes]",
+            "cli":"holo observe [--data maritime/data] [-o page.html [--offline]] [--from ID --to ID] [--exclude registry,sanctions] [--at UNIX_SECONDS] [--known-at UNIX_SECONDS] [--proximity] [--include-regimes]",
             "ids":"imo:NNNNNNN, company:<source id>, port:<source id>, designation:<reference>, regime:<name>. Paths are undirected documentary connections. Shared regime membership is excluded unless --include-regimes.",
             "scope":"Local public records only. A listing is not an AIS fix; proximity is not a port call. Offline by default. See maritime/README.md for feeds, time semantics and limitations."
         },
@@ -33,7 +40,7 @@ pub fn guide() -> Value {
         "entity":model::Entity::default(),
         "camera":model::Camera::default(),
         "coordinates":"Y up, +Z faces camera at yaw 0. Unit globe: [cos(lat)*sin(lon),sin(lat),cos(lat)*cos(lon)]. Timeline seconds. Color #rrggbb.",
-        "geometry":"mesh data.points triangle triples; path data.points polyline; track data.samples ordered [seconds,x,y,z]; data.graph_position [x,y,z] for graph layout.",
+        "geometry":"mesh data.points triangle triples; path data.points polyline; track data.samples ordered [seconds,x,y,z]; data.interpolation='step' holds the last fix. data.graph_position [x,y,z] for graph layout. data.graph_only=true excludes physical positions. data.missing=true suppresses unavailable observations; data.uncertainty_km gives an explicit Earth surface radius.",
         "transaction":"Read current session, run one isolated program, validate, compare revision and commit atomically. Use snapshot before larger edits. restore previous undoes one change."
     })
 }
@@ -77,12 +84,25 @@ pub fn preview(world: &World, width: u32, height: u32) -> Result<Vec<u8>> {
 pub fn png_frame(world: &World, width: u32, height: u32, labels: bool) -> Result<Vec<u8>> {
     check_size(width, height)?;
     model::validate(world)?;
+    let mut renderer = gpu::Headless::new()?;
+    Ok(render_frame(&mut renderer, world, width, height, labels)?.0)
+}
+
+/// Render an already validated world. The boolean reports scene truncation.
+pub fn render_frame(
+    renderer: &mut gpu::Headless,
+    world: &World,
+    width: u32,
+    height: u32,
+    labels: bool,
+) -> Result<(Vec<u8>, bool)> {
+    check_size(width, height)?;
     let scene = scene::build(world, width, height);
-    let mut pixels = gpu::render(&scene, width, height)?;
+    let mut pixels = renderer.render(&scene, width, height)?;
     if labels {
         overlay::paint(&mut pixels, width, height, world, &scene);
     }
-    encode_png(&pixels, width, height)
+    Ok((encode_png(&pixels, width, height)?, scene.truncated))
 }
 
 pub fn scene_png(scene: &scene::Scene, width: u32, height: u32) -> Result<Vec<u8>> {

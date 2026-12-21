@@ -104,9 +104,11 @@ impl Scene {
             return Ok(None);
         };
         let revision = delta.revision;
+        // The watch cursor starts at 1, independently of scene_revision.
+        // Skipping even one patch can silently leave stale transforms or objects.
         ensure!(
-            self.revision.is_none_or(|prev| revision > prev),
-            "out-of-order Baku revision"
+            self.revision.unwrap_or(0).checked_add(1) == Some(revision),
+            "unexpected Baku revision {revision}; restart with a fresh watch"
         );
         self.frame = delta
             .frame
@@ -156,13 +158,16 @@ impl Scene {
 
     fn read_meshes(&mut self, input: &mut impl Read, meshes: Vec<Mesh>) -> Result<()> {
         let mut budget = CACHE_LIMIT;
-        let mut seen = HashSet::new();
+        ensure!(meshes.len() <= ITEM_LIMIT, "too many Baku meshes");
         for mesh in meshes {
             ensure!(
                 (1..=128).contains(&mesh.mesh_hash.len()),
                 "invalid mesh hash"
             );
-            ensure!(seen.insert(mesh.mesh_hash.clone()), "duplicate mesh");
+            ensure!(
+                !self.buffers.contains_key(&mesh.mesh_hash),
+                "duplicate mesh"
+            );
             budget = budget
                 .checked_sub(mesh.bytes)
                 .context("Baku packet exceeds mesh limit")?;
@@ -172,7 +177,6 @@ impl Scene {
                 .context("truncated Baku mesh")?;
             geometry(&bytes)?;
             self.buffers.insert(mesh.mesh_hash, bytes);
-            ensure!(seen.len() <= ITEM_LIMIT, "too many Baku meshes");
         }
         self.trim_cache()
     }
@@ -213,5 +217,6 @@ pub(super) fn run(
         writeln!(output, "{receipt}")?;
         output.flush()?;
     }
+    ensure!(scene.revision.is_some(), "empty Baku stream");
     Ok(())
 }

@@ -1,7 +1,9 @@
 //! Shared offscreen scene, bloom pyramid and final Rune/PNG composite.
 use crate::scene::{Scene, Vertex};
-use anyhow::{Context, Result, ensure};
 use wgpu::{TextureFormat, TextureView};
+
+mod headless;
+pub use headless::{Headless, render};
 
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
 const OUTPUT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
@@ -218,6 +220,8 @@ impl Painter {
             .as_ref()
             .is_none_or(|f| f.size != [width, height])
         {
+            // Release the old MSAA and bloom textures before allocating the new size.
+            self.frame = None;
             self.frame = Some(self.allocate(device, width, height));
         }
         self.prepare_layers(device, queue, encoder, scene);
@@ -299,87 +303,10 @@ impl Painter {
     }
 }
 
-/// Opaque, tightly packed, top-down sRGB RGBA8.
-pub fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
-    ensure!(width > 0 && height > 0, "empty render target");
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-        .context("request headless GPU")?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-        .context("create headless device")?;
-    let limits = device.limits();
-    ensure!(
-        width.max(height) <= limits.max_texture_dimension_2d,
-        "render exceeds GPU texture limit"
-    );
-    let stride = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let bytes = u64::from(stride) * u64::from(height);
-    ensure!(
-        bytes <= limits.max_buffer_size
-            && size_of_val(scene.vertices.as_slice()) as u64 <= limits.max_buffer_size,
-        "render exceeds GPU buffer limit"
-    );
-    let size = extent(width, height);
-    let output = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("holorune output"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: OUTPUT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("holorune readback"),
-        size: bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut painter = Painter::new(&device, OUTPUT);
-    let mut encoder = device.create_command_encoder(&Default::default());
-    painter.prepare(&device, &queue, &mut encoder, scene, width, height);
-    {
-        let view = output.create_view(&Default::default());
-        let mut pass = begin(&mut encoder, &view, None);
-        painter.draw(
-            &mut pass,
-            [0., 0., width as f32, height as f32],
-            [width, height],
-        );
-    }
-    encoder.copy_texture_to_buffer(
-        output.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        size,
-    );
-    queue.submit([encoder.finish()]);
-    let (send, recv) = std::sync::mpsc::channel();
-    readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        let _ = send.send(r);
-    });
-    device.poll(wgpu::PollType::wait_indefinitely())?;
-    recv.recv()??;
-    let mapped = readback.slice(..).get_mapped_range()?;
-    let mut rgba = Vec::with_capacity((4 * width * height) as usize);
-    for row in mapped.chunks_exact(stride as usize) {
-        rgba.extend_from_slice(&row[..(4 * width) as usize]);
-    }
-    drop(mapped);
-    readback.unmap();
-    Ok(rgba)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
 
     #[test]
     fn empty_extent_is_rejected_before_gpu_initialization() {
@@ -388,10 +315,8 @@ mod tests {
         assert!(render(&scene, 128, 0).is_err());
     }
 
-    #[test]
-    #[ignore = "requires a wgpu adapter"]
-    fn odd_width_readback_has_top_down_geometry_and_glow() -> Result<()> {
-        let scene = Scene {
+    fn triangle() -> Scene {
+        Scene {
             vertices: [[-0.25, 0.25, 0.5], [0.25, 0.25, 0.5], [0., 0.75, 0.5]]
                 .map(|pos| Vertex {
                     pos,
@@ -399,13 +324,39 @@ mod tests {
                 })
                 .to_vec(),
             ..Scene::default()
-        };
-        let pixels = render(&scene, 129, 128)?;
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn odd_width_readback_has_top_down_geometry_and_glow() -> Result<()> {
+        let pixels = render(&triangle(), 129, 128)?;
         assert_eq!(pixels.len(), 129 * 128 * 4);
         assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         let red = |x: usize, y: usize| pixels[(y * 129 + x) * 4];
         assert!(red(64, 32) > 210);
         assert!(red(64, 50) > red(64, 96) + 25);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn reused_renderer_matches_fresh_frames_after_clear_resize_and_error() -> Result<()> {
+        let scene = triangle();
+        let mut renderer = Headless::new()?;
+        assert!(renderer.render(&scene, u32::MAX, 128).is_err());
+        let empty = Scene::default();
+        for (frame, width, height) in [
+            (&scene, 129, 128),
+            (&empty, 129, 128),
+            (&scene, 128, 129),
+            (&empty, 1, 1),
+            (&scene, 129, 128),
+        ] {
+            let actual = renderer.render(frame, width, height)?;
+            assert!(actual == render(frame, width, height)?, "{width}x{height}");
+            assert!(renderer.render(frame, 0, height).is_err());
+        }
         Ok(())
     }
 }

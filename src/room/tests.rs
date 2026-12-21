@@ -56,6 +56,138 @@ fn click(rt: &mut Runtime<Room>, key: &str) {
 }
 
 #[test]
+fn linked_picks_use_local_pixels_and_share_one_clock() {
+    let (send, recv) = mpsc::channel();
+    let mut world = sample();
+    let hub = world.entities.get_mut("hub").unwrap();
+    hub.data = serde_json::json!({"graph_position":[1,0,0]});
+    let mut east = hub.clone();
+    east.position = [1., 0., 0.];
+    east.data["graph_position"] = serde_json::json!([0, 0, 0]);
+    world.entities.insert("east".into(), east);
+    let mut west = world.entities["east"].clone();
+    west.position[0] = -1.;
+    west.data["graph_position"] = serde_json::json!([-1, 0, 0]);
+    world.entities.insert("west".into(), west);
+    let room = Room::new("linked".into(), world.clone(), recv);
+    let mut rt = Runtime::new(room, ui::view, (920., 600.), Env::new(true, 2.));
+    rt.frame(0.);
+    click(&mut rt, "linked");
+    click(&mut rt, "stage");
+    assert_eq!(rt.state.world.selected.as_deref(), Some("hub"));
+    click(&mut rt, "graph-stage");
+    assert_eq!(rt.state.world.selected.as_deref(), Some("east"));
+    click(&mut rt, "forward");
+    click(&mut rt, "zoom-in");
+    let graph_distance = {
+        let graph = rt.state.graph.as_ref().unwrap().borrow();
+        assert_eq!(graph.time, 1.);
+        assert_eq!(graph.selected, rt.state.world.selected);
+        assert!(graph.camera.distance < rt.state.graph_home.distance);
+        graph.camera.distance
+    };
+    assert_eq!(rt.state.world.camera, world.camera);
+    world.revision = 1;
+    world.entities.remove("east");
+    send.send(Ok(world)).unwrap();
+    assert!(rt.state.sync());
+    assert!(rt.state.world.selected.is_none());
+    assert_eq!(
+        rt.state.graph.as_ref().unwrap().borrow().camera.distance,
+        graph_distance
+    );
+    rt.update(|s, tx| {
+        assert!(key(
+            s,
+            &KeyEvent {
+                key: Key::Text("l".into()),
+                mods: Default::default()
+            },
+            tx
+        ));
+    });
+    rt.frame(0.);
+    assert!(rt.state.graph.is_none());
+    assert!(rt.state.graph_projection.borrow().is_none());
+    assert!(rt.find("graph-stage").is_none());
+}
+
+#[test]
+fn inspector_never_reports_origin_before_the_first_fix() {
+    let track = Entity {
+        kind: "track".into(),
+        status: "observed".into(),
+        data: serde_json::json!({"samples":[[1,1,2,3]]}),
+        ..Default::default()
+    };
+    let mut world = World::default();
+    assert_eq!(ui::coordinates(&track, &world), "No position at this time");
+    world.time = 1.;
+    assert!(ui::coordinates(&track, &world).contains("1.00   2.00   3.00"));
+}
+
+#[test]
+fn dense_maritime_panes_preserve_selection_and_budget() {
+    let mut data = serde_json::json!({});
+    for key in ["ais", "registry", "ports", "sanctions"] {
+        let path = format!("{}/maritime/data/{key}.json", env!("CARGO_MANIFEST_DIR"));
+        data[key] = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    }
+    let mut world = World::default();
+    crate::maritime::apply(&mut world, data).unwrap();
+    let count = world.entities.len();
+    let (id, company) = world
+        .entities
+        .iter()
+        .find(|(id, _)| id.starts_with("company:"))
+        .unwrap();
+    assert!(ui::coordinates(company, &world).starts_with("Graph only"));
+    let company_id = id.clone();
+    world.selected = Some(company_id.clone());
+    let (_tx, rx) = mpsc::channel();
+    let mut room = Room::new("sea".into(), world, rx)
+        .with_layout(true)
+        .unwrap();
+    let graph = room.graph.as_ref().unwrap().borrow();
+    for pane in [&room.world, &*graph] {
+        let p = Projection::build(pane, [1000, 1220], 2.);
+        let points = &p.scene.points;
+        eprintln!(
+            "{}: {} picks of {count}, {} triangles",
+            pane.view,
+            points.len(),
+            p.scene.vertices.len() / 3
+        );
+        assert!(!p.scene.truncated);
+        assert!(p.sampled);
+        assert!((10..1800).contains(&points.len()));
+        assert_eq!(
+            points.iter().any(|(id, _, _)| id == &company_id),
+            pane.view == "graph"
+        );
+        assert_eq!(pane.entities.len(), count);
+    }
+    drop(graph);
+    let port = room
+        .world
+        .entities
+        .iter()
+        .find(|(id, e)| id.starts_with("port:") && e.position[2] < -0.5)
+        .unwrap()
+        .0
+        .clone();
+    room.select(Some(port.clone()));
+    let atlas = Projection::build(&room.world, [1000, 1220], 2.);
+    assert!(atlas.scene.points.iter().any(|(id, _, _)| id == &port));
+    room.zoom(-100.);
+    assert_eq!(room.world.camera.distance, 1.004);
+    let camera = room.graph.as_ref().unwrap().borrow().camera.clone();
+    room.switch_view("graph");
+    assert_eq!(room.world.camera, camera);
+    assert_eq!(room.world.selected.as_ref(), Some(&port));
+}
+
+#[test]
 fn density_counts_keep_all_digits() {
     assert_eq!(ui::grouped(0), "0");
     assert_eq!(ui::grouped(123_456), "123,456");

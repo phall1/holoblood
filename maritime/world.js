@@ -37,6 +37,11 @@ function readDate(value) {
   return ms / 1000;
 }
 function sourceTime(doc, key) {
+  if (doc.withheld === true && doc.fetched === undefined) {
+    const field = {ais:"vessels",sanctions:"vessels",ports:"ports",registry:"edges"}[key];
+    requireField(Array.isArray(doc[field]) && !doc[field].length, "Withheld source contains records");
+    return null;
+  }
   textField(doc.title, key + " title");
   requireField(/^https?:\/\//i.test(doc.source), `Invalid ${key} URL`);
   new URL(doc.source);

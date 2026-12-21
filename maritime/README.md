@@ -20,6 +20,40 @@ select it, choose Relationships and Start path here, then search `company:56398`
 and select it. Export evidence saves the records, query, observation cutoff,
 and path as JSON. Treat exported files as copies of the full dataset.
 
+## Export a filtered offline copy
+
+Use a trusted local POSIX account, protected directories and a trusted
+`holo` binary and Node installation. This example grants the current UID
+access to port snapshots less than one year old:
+
+```sh
+umask 077
+mkdir -p target/private
+printf '{"operators":{"uid:%s":{"ports":{"read":true,"max_age_seconds":31536000}}}}\n' "$(id -u)" > target/private/grants.json
+python3 maritime/scoped.py --audit target/private/trail init
+python3 maritime/scoped.py --audit target/private/trail export \
+  --policy target/private/grants.json --data maritime/data \
+  --holo target/debug/holo target/private/ports.html
+python3 maritime/scoped.py --audit target/private/trail verify
+```
+
+`ais`, `ports`, `registry` and `sanctions` are independently granted.
+Missing or expired grants deny access. Age applies to retrieval and each
+AIS fix. Missing, malformed or unreadable inputs can reduce the export;
+check `sources` in the receipt. Denied documents become empty placeholders.
+The offline page never subscribes to the local feed. Distribute only that
+file. Retention limits future exports; it cannot revoke copies or delete raw data.
+
+The audit trail authenticates authorization decisions and file digests.
+An authorized decision can precede a failed publication, including when
+the output already exists. Store verification heads independently to detect
+rollback. Anyone controlling the audit key can forge history. Keep the
+launcher, policy, binary, raw snapshots and log outside recipients' control.
+This command filters exports for a trusted operator. It does not restrict
+direct access through other commands, implement a privileged service or
+authenticate network clients. `observe --offline` alone freezes **all**
+provided inputs without applying grants.
+
 ## Connect the feed
 
 Use Python 3.10+ with its standard library. Keep the tracked snapshots
@@ -36,7 +70,12 @@ and 60 seconds after each completed round. The page checks for changed
 snapshots every 15 seconds, shows the last observation separately from the
 last successful check, and keeps the last usable data on failure. A refresh
 rebuilds the indexes, pauses playback, and retains selection by ID if present.
-Use Latest to follow incoming observations. This is a loopback service for one
+Use Latest to follow incoming observations. Active replay and missing selections
+hold updates until Latest. Live AIS requires a matching successful Fintraffic
+collection and recent acquisition and fix times (two intervals, capped at
+ten minutes). HTTP revalidation alone cannot establish freshness. Collector
+retries back off to 16 intervals; browser retries cap at 120 seconds.
+This is a loopback service for one
 trusted operator. It has no account system. Keep personal and restricted
 records out. Stop with Ctrl-C.
 
