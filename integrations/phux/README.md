@@ -6,6 +6,9 @@ the counts into `holo term` running [`fleet.holo`](fleet.holo):
 
 - **working** agents add spiral arms (2 + working, up to 8) and spin it faster;
 - **blocked** agents make the core throb, harder the more are waiting.
+- each star belongs to an agent state in proportion to the fleet: working
+  stars glow cyan, blocked ones red on the heartbeat, done ones violet, and the
+  rest fade back.
 
 Needs `holo` on `PATH` (build HoloRune, then add `target/release`) or
 `HOLO_BIN`. Extra arguments go to `holo term` (`--fps 10 --max 480` for a
