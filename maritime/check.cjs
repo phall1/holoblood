@@ -39,6 +39,8 @@ function verifyQueries(dir) {
   assert.equal(record.entity.location, null);
   const file = join(dir, "map.html");
   const report = run("-o", file);
+  const atlas = readFileSync(join(__dirname, "atlas.json"), "utf8").trim();
+  assert.ok(readFileSync(file, "utf8").includes(atlas), "Missing offline atlas");
   assert(report.matched > 0);
   assert.match(report.sources.ais.license, /creativecommons/);
   assert(run("--proximity").traversable > report.traversable);
@@ -63,6 +65,19 @@ async function checkPage(browser, { file, history, report }) {
   await page.goto(pathToFileURL(file).href);
   assert.equal(await page.locator("#records button").count(), report.matched);
   await page.waitForFunction(() => document.querySelector("#map").width > 300);
+  await page.click("#coverage");
+  assert.equal(await page.locator("#rights:modal #sources a").count(), 4);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#rights").isVisible(), false);
+  assert.ok(await page.locator("#activity i").evaluateAll(bars =>
+    bars.some(bar => bar.offsetHeight > 0)));
+  await page.click("#expand");
+  assert.equal(await page.locator("#catalog").isVisible(), false);
+  await page.locator("#map").press("ArrowRight");
+  await page.locator("#map").press("+");
+  await page.click("#farther");
+  await page.click("#expand");
+  await page.click("#reset");
   await page.click("#play");
   await page.waitForFunction(
     () => document.querySelector("#play").textContent === "Pause",
@@ -76,6 +91,7 @@ async function checkPage(browser, { file, history, report }) {
   await page.fill("#search", "designation:RUS2187");
   await page.click("#records button");
   await page.click("#network");
+  assert.equal(await page.locator("#tools").isVisible(), false);
   await page.click("#pin");
   assert.match(await page.innerText("#graph"), /BODHI/i);
   await page.fill("#search", "company:56398");
@@ -92,6 +108,12 @@ async function checkPage(browser, { file, history, report }) {
   assert.equal(payload.route.ids[1], "imo:9144782");
   for (const width of [1040, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 780 });
+    await page.click("#geo");
+    assert.ok(await page.locator("#map").isVisible());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `map overflow ${width}`);
+    await page.click("#network");
+    assert.equal(await page.textContent("#identity"), "company:56398");
     assert(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,

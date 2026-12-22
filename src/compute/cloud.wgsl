@@ -77,7 +77,7 @@ fn simulate(@builtin(global_invocation_id) id: vec3u) {
     let rgb = c.color_phase.xyz;
     for (var j = 0u; j < 3u; j++) {
         let ndc = (xy + radius * corners[j]) / c.half_size.xy;
-        var vertex = Vertex(ndc.x, ndc.y, z / (1.0 + max(z,0.0)),
+        var vertex = Vertex(ndc.x, ndc.y, 1. - NEAR / max(z, NEAR),
                             rgb.r, rgb.g, rgb.b, 0.18 + 0.7 * intensity);
         // Overwrite stale triangles when the camera crosses the near plane.
         if z < NEAR { vertex = Vertex(); }

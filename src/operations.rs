@@ -16,7 +16,7 @@ pub const GUIDE: &str = r#"holo run FILE (or - for stdin), MCP run {plan}. No im
 create:true requires a new session. Otherwise opens the existing one. expect checks its revision.
 1..64 steps, each {"op":name,"input":value}. Run path, nearby, query, measure against the
 workspace, or edit via ingest, maritime, terrain, volume, script (source string), timeline,
-layout and view. Use describe TOPIC for input contracts. measure:{a,b}, timeline:{time,speed?},
+layout, style, project, case and view. Use describe TOPIC for input contracts. measure:{a,b}, timeline:{time,speed?},
 layout:{steps,planar?}, view:"atlas"|"graph"|"field". Writes commit once if all steps succeed.
 CLI --maritime DIR prepends a snapshot import. --stream reads one complete plan per line.
 Returned results are in step order. Output exceeding the transport budget aborts before commit.
@@ -59,7 +59,10 @@ impl TryFrom<serde_json::Map<String, Value>> for Plan {
                 row.is_object() && row.get("input").is_some(),
                 "expected step with op and input"
             );
-            if matches!(row["op"].as_str(), Some("timeline" | "layout" | "measure")) {
+            if matches!(
+                row["op"].as_str(),
+                Some("timeline" | "layout" | "measure" | "project" | "style" | "case")
+            ) {
                 ensure!(row["input"].is_object(), "expected object input");
             }
             steps.push(serde_json::from_value(row)?);
@@ -81,6 +84,9 @@ impl TryFrom<serde_json::Map<String, Value>> for Plan {
     deny_unknown_fields
 )]
 enum Step {
+    Style(Value),
+    Project(Value),
+    Case(Value),
     Path(Value),
     Nearby(Value),
     Query(Value),
@@ -108,6 +114,9 @@ enum Step {
 impl Step {
     fn apply(self, w: &mut World) -> Result<Value> {
         match self {
+            Self::Style(request) => crate::style::apply(w, request),
+            Self::Project(request) => crate::projection::apply(w, request),
+            Self::Case(request) => crate::case::apply(w, request),
             Self::Path(request) => traversal::query(w, request),
             Self::Nearby(request) => spatial::query(w, request),
             Self::Query(filter) => analysis::query(w, &filter),
@@ -270,6 +279,30 @@ mod tests {
     }
     fn execute(store: &Store, value: Value) -> Result<Value> {
         run(store, "work", serde_json::from_value(value)?, 4096)
+    }
+    #[test]
+    fn style_projection_and_case_share_a_transaction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path().into());
+        let plan = json!({"create":true,"steps":[
+            {"op":"style","input":{"preset":"paper"}},
+            {"op":"script","input":"world.graph('a',{confidence:0.8,observed_at:42}); return world.style({marker_scale:2});"},
+            {"op":"project","input":{"axes":["observed_at",{"field":"confidence","domain":[0,0.8]}]}},
+            {"op":"case","input":{"action":"add","kind":"annotation","case":"test","id":"note","at":43,"text":"Test note","source":"test","cites":["a"]}},
+            {"op":"script","input":"return world.case({action:'report',case:'test'}).records.length;"}
+        ]});
+        let mut bad = plan.clone();
+        bad["steps"][3]["input"]["cites"] = json!(["missing"]);
+        assert!(execute(&store, bad).is_err());
+        assert!(store.list()?.is_empty());
+        let receipt = execute(&store, plan)?;
+        assert_eq!(receipt["results"][2]["projected"], 1);
+        assert_eq!(receipt["results"][4].as_f64(), Some(1.));
+        let saved = store.load("work")?;
+        assert!(saved.style.paper);
+        assert_eq!(saved.style.marker_scale, 2.);
+        assert_eq!(saved.entities["a"].data["graph_position"][1], 1.);
+        Ok(())
     }
     #[test]
     fn reads_see_writes_and_failures_publish_nothing() -> Result<()> {

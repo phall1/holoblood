@@ -392,14 +392,14 @@ fn build(data: &Value) -> Result<Graph> {
 
 fn marker(e: &mut Entity) {
     let (color, size) = match e.data["kind"].as_str() {
-        Some("port") => ("#637d98", 1.3),
-        Some("designation") => ("#ff878c", 2.6),
-        Some("company") => ("#70d6a1", 2.8),
-        Some("regime") => ("#bf9aff", 4.5),
-        _ if e.kind == "track" && e.data["listed"] == true => ("#ffbe60", 4.),
-        _ if e.kind == "track" => ("#52e4ee", 3.),
-        _ if e.data["listed"] == true => ("#db9951", 2.2),
-        _ => ("#99b8cc", 2.),
+        Some("port") => ("#bdc5c4", 1.3),
+        Some("designation") => ("#df8077", 2.8),
+        Some("company") => ("#9bc9ac", 3.),
+        Some("regime") => ("#afa3c3", 4.5),
+        _ if e.kind == "track" && e.data["listed"] == true => ("#ff9955", 4.),
+        _ if e.kind == "track" => ("#b0e5c5", 3.),
+        _ if e.data["listed"] == true => ("#e5ae7e", 2.2),
+        _ => ("#a2afba", 2.),
     };
     e.color = color.into();
     e.size = size;
@@ -517,9 +517,9 @@ mod tests {
             assert!(!e.label.trim().is_empty());
             if e.kind == "track" {
                 let expected = if e.data["listed"] == true {
-                    "#ffbe60"
+                    "#ff9955"
                 } else {
-                    "#52e4ee"
+                    "#b0e5c5"
                 };
                 assert_eq!(e.color, expected);
             }

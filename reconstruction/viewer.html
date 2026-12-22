@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HoloRune · Reconstruction</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#151618; color:#edefef; color-scheme:dark; font:14px system-ui;
+    height:100dvh; display:grid; grid-template-rows:auto 1fr auto }
+  header,footer { padding:14px 20px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; background:#202123 }
+  strong,output { margin-right:auto }
+  footer, p { color:#b9babe; font-size:13px }
+  output { font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+  button,select { background:#303134; color:inherit; font:inherit; border:1px solid #4a4b4f; padding:7px 11px; border-radius:6px }
+  button:enabled:hover,select:enabled:hover { background:#444548; cursor:pointer }
+  :disabled { opacity:.5 }
+  main { position:relative; min-height:0 }
+  canvas { width:100%; height:100%; display:block; cursor:grab; touch-action:none }
+  canvas:active { cursor:grabbing }
+  canvas:focus-visible { outline:1px solid #858687; outline-offset:-1px }
+  section { position:absolute; inset:0; display:grid; place-content:center; text-align:center; pointer-events:none; padding:24px }
+  section[hidden] { display:none }
+  h1 { margin:0; font-size:20px; font-weight:500 }
+</style>
+<header>
+  <strong>HoloRune / Reconstruction</strong>
+  <input type="file" accept=".ply,.splat" hidden>
+  <button id="open">Open file</button>
+  <select aria-label="Display" disabled>
+    <option>Surface</option><option>Points</option><option>Gaussians</option>
+  </select>
+  <button id="reset" disabled>Reset view</button>
+</header>
+<main>
+  <canvas tabindex="0" aria-label="3D model. Arrow keys orbit, plus and minus zoom."></canvas>
+  <section><h1>Drop a reconstruction here</h1><p>surface.ply or a local .splat · Files stay on this device</p></section>
+</main>
+<footer><output aria-live="polite">No file loaded</output>Drag to orbit · Shift-drag to pan · Scroll to zoom</footer>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const canvas = $("canvas"), statusLine = $("output"), mode = $("select");
+const gl = canvas.getContext("webgl2", {alpha:false});
+const vertex = `#version 300 es
+layout(location=0) in vec3 position;
+layout(location=1) in vec4 color;
+layout(location=2) in vec3 scale;
+layout(location=3) in vec4 rotation;
+uniform mat3 view;
+uniform vec3 center;
+uniform vec2 zoom,pan;
+uniform float radius,pointSize;
+uniform bool splat;
+out vec4 rgba;
+out vec2 uv;
+void main(){
+  vec3 p = view * (position-center);
+  uv = vec2(0);
+  if(splat){
+    // Rotate local standard-deviation axes, then project covariance to XY.
+    vec4 q = normalize(rotation);
+    vec3 v = q.yzw;
+    mat3 crossV = mat3(0,v.z,-v.y, -v.z,0,v.x, v.y,-v.x,0);
+    mat3 axes = view * (mat3(1) + 2.0 * (q.x * crossV + crossV * crossV));
+    mat3 t = transpose(axes);
+    vec3 x = t[0]*scale, y = t[1]*scale;
+    // Cholesky factor maps a unit circle to the projected ellipse.
+    float a = sqrt(max(dot(x,x),1e-20));
+    float b = dot(x,y)/a;
+    float c = sqrt(max(dot(y,y)-b*b,1e-20));
+    uv = vec2(gl_VertexID & 1, gl_VertexID >> 1)*6.0 - 3.0;
+    p.xy += mat2(a,b,0,c)*uv;
+  }
+  gl_Position = vec4(p.xy*zoom+pan,-p.z/radius,1);
+  gl_PointSize = pointSize;
+  rgba = color;
+}`;
+const fragment = `#version 300 es
+precision highp float;
+in vec4 rgba;
+in vec2 uv;
+out vec4 result;
+void main(){
+  float d = dot(uv,uv);
+  if(d>9.0) discard;
+  result = vec4(rgba.rgb,rgba.a*exp(-0.5*d));
+}`;
+
+function program() {
+  if (!gl) throw Error("WebGL 2 is unavailable on this device.");
+  const p = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER,vertex], [gl.FRAGMENT_SHADER,fragment]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader,source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(p,shader);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  gl.useProgram(p);
+  return p;
+}
+
+function ply(buffer) {
+  const text = new TextDecoder().decode(buffer.slice(0,4096));
+  const header = text.substring(0,text.indexOf("end_header\n")+11);
+  const schema = /^ply\nformat binary_little_endian 1\.0\n(?:comment [ -~]*\n)*element vertex (\d+)\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face (\d+)\nproperty list uchar int vertex_indices\nend_header\n$/;
+  const fields = header.match(schema);
+  if (!fields) throw Error("Expected stereo.py surface.ply format.");
+  const count = +fields[1], faces = +fields[2];
+  if (!count || count>720*720 || faces>2*count || header.length+15*count+13*faces!==buffer.byteLength)
+    throw Error("Invalid PLY size.");
+  const data = new DataView(buffer,header.length);
+  const rows = new Float32Array(count*7), indices = new Uint32Array(faces*3);
+  for (let i=0;i<count;i++) {
+    for (let c=0;c<3;c++) {
+      rows[7*i+c] = data.getFloat32(15*i+4*c,true);
+      rows[7*i+c+3] = data.getUint8(15*i+12+c)/255;
+    }
+    rows[7*i+6] = 1;
+  }
+  for (let i=0;i<faces;i++) {
+    const offset = count*15+i*13;
+    if (data.getUint8(offset)!==3) throw Error("Expected triangles.");
+    for (let j=0;j<3;j++) {
+      const index = data.getUint32(offset+1+4*j,true);
+      if (index>=count) throw Error("Invalid vertex index.");
+      indices[3*i+j] = index;
+    }
+  }
+  return {count,rows,indices,stride:7};
+}
+
+function splats(buffer) {
+  const count = buffer.byteLength/32;
+  if (!Number.isInteger(count) || !count) throw Error("Expected 32-byte .splat records.");
+  const data = new DataView(buffer), rows = new Float32Array(count*14);
+  for (let i=0;i<count;i++) {
+    const r = i*14, offset = i*32;
+    for (let c=0;c<3;c++) {
+      rows[r+c] = data.getFloat32(offset+c*4,true);
+      const scale = data.getFloat32(offset+12+c*4,true);
+      if (!(scale>0 && scale<1e10)) throw Error("Invalid Gaussian scale.");
+      rows[r+7+c] = scale;
+    }
+    let norm = 0;
+    for (let c=0;c<4;c++) {
+      rows[r+3+c] = data.getUint8(offset+24+c)/255;
+      rows[r+10+c] = data.getUint8(offset+28+c)-128;
+      norm += rows[r+10+c]**2;
+    }
+    if (!norm) throw Error("Invalid quaternion.");
+  }
+  return {count,rows,stride:14,sorted:new Float32Array(rows.length),
+          bins:new Uint16Array(count), offsets:new Uint32Array(65536)};
+}
+
+function bounds({rows,stride}) {
+  const low = [Infinity,Infinity,Infinity], high = low.map(x=>-x);
+  for (let i=0;i<rows.length;i+=stride) {
+    for (let c=0;c<3;c++) {
+      low[c] = Math.min(low[c],rows[i+c]);
+      high[c] = Math.max(high[c],rows[i+c]);
+    }
+  }
+  const center = low.map((x,c)=>(x+high[c])/2);
+  const radius = Math.hypot(...low.map((x,c)=>high[c]-x))/2;
+  if (!(radius>0 && radius<1e12)) throw Error("Invalid model bounds.");
+  return {center,radius};
+}
+
+// Stable, back-to-front depth bins. Only re-sort on orbit.
+function sort(model,m) {
+  const {center,radius,rows,sorted,bins,offsets} = model;
+  offsets.fill(0);
+  for (let i=0;i<bins.length;i++) {
+    const r = i*14;
+    const z = m[2]*(rows[r]-center[0])+m[5]*(rows[r+1]-center[1])+m[8]*(rows[r+2]-center[2]);
+    bins[i] = Math.max(0, Math.min(65535, (1+z/radius)*32767));
+    offsets[bins[i]]++;
+  }
+  let start = 0;
+  for (let i=0;i<offsets.length;i++) {
+    const size = offsets[i];
+    offsets[i] = start;
+    start += size;
+  }
+  for (let i=0;i<bins.length;i++) {
+    const dest = offsets[bins[i]]++*14;
+    for (let c=0;c<14;c++) sorted[dest+c] = rows[i*14+c];
+  }
+  gl.bufferData(gl.ARRAY_BUFFER,sorted,gl.DYNAMIC_DRAW);
+}
+
+let model, yaw, pitch, zoom, pan, dirty, frame, pipeline, vertices, elements;
+function upload(next) {
+  const gaussian = !!next.sorted;
+  gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
+  gl.bufferData(gl.ARRAY_BUFFER,next.rows,gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elements);
+  if (next.indices) gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,next.indices,gl.STATIC_DRAW);
+  for (const [n,size,start] of [[0,3,0],[1,4,3],[2,3,7],[3,4,10]]) {
+    gl.disableVertexAttribArray(n);
+    if (start>=next.stride) continue;
+    gl.enableVertexAttribArray(n);
+    gl.vertexAttribPointer(n,size,gl.FLOAT,false,next.stride*4,start*4);
+    gl.vertexAttribDivisor(n,gaussian ? 1 : 0);
+  }
+  if (gaussian) {
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  } else {
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+  }
+}
+
+function draw() {
+  frame = 0;
+  const dpr = Math.min(devicePixelRatio,2);
+  const w = Math.max(1,Math.round(canvas.clientWidth*dpr)), h = Math.max(1,Math.round(canvas.clientHeight*dpr));
+  if (canvas.width!==w || canvas.height!==h) { canvas.width=w; canvas.height=h; }
+  gl.viewport(0,0,w,h);
+  gl.clearColor(.082,.086,.094,1);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  if (!model) return;
+  const a=Math.cos(yaw), b=Math.sin(yaw), c=Math.cos(pitch), d=Math.sin(pitch);
+  const m=[a,b*d,-b*c, 0,c,d, b,-a*d,a*c];
+  const u = name=>gl.getUniformLocation(pipeline,name);
+  const s = zoom*Math.min(w,h)/model.radius;
+  gl.uniformMatrix3fv(u("view"),false,m);
+  gl.uniform3fv(u("center"),model.center);
+  gl.uniform2f(u("zoom"),s/w,s/h);
+  gl.uniform2fv(u("pan"),pan);
+  gl.uniform1f(u("radius"),model.radius*1.01);
+  gl.uniform1f(u("pointSize"),2*dpr);
+  gl.uniform1i(u("splat"),!!model.sorted);
+  if (model.sorted) {
+    if (dirty) sort(model,m);
+    dirty=false;
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,model.count);
+  } else if (mode.selectedIndex===0) {
+    gl.drawElements(gl.TRIANGLES,model.indices.length,gl.UNSIGNED_INT,0);
+  } else gl.drawArrays(gl.POINTS,0,model.count);
+}
+function refresh() { if (!frame) frame=requestAnimationFrame(draw); }
+function reset() { yaw=pitch=0; zoom=model?.sorted ? 1 : 1.45; pan=[0,0]; dirty=true; refresh(); }
+function magnify(f) { zoom=Math.min(100,Math.max(.05,zoom*f)); refresh(); }
+
+async function load(file) {
+  if (!file || !pipeline) return;
+  try {
+    if (file.size>64*1024*1024) throw Error("File exceeds 64 MiB.");
+    const data = await file.arrayBuffer();
+    const next = /\.splat$/i.test(file.name) ? splats(data) : ply(data);
+    Object.assign(next,bounds(next));
+    upload(next);
+    model=next;
+    mode.disabled=!!model.sorted;
+    mode.options[2].disabled=!model.sorted;
+    mode.selectedIndex=model.sorted ? 2 : 0;
+    $("#reset").disabled=false;
+    $("section").hidden=true;
+    const detail=model.indices ? `points · ${(model.indices.length/3).toLocaleString()} triangles` : "Gaussians";
+    statusLine.textContent=`${file.name} · ${model.count.toLocaleString()} ${detail}`;
+    reset();
+    canvas.focus();
+  } catch (e) { statusLine.textContent=e.message; }
+}
+$("#open").onclick=()=>$("input").click();
+$("input").onchange=e=>{ load(e.target.files[0]); e.target.value=""; };
+$("#reset").onclick=reset;
+mode.onchange=refresh;
+window.ondragover=e=>e.preventDefault();
+window.ondrop=e=>{ e.preventDefault(); load(e.dataTransfer.files[0]); };
+canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId);
+canvas.onpointermove=e=>{
+  if (!model || !canvas.hasPointerCapture(e.pointerId)) return;
+  if (e.shiftKey) {
+    pan[0]+=2*e.movementX/canvas.clientWidth;
+    pan[1]-=2*e.movementY/canvas.clientHeight;
+  } else {
+    yaw+=e.movementX*.008; pitch+=e.movementY*.008; dirty=true;
+  }
+  refresh();
+};
+canvas.onwheel=e=>{ e.preventDefault(); if(model) magnify(Math.exp(-e.deltaY*.001)); };
+canvas.onkeydown=e=>{
+  if (!model) return;
+  const action={ArrowLeft:()=>yaw-=.1,ArrowRight:()=>yaw+=.1,ArrowUp:()=>pitch-=.1,
+                ArrowDown:()=>pitch+=.1,"+":()=>magnify(1.2),"-":()=>magnify(1/1.2)}[e.key];
+  if (action) { e.preventDefault(); action(); dirty=true; refresh(); }
+};
+try {
+  pipeline=program();
+  vertices=gl.createBuffer();
+  elements=gl.createBuffer();
+  new ResizeObserver(refresh).observe(canvas);
+} catch (e) { statusLine.textContent=e.message; $("#open").disabled=true; }
+</script>
+</html>

@@ -181,22 +181,23 @@ fn uncertainty_requires_an_explicit_valid_radius_and_preserves_picking() {
 #[test]
 fn globe_grid_and_large_mesh_fills_do_not_show_through_the_near_cap() {
     let mut w = world(json!({
-        "earth":{"kind":"globe","color":"#0000ff","data":{"land":false}},
+        "earth":{"kind":"globe","color":"#0000ff","data":{"land":false,"graticule":true}},
         "mesh":{"kind":"mesh","color":"#ff0000","data":{"points":[[-4,-2,-2],[4,-2,-2],[0,3,-2]]}}
     }));
     let scene = draw(&w);
+    assert!(scene.vertices.iter().any(|v| v.color[2] == 1.));
     // At distance four the tangent circle lies at z=1/4, camera depth 3.75.
     assert!(
         scene
             .vertices
             .iter()
             .filter(|v| v.color[2] == 1.)
-            .all(|v| v.pos[2] <= 3.75 / 4.75 + 1e-5)
+            .all(|v| v.pos[2] <= 1. - 0.001 / 3.75 + 1e-6)
     );
     let has_fill = |s: &Scene| {
         s.vertices
             .iter()
-            .any(|v| v.color[0] == 1. && v.color[3] < 0.4)
+            .any(|v| v.color[0] > 0. && v.color[2] == 0. && v.color[3] == 1.)
     };
     assert!(!has_fill(&scene));
     w.entities.get_mut("earth").unwrap().hidden = true;

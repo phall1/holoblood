@@ -37,7 +37,9 @@ fn atlas_only_and_opt_in() {
     cpu.data["compute"] = json!("true");
     w.entities.insert("cpu".into(), cpu);
     w.entities.insert("gpu".into(), particles(3));
+    w.style.ink = [0.25, 0.4, 0.1];
     let batch = clouds(&w, 640, 480);
+    assert_eq!(batch[0].color_phase[..3], w.style.ink);
     assert_eq!(batch.len(), 1);
     assert_eq!(batch[0].end, 3);
     assert!(clouds(&w, 0, 480).is_empty());

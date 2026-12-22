@@ -1,9 +1,11 @@
-function createMaritimeMap(canvas, land, onPick) {
+function createMaritimeMap(canvas, land, onPick, atlas = {}) {
   const ctx = canvas.getContext("2d");
   const chart = document.createElement("canvas");
   const sea = chart.getContext("2d");
-  const cyan = "#52e4ee", amber = "#ffbe60", portColor = "#b1b9e6";
-  const ink = "#061019", mono = "11px ui-monospace, monospace";
+  const sage = "#9bc9ac", paper = "#f3f1eb", orange = "#ff9955", portColor = "#a6b1b2";
+  const ink = "#181a1d", mono = "11px ui-monospace, monospace";
+  const tools = document.getElementById("tools");
+  let leftEdge = 0, rightEdge = 0;
   const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
   const wrap = x => x - Math.floor(x);
   const nearest = (x, center) => x + Math.round(center - x);
@@ -15,16 +17,22 @@ function createMaritimeMap(canvas, land, onPick) {
   let data = {}, hits = [], frame = 0;
 
   // Keep coast geometry in world coordinates. Only rebuild the raster on camera changes.
-  const coast = new Path2D();
-  for (const polygon of land || []) {
-    for (const ring of polygon) {
-      ring.forEach(([lon, lat], i) => {
-        if (i) coast.lineTo(east(lon), south(lat));
-        else coast.moveTo(east(lon), south(lat));
+  function geometry(lines, closed) {
+    const path = new Path2D();
+    for (const line of lines) {
+      line.forEach(([lon, lat], i) => {
+        if (i) path.lineTo(east(lon), south(lat));
+        else path.moveTo(east(lon), south(lat));
       });
-      coast.closePath();
+      if (closed) path.closePath();
     }
+    return path;
   }
+  const coast = geometry(land?.flat() ?? [], true);
+  // Natural Earth v5.1.2, 1:50m, public domain: admin_0_boundary_lines_land,
+  // lakes (rings rounded to 4 decimals), admin_0_countries (NAME, LABEL_X/Y, MIN_LABEL).
+  const borders = geometry(atlas.borders ?? [], false);
+  const lakes = geometry(atlas.lakes ?? [], true);
 
   // A full longitude wrap must fit even on tall, narrow screens.
   const zoomLimit = size => clamp(size, Math.max(1, width), Math.max(width, 1048576));
@@ -36,11 +44,18 @@ function createMaritimeMap(canvas, land, onPick) {
     dirty = true;
   }
 
+  function sameViewport(w, h, dpr, left, right) {
+    return w === width && h === height && ratio === dpr && left === leftEdge && right === rightEdge;
+  }
+
   function resize() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (!w || !h) return false;
-    if (w === width && h === height && ratio === dpr) return true;
+    const left = tools.offsetLeft, right = left + tools.offsetWidth;
+    if (sameViewport(w, h, dpr, left, right)) return true;
+    leftEdge = left;
+    rightEdge = right;
     width = w;
     height = h;
     ratio = dpr;
@@ -69,9 +84,16 @@ function createMaritimeMap(canvas, land, onPick) {
       bottom = Math.max(bottom, ship.y);
     }
     const span = 1 - gap;
-    camera(left + span / 2, (top + bottom) / 2,
-      Math.min(width * .78 / span, height * .72 / (bottom - top), 32768));
+    const size = zoomLimit(Math.min((rightEdge - leftEdge) * .84 / span,
+      (height - 178) / (bottom - top), 32768));
+    camera(left + span / 2 + (width - leftEdge - rightEdge) / (2 * size), (top + bottom) / 2, size);
     fitted = true;
+  }
+
+  function gridLabel(vertical, pos, label) {
+    if (vertical) {
+      if (pos > leftEdge + 190 && pos < rightEdge - 100) sea.fillText(label, pos + 5, 19);
+    } else if (pos > 80 && pos < height - 125) sea.fillText(label, leftEdge, pos - 5);
   }
 
   function grid(step, vertical, start, end) {
@@ -84,14 +106,34 @@ function createMaritimeMap(canvas, land, onPick) {
         const x = width / 2 + (east(n) - cx) * scale;
         sea.moveTo(x, 0);
         sea.lineTo(x, height);
-        sea.fillText(label, x + 5, 15);
+        gridLabel(true, x, label);
       } else {
         const y = height / 2 + (south(n) - cy) * scale;
         sea.moveTo(0, y);
         sea.lineTo(width, y);
-        if (y > 32) sea.fillText(label, 7, y - 5);
+        gridLabel(false, y, label);
       }
     }
+  }
+
+  function scaleBar() {
+    const kmPerPixel = 40075 * Math.cos(latitude(cy) * Math.PI / 180) / scale;
+    const magnitude = 10 ** Math.floor(Math.log10(kmPerPixel * 90));
+    const km = [5, 2, 1].find(n => n * magnitude <= kmPerPixel * 90) * magnitude;
+    const end = leftEdge + km / kmPerPixel;
+    const y = height - 83;
+    ctx.font = mono;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#181a1de8";
+    ctx.fillRect(leftEdge - 4, y - 22, end - leftEdge + 10, 27);
+    ctx.fillStyle = ctx.strokeStyle = paper;
+    ctx.beginPath();
+    ctx.moveTo(leftEdge, y - 4);
+    ctx.lineTo(leftEdge, y);
+    ctx.lineTo(end, y);
+    ctx.lineTo(end, y - 4);
+    ctx.stroke();
+    ctx.fillText(`${km} km`, leftEdge, y - 9);
   }
 
   function background() {
@@ -102,8 +144,8 @@ function createMaritimeMap(canvas, land, onPick) {
     sea.save();
     sea.scale(scale, scale);
     sea.translate(-left, -top);
-    sea.fillStyle = "#122735";
-    sea.strokeStyle = "#365564";
+    sea.fillStyle = "#343a3b";
+    sea.strokeStyle = "#68726f";
     sea.lineWidth = 1 / scale;
     sea.lineJoin = "round";
     for (let i = Math.floor(left); i <= left + width / scale; i++) {
@@ -111,14 +153,19 @@ function createMaritimeMap(canvas, land, onPick) {
       sea.translate(i, 0);
       sea.fill(coast, "evenodd");
       sea.stroke(coast);
+      sea.strokeStyle = "#828c86";
+      sea.lineWidth = .75 / scale;
+      sea.stroke(borders);
+      sea.fillStyle = ink;
+      sea.fill(lakes, "evenodd");
       sea.restore();
     }
     sea.restore();
     const step = [.05, .1, .25, .5, 1, 2, 5, 10, 15, 30, 45, 90].find(s => s * scale >= 36000) || 90;
     sea.beginPath();
     sea.font = "10px ui-monospace, monospace";
-    sea.fillStyle = "#567483";
-    sea.strokeStyle = "#709eae20";
+    sea.fillStyle = "#a3aca9";
+    sea.strokeStyle = "#c0cdc813";
     grid(step, true, left * 360 - 180, (left + width / scale) * 360 - 180);
     grid(step, false, latitude(Math.min(1, top + height / scale)), latitude(Math.max(0, top)));
     sea.stroke();
@@ -138,7 +185,7 @@ function createMaritimeMap(canvas, land, onPick) {
       if (!lo) continue;
       const [stamp, lon, lat] = p[lo - 1];
       ships.push({item: vessel, index: lo - 1, stamp, x: wrap(east(lon)), y: south(lat),
-        color: vessel.listed ? amber : cyan});
+        color: vessel.listed ? paper : sage});
     }
     return ships;
   }
@@ -168,7 +215,7 @@ function createMaritimeMap(canvas, land, onPick) {
         group.count++;
         group.px += (p.px - group.px) / group.count;
         group.py += (p.py - group.py) / group.count;
-        if (p.item.listed) group.color = amber;
+        if (p.item.listed) group.color = paper;
       }
     }
     return Array.from(groups.values());
@@ -208,18 +255,21 @@ function createMaritimeMap(canvas, land, onPick) {
       ctx.fillText(label, x, y + 4);
       ctx.textAlign = "left";
     } else if (p.port) {
-      ctx.moveTo(x, y - 5);
-      ctx.lineTo(x + 5, y);
-      ctx.lineTo(x, y + 5);
-      ctx.lineTo(x - 5, y);
+      ctx.rect(x - 2.5, y - 2.5, 5, 5);
       ctx.closePath();
       ctx.fillStyle = ink;
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1;
       ctx.fill();
       ctx.stroke();
     } else {
-      ctx.arc(x, y, p.item.listed ? 5 : 4, 0, Math.PI * 2);
+      if (p.item.listed) {
+        ctx.moveTo(x, y - 7);
+        ctx.lineTo(x + 7, y);
+        ctx.lineTo(x, y + 7);
+        ctx.lineTo(x - 7, y);
+        ctx.closePath();
+      } else ctx.arc(x, y, 3.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
@@ -231,25 +281,75 @@ function createMaritimeMap(canvas, land, onPick) {
     ctx.strokeStyle = p.color;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(p.px, p.py, 10, 0, Math.PI * 2);
+    ctx.arc(p.px, p.py, 12, 0, Math.PI * 2);
     ctx.stroke();
-    const detail = p.port ? p.item.country || "PORT" :
-      new Date(p.stamp * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+    if (p.px < leftEdge || p.px > rightEdge) return null;
     const name = p.item.name || p.item.id;
-    const w = Math.min(width - 12, 288, Math.max(ctx.measureText(detail).width, ctx.measureText(name).width * 1.15) + 22);
-    const x = clamp(p.px - w / 2, 6, width - w - 6);
-    const y = p.py > 69 ? p.py - 63 : p.py + 17;
-    ctx.fillStyle = "#071621f5";
-    ctx.fillRect(x, y, w, 46);
-    ctx.strokeStyle = p.color + "90";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x, y, w, 46);
-    ctx.fillStyle = p.color;
-    ctx.font = "bold 12px ui-monospace, monospace";
-    ctx.fillText(name, x + 11, y + 18, w - 22);
-    ctx.font = mono;
-    ctx.fillStyle = "#c5dae2";
-    ctx.fillText(detail, x + 11, y + 35, w - 22);
+    ctx.font = "650 12px system-ui";
+    const w = Math.min(220, ctx.measureText(name).width + 18);
+    const x = clamp(p.px - w / 2, leftEdge, rightEdge - w);
+    const y = p.py > 108 ? p.py - 48 : p.py + 20;
+    ctx.fillStyle = orange;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, 24, 4);
+    ctx.fill();
+    ctx.fillStyle = ink;
+    ctx.fillText(name, x + 9, y + 16, w - 18);
+    return [x, y, x + w, y + 24];
+  }
+
+  function countries(place) {
+    ctx.font = "500 12px system-ui";
+    ctx.fillStyle = "#ccd2ce";
+    ctx.letterSpacing = "2px";
+    ctx.strokeStyle = "#343a3b";
+    for (const [name, lon, lat, min] of atlas.labels ?? []) {
+      if (scale < 256 * 2 ** min) continue;
+      const text = name.toUpperCase();
+      const x = width / 2 + (nearest(east(lon), cx) - cx) * scale;
+      const y = height / 2 + (south(lat) - cy) * scale;
+      place(text, x - ctx.measureText(text).width / 2, y);
+    }
+    ctx.letterSpacing = "0px";
+    ctx.strokeStyle = ink;
+  }
+
+  function labels(groups, ports, boxes) {
+    boxes.push([leftEdge, height - 110, leftEdge + 100, height - 75]);
+    for (const p of hits) {
+      const r = p.count > 1 || p.color === orange ? 13 : 5;
+      boxes.push([p.px - r, p.py - r, p.px + r, p.py + r]);
+    }
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = ink;
+    function place(text, x, y, margin = 6) {
+      const w = ctx.measureText(text).width;
+      if (x < leftEdge || x + w > rightEdge || y < 70 || y > height - 70) return false;
+      if (boxes.some(([l, t, r, b]) => x < r && x + w > l && y - 11 < b && y + 4 > t)) return false;
+      boxes.push([x - margin, y - 10 - margin, x + w + margin, y + 3 + margin]);
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
+      return true;
+    }
+    function identify(p) {
+      if (p.count > 1) return;
+      const {name} = p.item;
+      const spacing = p.port && scale < 28000 ? 33 : 7;
+      if (place(name, p.px + 9, p.py + 4, spacing)) return;
+      place(name, p.px - 9 - ctx.measureText(name).width, p.py + 4, spacing);
+    }
+    ctx.font = "600 12px system-ui";
+    ctx.fillStyle = paper;
+    groups.filter(p => p.item.listed).forEach(identify);
+    countries(place);
+    ctx.font = "12px system-ui";
+    if (scale >= 28000) {
+      ctx.fillStyle = sage;
+      groups.filter(p => !p.item.listed).forEach(identify);
+    }
+    ctx.fillStyle = "#d3d8d5";
+    if (scale >= 4096) ports.forEach(identify);
   }
 
   function updateCamera(ships, places) {
@@ -258,7 +358,8 @@ function createMaritimeMap(canvas, land, onPick) {
     const matches = p => p.item.id === pendingFocus;
     const target = ships.find(matches) || places.find(matches);
     if (!target) return;
-    camera(target.x, target.y, Math.max(scale, 32768));
+    const size = Math.max(scale, 32768);
+    camera(target.x + (width - leftEdge - rightEdge) / (2 * size), target.y, size);
     automatic = false;
     pendingFocus = null;
   }
@@ -267,7 +368,7 @@ function createMaritimeMap(canvas, land, onPick) {
     const active = [];
     const ordinary = p => {
       if (p.item.id !== selected) return true;
-      active.push(p);
+      active.push({...p, color: orange});
       return false;
     };
     const dots = visible(ships).filter(ordinary);
@@ -276,9 +377,11 @@ function createMaritimeMap(canvas, land, onPick) {
     if (groups.length < 300) groups.forEach(p => { if (!p.count || p.count === 1) trail(p, false); });
     const portsInView = visible(places).filter(ordinary);
     active.forEach(p => { if (!p.port) trail(p, true); });
-    cluster(portsInView, scale < 8192 ? 42 : 0).forEach(marker);
+    const ports = cluster(portsInView, scale < 4096 ? 42 : 0);
+    ports.forEach(marker);
     groups.forEach(marker);
-    active.forEach(highlight);
+    scaleBar();
+    labels(groups, ports, active.map(highlight).filter(Boolean));
   }
 
   function render() {
@@ -335,6 +438,14 @@ function createMaritimeMap(canvas, land, onPick) {
   };
   canvas.style.touchAction = "none";
   canvas.style.cursor = "grab";
+  canvas.addEventListener("keydown", e => {
+    const pan = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1]}[e.key];
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (pan) move(cx + pan[0] * 80 / scale, cy + pan[1] * 80 / scale, scale);
+    else if (["+", "=", "-"].includes(e.key)) zoom(width / 2, height / 2, e.key === "-" ? .5 : 2);
+    else return;
+    e.preventDefault();
+  });
   canvas.addEventListener("wheel", e => {
     e.preventDefault();
     const {x, y} = position(e);
@@ -369,10 +480,13 @@ function createMaritimeMap(canvas, land, onPick) {
     if (point && e.type === "pointerup") pick(point.x, point.y);
   }
   for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) canvas.addEventListener(event, release);
-  new ResizeObserver(schedule).observe(canvas);
+  const observer = new ResizeObserver(schedule);
+  observer.observe(canvas);
+  observer.observe(tools);
   schedule();
   return {
     draw(state) { data = state; schedule(); },
+    zoom(factor) { zoom((leftEdge + rightEdge) / 2, height / 2, factor); },
     focus(id) { pendingFocus = id; schedule(); },
     world() { move(.5, .42, width); },
     reset() {

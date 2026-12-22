@@ -73,6 +73,7 @@ fn inspect(bundle: &str) -> Result<Value> {
 fn page(bundle: &str) -> String {
     let html = include_str!("../maritime/page.html");
     let land = include_str!("../maritime/coast.json");
+    let atlas = include_str!("../maritime/atlas.json");
     let map = include_str!("../maritime/map.js");
     let graph = include_str!("../maritime/graph.js");
     let host = include_str!("../maritime/host.js");
@@ -86,7 +87,7 @@ fn page(bundle: &str) -> String {
 {map}
 {graph}
 {host}
-startObservatory(JSON.parse(document.getElementById("bundle").textContent),{land});
+startObservatory(JSON.parse(document.getElementById("bundle").textContent),{land},{atlas});
 </script>"#
         ),
     )

@@ -15,6 +15,7 @@ use std::{
 };
 
 mod artifact;
+mod compare;
 mod observatory;
 mod plan;
 mod player;
@@ -33,6 +34,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Package a registered image pair and its analysis into an offline review.
+    Compare(compare::Args),
     /// Execute a native analysis and editing plan atomically. See `holo describe run`.
     Run(plan::Args),
     /// Validate maritime evidence, trace a path, or export the interactive observatory.
@@ -468,6 +471,7 @@ fn run(cli: Cli) -> Result<()> {
     let store = Store::new(cli.root.clone());
     let name = &cli.session;
     let value = match cli.command {
+        Command::Compare(args) => compare::run(args)?,
         Command::Eval(args) => artifact::eval(args)?,
         Command::Compose(args) => artifact::compose(args)?,
         Command::Observe(args) => observatory::run(args)?,

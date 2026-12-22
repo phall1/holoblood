@@ -95,6 +95,7 @@ pub(crate) fn append(
     id: &str,
     e: &Entity,
     frame: &crate::scene::Frame,
+    rgb: Vec3,
 ) -> bool {
     let remaining = MAX_PARTICLES - result.iter().map(Cloud::count).sum::<u32>();
     if remaining == 0 || result.len() >= MAX_CLOUDS {
@@ -121,7 +122,7 @@ pub(crate) fn append(
         center_scale: (Vec3::from(e.position) - frame.eye)
             .extend(scale)
             .to_array(),
-        color_phase: crate::scene::color(e).extend(phase).to_array(),
+        color_phase: rgb.extend(phase).to_array(),
         right_focal: frame.right.extend(frame.focal).to_array(),
         up_pixels: frame.up.extend(pixels).to_array(),
         forward: frame.forward.extend(0.).to_array(),

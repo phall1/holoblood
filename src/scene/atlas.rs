@@ -52,7 +52,12 @@ impl Frame {
                 self.triangle([c, x, y], rgb, [0.015, 0.13, 0.13]);
             }
         }
-        self.graticule(p, r, rgb);
+        if e.data["graticule"]
+            .as_bool()
+            .unwrap_or(self.style.graticule)
+        {
+            self.graticule(p, r, rgb);
+        }
         if e.data["land"] == false {
             return;
         }
@@ -67,7 +72,11 @@ impl Frame {
             if let Some(q) = self.atlas_project(at) {
                 let pitch = self.focal * r * PI / 180. / (at - self.eye).dot(self.forward);
                 let strength = (facing * offset * 2.4).min(1.);
-                let band = (1. - (n.dot(sweep) - 0.82).abs() * 16.).max(0.);
+                let band = if self.style.motion {
+                    (1. - (n.dot(sweep) - 0.82).abs() * 16.).max(0.)
+                } else {
+                    0.
+                };
                 self.dot(
                     q,
                     (pitch * 0.34).clamp(0.65, 4.),
@@ -78,13 +87,13 @@ impl Frame {
         }
     }
 
-    fn graticule(&mut self, p: Vec3, r: f32, rgb: Vec3) {
+    pub(super) fn graticule(&mut self, p: Vec3, r: f32, rgb: Vec3) {
         let mut curve = |a: Vec3, b: Vec3, major: bool| {
             self.atlas_line(
                 p + a * r,
                 p + b * r,
                 rgb,
-                0.39,
+                0.21,
                 if major { 1.45 } else { 0.85 },
             );
         };
@@ -107,13 +116,18 @@ impl Frame {
 
     pub(super) fn ring(&mut self, p: Vec3, r: f32, rgb: Vec3, e: &Entity) {
         let (s, c) = number(&e.data["tilt"]).unwrap_or(0.).sin_cos();
-        let phase = self.angle(number(&e.data["speed"]).unwrap_or(0.58) as f64);
+        let phase = self.angle(number(&e.data["speed"]).unwrap_or(0.) as f64);
+        let moving = e.data.get("speed").is_some() || self.style.motion;
         let orbit = |a: f32| Vec3::new(a.cos(), a.sin() * s, a.sin() * c) * r;
         let step = TAU / 192.;
         for i in 0..192 {
             let a = step * i as f32;
             let v = orbit(a);
-            let tail = (1. - (phase - a).rem_euclid(TAU)).max(0.);
+            let tail = if moving {
+                (1. - (phase - a).rem_euclid(TAU)).max(0.)
+            } else {
+                0.
+            };
             self.atlas_line(
                 p + v,
                 p + orbit(a + step),
@@ -126,8 +140,8 @@ impl Frame {
                 self.atlas_line(p + v * 1.006, p + v * scale, rgb, 0.78, 1.);
             }
         }
-        if let Some(q) = self.atlas_project(p + orbit(phase)) {
-            self.marker(q, 2.5, rgb);
+        if moving && let Some(q) = self.atlas_project(p + orbit(phase)) {
+            self.symbol(q, 2.5, rgb, None);
         }
     }
 

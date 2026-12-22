@@ -1070,12 +1070,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "font8x8"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875488b8711a968268c7cf5d139578713097ca4635a76044e8fe8eedf831d07e"
-
-[[package]]
 name = "fontique"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1359,20 +1353,22 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "holorune"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "base64",
  "bytemuck",
  "clap",
  "flate2",
- "font8x8",
  "glam",
  "holorune-core",
+ "jpeg-decoder",
  "png",
  "pollster 0.4.0",
  "psychoscript",
  "rune",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "wgpu",
 ]

@@ -23,6 +23,9 @@ world.path(request)        evidence paths and neighborhoods; see holo describe p
 world.nearby(request)      one or more spherical searches; see holo describe nearby
 world.terrain(tile)         import a height grid; see holo describe terrain
 world.volume(request)      derive voxel mesh and provenance; see holo describe volume
+world.style(request)       set preset or patch palette; see holo describe style
+world.project(request)     map evidence onto analytical axes; see holo describe project
+world.case(request)        cite, review and report evidence; see holo describe case
 world.inspect()            staged world including density metadata
 world.cell(lon,lat)        exact aggregate count and bounds, degrees
 world.select(id)           select by id; pass null to clear
@@ -137,6 +140,11 @@ fn api(state: &Arc<Mutex<Transaction>>) -> HostValue {
         bind("nearby", 1, |w, a| crate::spatial::query(w, a[0].clone())),
         bind("terrain", 1, |w, a| crate::terrain::apply(w, a[0].clone())),
         bind("volume", 1, |w, a| crate::volume::apply(w, a[0].clone())),
+        bind("style", 1, |w, a| crate::style::apply(w, a[0].clone())),
+        bind("project", 1, |w, a| {
+            crate::projection::apply(w, a[0].clone())
+        }),
+        bind("case", 1, |w, a| crate::case::apply(w, a[0].clone())),
         bind("select", 1, |w, a| {
             w.selected = serde_json::from_value(a[0].clone())?;
             Ok(to_value(&w.selected)?)

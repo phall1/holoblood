@@ -3,6 +3,32 @@
 Keep GitHub Actions disabled. Run checks locally. The script contract and
 `holorune.world/1` interchange are the compatibility boundary.
 
+## Spatial and visual workspaces · 2026-12-21
+
+The native scene, embedded canvas and headless output share the depth-tested
+wgpu painter and world style. Earth and compute particles run on the GPU.
+Static PBR mesh inspection uses Studio's WebGL renderer. Atlas handles tiled
+cartography; external providers require explicit opt-in. Composition and
+Maritime Observatory remain independent offline browser hosts.
+
+Reproduce the image-to-case path with `node compare/check.cjs target/release/holo`
+using the same Playwright setup as `compose/check.cjs`. Run each adapter's
+checks in its own pinned environment. The [workspace index](README.md#choose-a-workspace)
+links datasets, licenses and model limitations. These individual checks do
+not establish open-world location accuracy, image authenticity or a product
+quality comparison with another service.
+
+Keep one Cargo validation owner. Finish module and manifest edits before
+starting a full release run: a single invocation can compile binaries and
+later run rustdoc against different source states.
+
+Upstream recheck: [Rune `550ca642`](https://github.com/anomalyco/rune/commit/550ca642919196201365062962d9fa8fbc84b3e0)
+still exposes `rune_gpu` through its compositor. Keep the compatible pin.
+Baku v0.7.5 and dev use the same scene-delta watch protocol. PsychoScript
+[dev #432](https://github.com/anomalyco/psychoscript/pull/432) requires Blood
+0.0.17; the pinned revision uses 0.0.14. Neither a public compiler nor access
+to the private regex dependency was available during this check.
+
 ## Blood compiler / VM
 
 **Blocked upstream, 2026-12-20.** [Compatibility evidence](compat/README.md)

@@ -15,6 +15,9 @@ use std::{
     time::Duration,
 };
 
+mod clock;
+mod filter;
+mod focus;
 mod overview;
 #[cfg(test)]
 mod tests;
@@ -71,7 +74,7 @@ fn app(room: Room) -> App<Room> {
         poll: Some(poll),
         on_key: Some(key),
         ..AppSpec::new(
-            "Holorune · Situation Room",
+            "Holorune",
             (1280., 800.),
             || unreachable!("App::init supplies the loaded session"),
             ui::view,
@@ -235,13 +238,22 @@ struct Room {
     home: Camera,
     view_error: bool,
     samples: Option<(f64, f64)>,
+    clock: clock::Basis,
     updates: Receiver<Result<World>>,
     stale: bool,
     last_tick: Option<f64>,
+    transition: Option<focus::Transition>,
+    reduced_motion: std::cell::Cell<bool>,
     resume: f64,
     orbit: Option<[f32; 2]>,
     cell: Option<Cell>,
     labels: bool,
+    chrome: bool,
+    inspector: bool,
+    search: rune::TextEdit,
+    kinds: Vec<(String, usize)>,
+    matches: RefCell<filter::Matches>,
+    related: bool,
     page: usize,
     projection: RefCell<Option<Projection>>,
     graph_projection: RefCell<Option<Projection>>,
@@ -260,14 +272,23 @@ impl Room {
             home: world.camera.clone(),
             view_error: false,
             samples: views::sample_range(&world),
+            clock: clock::Basis::timeline(&world),
+            kinds: filter::kinds(&world),
             world,
             updates,
             stale: false,
             last_tick: None,
+            transition: None,
+            reduced_motion: Default::default(),
             resume: 1.,
             orbit: None,
             cell: None,
             labels: true,
+            chrome: true,
+            inspector: true,
+            search: Default::default(),
+            matches: Default::default(),
+            related: false,
             page: 0,
             projection: RefCell::default(),
             graph_projection: RefCell::default(),
@@ -278,6 +299,7 @@ impl Room {
     }
 
     fn merge(&mut self, next: World) {
+        self.transition = None;
         let linked = self.graph.take();
         self.merge_world(next);
         if let Some(graph) = linked {
@@ -308,6 +330,7 @@ impl Room {
         };
         self.home = next.camera.clone();
         self.samples = views::sample_range(&next);
+        self.kinds = filter::kinds(&next);
         if same_session_view && !self.view_error {
             self.keep_controls(&old, &mut next);
         } else {
@@ -316,6 +339,7 @@ impl Room {
         if old.time == self.remote.time {
             next.time = self.world.time;
         }
+        self.clock = clock::Basis::timeline(&next);
         if old.speed == self.remote.speed {
             next.speed = self.world.speed;
         }
@@ -326,7 +350,11 @@ impl Room {
             _ => None,
         };
         constrain_camera(&mut next);
+        let changed = self.world.selected != next.selected;
         self.world = next;
+        if changed {
+            self.check_filter();
+        }
     }
 
     fn keep_controls(&mut self, old: &Controls, next: &mut World) {
@@ -377,12 +405,14 @@ impl Room {
     }
 
     fn zoom(&mut self, amount: f32) {
+        self.transition = None;
         let globe = !self.graph_active && overview::globe_camera(&self.world);
         let camera = self.active_camera();
         camera.distance = zoom_distance(camera.distance, amount, globe);
     }
 
     fn reset_camera(&mut self) {
+        self.transition = None;
         if self.graph_active {
             *self.active_camera() = self.graph_home.clone();
             return;
@@ -401,6 +431,7 @@ impl Room {
     }
 
     fn scrub(&mut self, d: &mut Drag, tx: &mut Tx) {
+        self.transition = None;
         let Some((start, end)) = self.samples else {
             return;
         };
@@ -412,11 +443,22 @@ impl Room {
         tx.instant();
     }
 
-    fn select(&mut self, id: Option<String>) {
+    fn set_selection(&mut self, id: Option<String>) {
+        self.transition = None;
         self.world.selected = id;
         self.cell = None;
-        if self.graph.is_some() {
-            self.reveal_selection();
+        self.check_filter();
+    }
+
+    fn select(&mut self, id: Option<String>) {
+        self.set_selection(id);
+        self.reveal_selection();
+    }
+
+    fn check_filter(&mut self) {
+        if self.related {
+            self.related = self.world.selected.is_some();
+            self.page = 0;
         }
     }
 
@@ -440,6 +482,7 @@ impl Room {
     }
 
     fn drag(&mut self, d: &mut Drag, tx: &mut Tx) {
+        self.transition = None;
         tx.instant();
         let globe = !self.graph_active && overview::globe_camera(&self.world);
         if d.phase == Phase::Down {
@@ -494,23 +537,44 @@ fn poll(s: &mut Room, t: f64, tx: &mut Tx) -> bool {
     let playing = s.world.speed != 0.;
     s.world.time += elapsed * s.world.speed;
     let changed = s.sync();
-    tx.wake_after(if s.world.speed == 0. {
+    let moving = s.advance_focus(t);
+    tx.wake_after(if s.world.speed == 0. && s.transition.is_none() {
         REFRESH
     } else {
         Duration::ZERO
     });
     tx.instant();
-    changed || playing
+    changed || playing || moving
 }
 
-fn key(s: &mut Room, event: &KeyEvent, _: &mut Tx) -> bool {
+fn key(s: &mut Room, event: &KeyEvent, tx: &mut Tx) -> bool {
+    s.transition = None;
+    if tx.text_focused() {
+        return false;
+    }
+    match &event.key {
+        Key::Escape if !s.chrome => s.chrome = true,
+        Key::Escape => s.select(None),
+        Key::Left => s.world.time -= 1.,
+        Key::Right => s.world.time += 1.,
+        _ => return shortcut(s, event, tx),
+    }
+    true
+}
+
+fn shortcut(s: &mut Room, event: &KeyEvent, tx: &mut Tx) -> bool {
     match &event.key {
         Key::Text(k) if k == " " => s.toggle(),
         Key::Text(k) if k == "r" => s.reset_camera(),
         Key::Text(k) if k == "l" => s.toggle_linked(),
-        Key::Escape => s.select(None),
-        Key::Left => s.world.time -= 1.,
-        Key::Right => s.world.time += 1.,
+        Key::Text(k) if k == "i" => s.inspector = !s.inspector,
+        Key::Text(k) if k == "h" => s.chrome = !s.chrome,
+        Key::Text(k) if k == "f" => s.focus_selection(tx),
+        Key::Text(k) if k == "/" => {
+            s.chrome = true;
+            s.inspector = true;
+            tx.focus("search", true);
+        }
         _ => return false,
     }
     true

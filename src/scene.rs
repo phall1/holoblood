@@ -9,7 +9,7 @@
 //!   columns along +X. `amplitude` scales heights (default 1).
 //! - `tilt`: ring inclination around X in radians; `speed`: radians/sec
 //!   for ring sweep and particle motion. `count`: particles (1..4096).
-//! - `land`: false disables the globe's illustrative continent stipple.
+//! - `land`: false hides the Earth texture. `graticule` overrides the world grid.
 //! - `width`, `height`: panel dimensions in pixels.
 //! - `missing: true` suppresses an unavailable observation. `uncertainty_km`
 //!   is a horizontal great-circle radius on Earth. Both keys can also live
@@ -24,9 +24,12 @@ use std::f32::consts::{PI, TAU};
 mod atlas;
 mod field;
 mod horizon;
+mod occlusion;
 
 #[derive(Debug, Default)]
 pub struct Scene {
+    pub style: crate::style::Style,
+    pub earth: Option<crate::earth::Globe>,
     pub density: Option<crate::density::Layer>,
     pub clouds: Vec<crate::compute::Cloud>,
     pub truncated: bool,
@@ -56,6 +59,7 @@ const MAX_POINTS: usize = 16_384;
 const NEAR: f32 = 0.001;
 
 pub(crate) struct Frame {
+    style: crate::style::Style,
     truncated: bool,
     pub(crate) eye: Vec3,
     pub(crate) right: Vec3,
@@ -65,6 +69,8 @@ pub(crate) struct Frame {
     pub(crate) focal: f32,
     pub(crate) time: f64,
     triangles: Vec<[Vertex; 3]>,
+    anchors: Vec<Vec3>,
+    opaque_faces: Vec<std::ops::Range<usize>>,
     horizons: Vec<horizon::Globe>,
 }
 
@@ -76,6 +82,7 @@ impl Frame {
         let right = Vec3::new(c, 0., -s);
         let half = Vec2::new(width as f32, height as f32) * 0.5;
         Self {
+            style: Default::default(),
             truncated: false,
             eye: Vec3::from(camera.target) - forward * camera.distance,
             right,
@@ -85,6 +92,8 @@ impl Frame {
             focal: half.min_element() * 2.45,
             time,
             triangles: Vec::new(),
+            anchors: Vec::new(),
+            opaque_faces: Vec::new(),
             horizons: Vec::new(),
         }
     }
@@ -97,7 +106,8 @@ impl Frame {
             return None;
         }
         let xy = Vec2::new(v.dot(self.right), v.dot(self.up)) * (self.focal / z);
-        let projected = xy.extend(z / (1. + z));
+        // Reciprocal eye depth interpolates linearly in screen space.
+        let projected = xy.extend(1. - NEAR / z);
         projected.is_finite().then_some(projected)
     }
 
@@ -197,36 +207,26 @@ impl Frame {
         self.triangle([p - x, p + x, p + y], rgb, [alpha; 3]);
     }
 
-    fn halo(&mut self, p: Vec3, r: f32, rgb: Vec3, alpha: f32) {
-        let mut prev = p + Vec3::X * r;
-        for i in 1..=16 {
-            let next = p + polar(TAU * i as f32 / 16.) * r;
-            self.triangle([p, prev, next], rgb, [alpha, 0., 0.]);
+    fn symbol(&mut self, p: Vec3, r: f32, rgb: Vec3, shape: Option<&str>) {
+        let (sides, rotation) = match shape {
+            Some("diamond") => return self.dot(p, r * 1.2, rgb, 1.),
+            Some("triangle") => (3, PI * 0.5),
+            Some("square") => (4, PI * 0.25),
+            _ => (12, 0.),
+        };
+        let mut prev = p + polar(rotation) * r;
+        for i in 1..=sides {
+            let next = p + polar(rotation + TAU * i as f32 / sides as f32) * r;
+            self.triangle([p, prev, next], rgb, [1.; 3]);
             prev = next;
         }
     }
 
-    fn marker(&mut self, p: Vec3, r: f32, rgb: Vec3) {
-        let pulse = 0.5 + 0.5 * (self.angle(3.) + p.z * 32.).sin();
-        self.halo(p, r * (3.5 + pulse), rgb, 0.23);
-        self.dot(p, r * 1.2, rgb, 0.95);
-        self.dot(p, r * 0.62, rgb.lerp(Vec3::ONE, 0.85), 1.);
-    }
-
     fn selection(&mut self, p: Vec3, r: f32) {
-        let rgb = Vec3::new(1., 0.66, 0.18);
+        let rgb = Vec3::from(self.style.accent);
         for i in 0..48 {
-            if i % 12 >= 8 {
-                continue;
-            }
-            let a = self.angle(0.65) + TAU * i as f32 / 48.;
-            self.stroke(
-                p + polar(a) * r,
-                p + polar(a + TAU / 48.) * r,
-                rgb,
-                0.9,
-                1.6,
-            );
+            let a = TAU * i as f32 / 48.;
+            self.stroke(p + polar(a) * r, p + polar(a + TAU / 48.) * r, rgb, 1., 2.);
         }
     }
 }
@@ -235,24 +235,16 @@ fn polar(a: f32) -> Vec3 {
     Vec2::from_angle(a).extend(0.)
 }
 
-pub(crate) fn color(e: &Entity) -> Vec3 {
+fn ink(e: &Entity, style: crate::style::Style) -> Vec3 {
     let Some(hex) = e
         .color
         .strip_prefix('#')
         .filter(|s| s.len() == 6)
         .and_then(|s| u32::from_str_radix(s, 16).ok())
     else {
-        return Vec3::new(0.04, 0.67, 1.);
+        return style.ink.into();
     };
-    let linear = |v: u32| {
-        let x = (v & 255) as f32 / 255.;
-        if x <= 0.04045 {
-            x / 12.92
-        } else {
-            ((x + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    Vec3::new(linear(hex >> 16), linear(hex >> 8), linear(hex))
+    crate::style::linear(hex).into()
 }
 
 fn number(value: &Value) -> Option<f32> {
@@ -386,9 +378,10 @@ impl Frame {
     fn links(
         &mut self,
         targets: &BTreeMap<&str, (Vec3, Vec3)>,
+        selection: Option<&str>,
+        source: &str,
         e: &Entity,
-        p: Vec3,
-        rgb: Vec3,
+        (p, rgb): (Vec3, Vec3),
         budget: &mut usize,
     ) {
         for id in &e.links {
@@ -400,9 +393,17 @@ impl Frame {
             let Some(&(end, target)) = targets.get(id.as_str()) else {
                 continue;
             };
-            let tint = rgb.lerp(target, 0.45);
+            let active = selection == Some(source) || selection == Some(id);
+            let (tint, opacity, width) = if active {
+                (self.style.accent.into(), 0.94, 2.)
+            } else {
+                (rgb.lerp(target, 0.45), 0.32, 1.)
+            };
+            self.atlas_line(p, end, tint, opacity, width);
+            if !self.style.motion {
+                continue;
+            }
             let phase = ((self.time * 0.24).fract() as f32 + p.x * 0.27 + p.y).rem_euclid(1.);
-            self.atlas_line(p, end, tint, 0.35, 1.2);
             self.atlas_line(
                 p.lerp(end, (phase - 0.055).max(0.)),
                 p.lerp(end, phase),
@@ -418,7 +419,6 @@ impl Frame {
             return;
         }
         match e.kind.as_str() {
-            "globe" => self.globe(p, radius(e, 1.), rgb, e),
             "ring" => self.ring(p, radius(e, 1.), rgb, e),
             "particles" if !crate::compute::enabled(e) => self.particles(p, radius(e, 1.), rgb, e),
             "surface" | "grid" => self.field(p, radius(e, 1.), rgb, e),
@@ -438,16 +438,17 @@ impl Frame {
             return;
         }
         scene.points.push((id.to_owned(), xy.x, xy.y));
+        self.anchors.push(screen);
         let mut r = 4.;
         if e.kind == "panel" {
             self.panel(screen, rgb, e);
         } else if w.view == "graph" || matches!(e.kind.as_str(), "node" | "track") {
-            r = radius(e, 3.).clamp(1., 96.);
-            self.marker(screen, r, rgb);
+            r = (radius(e, 3.) * self.style.marker_scale).clamp(1., 96.);
+            self.symbol(screen, r, rgb, e.data["symbol"].as_str());
             self.uncertainty(e, p, rgb);
         }
         if w.selected.as_deref() == Some(id) {
-            self.selection(screen, r + 9.);
+            self.selection(screen, r + 5.);
         }
         if !e.label.is_empty() {
             scene.labels.push(Label {
@@ -509,10 +510,30 @@ impl Frame {
         p: Vec3,
         rgb: Vec3,
     ) -> bool {
+        if e.kind == "globe" && world.view != "graph" {
+            let r = radius(e, 1.);
+            if scene.earth.is_some() {
+                self.globe(p, r, rgb, e);
+            } else {
+                scene.earth = Some(crate::earth::Globe::new(
+                    &world.camera,
+                    p.to_array(),
+                    r,
+                    e.data["land"] != false,
+                ));
+                if e.data["graticule"]
+                    .as_bool()
+                    .unwrap_or(self.style.graticule)
+                {
+                    self.graticule(p, r, rgb);
+                }
+            }
+            return true;
+        }
         let before = self.triangles.len();
         let clouds = scene.clouds.len();
         if world.view != "graph" && crate::compute::enabled(e) {
-            self.truncated |= !crate::compute::append(&mut scene.clouds, id, e, self);
+            self.truncated |= !crate::compute::append(&mut scene.clouds, id, e, self, rgb);
             if clouds == scene.clouds.len() {
                 return false;
             }
@@ -523,6 +544,7 @@ impl Frame {
         self.geometry(world, e, p, rgb);
         if self.triangles.len() == before && scene.clouds.len() == clouds {
             scene.points.truncate(picks);
+            self.anchors.truncate(picks);
             scene.labels.truncate(labels);
             return false;
         }
@@ -544,6 +566,8 @@ pub fn build(world: &World, width: u32, height: u32) -> Scene {
         height,
     });
     let mut frame = Frame::new(&world.camera, width, height, world.time);
+    scene.style = world.style;
+    frame.style = world.style;
     let mut links = MAX_POINTS;
     let incoming = graph_targets(world);
     let mut entities = world
@@ -554,6 +578,7 @@ pub fn build(world: &World, width: u32, height: u32) -> Scene {
     entities.sort_by_key(|&(id, e)| {
         (
             world.selected.as_ref() != Some(id),
+            e.kind != "globe",
             !matches!(e.kind.as_str(), "node" | "panel" | "track"),
         )
     });
@@ -579,17 +604,25 @@ pub fn build(world: &World, width: u32, height: u32) -> Scene {
             break;
         }
         let p = anchor(e, world);
-        let rgb = color(e);
+        let rgb = ink(e, world.style);
         if frame.draw_entity(&mut scene, world, id, e, p, rgb) && !frame.blocked(p) {
             targets.insert(id.as_str(), (p, rgb));
         }
     }
     for (id, e) in entities {
         if let Some(&(p, rgb)) = targets.get(id.as_str()) {
-            frame.links(&targets, e, p, rgb, &mut links);
+            frame.links(
+                &targets,
+                world.selected.as_deref(),
+                id,
+                e,
+                (p, rgb),
+                &mut links,
+            );
         }
     }
     scene.truncated = frame.truncated;
+    frame.occlude(&mut scene);
     frame.triangles.sort_unstable_by(|a, b| {
         let depth = |tri: &[Vertex; 3]| tri[0].pos[2] + tri[1].pos[2] + tri[2].pos[2];
         depth(b).total_cmp(&depth(a))

@@ -4,38 +4,36 @@ function createEvidenceGraph(container, onPick) {
   root.setAttribute('role', 'group');
   root.setAttribute('aria-label', 'Evidence network');
   root.innerHTML = `<style>
-    .ev-net {width:100%;height:100%;overflow:auto;background:#061019;color:#cee1ed;
+    .ev-net {width:100%;height:100%;overflow:auto;background:var(--ink);color:var(--paper);
       font:13px/1.2 system-ui,sans-serif;isolation:isolate}
     .ev-net * {box-sizing:border-box}
-    .ev-net .plot {position:relative;overflow:hidden;min-width:220px;min-height:240px;height:100%;
-      background:radial-gradient(#183040 0.8px,transparent 1px) center/19px 19px}
+    .ev-net .plot {position:relative;overflow:hidden;min-width:220px;min-height:240px;height:100%}
     .ev-net svg {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
     .ev-net button {appearance:none;position:absolute;margin:0;padding:0;cursor:pointer;
       font:inherit;letter-spacing:normal;text-transform:none;color:inherit;
-      border:1px solid #315166;border-radius:8px;background:#0b1c29}
+      border:1px solid #525856;border-radius:8px;background:var(--panel)}
     .ev-net .entity {display:flex;align-items:center;gap:9px;padding:0 10px;text-align:left;
-      height:56px;--ink:#64dfed;box-shadow:0 4px 12px #0003}
-    .ev-net .listed {--ink:#ffc268}
-    .ev-net .active {border-color:var(--ink);background:#102c38;
-      box-shadow:0 0 0 3px #61ebff14,0 0 24px #39dcfc10}
+      height:56px;--mark:var(--sea)}
+    .ev-net .listed {--mark:var(--paper)}
+    .ev-net .active {--mark:var(--gold);border-color:var(--mark);background:#352d28}
     .ev-net .mark {flex:none;width:10px;height:10px;border-radius:50%;
-      background:var(--ink);box-shadow:0 0 10px var(--ink)}
+      background:var(--mark)}
     .ev-net .listed .mark {border-radius:1px;transform:rotate(45deg)}
     .ev-net .copy {min-width:0}
     .ev-net small,.ev-net .link,.ev-net footer {font:11px/15px ui-monospace,monospace}
-    .ev-net small {display:block;color:var(--ink);font-size:10px;white-space:nowrap}
+    .ev-net small {display:block;color:var(--mark);font-size:10px;white-space:nowrap}
     .ev-net strong {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
-      overflow:hidden;overflow-wrap:anywhere;font:600 13px/15px system-ui;color:#eef9ff}
-    .ev-net .link {position:absolute;text-align:center;color:#aad4e3;background:#061019;
+      overflow:hidden;overflow-wrap:anywhere;font:600 13px/15px system-ui;color:var(--paper)}
+    .ev-net .link {position:absolute;text-align:center;color:var(--sea);background:var(--ink);
       overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:18px}
-    .ev-net .route {color:#ffc268}
+    .ev-net .route {color:var(--gold)}
     .ev-net footer {position:absolute;bottom:0;left:0;right:0;height:40px;padding:0 10px;
-      display:flex;align-items:center;gap:4px;background:#081521;border-top:1px solid #193140;
-      color:#97b9ca}
+      display:flex;align-items:center;gap:4px;background:var(--panel);border-top:1px solid var(--line);
+      color:var(--soft)}
     .ev-net footer button {position:static;width:32px;height:32px;font-size:18px}
     .ev-net footer span {flex:1}
     .ev-net button:disabled {opacity:.35;cursor:default}
-    .ev-net button:enabled:hover,.ev-net button:focus-visible {border-color:#8df4ff;background:#143749}
+    .ev-net button:enabled:hover,.ev-net button:focus-visible {border-color:var(--sea);background:#333936}
     .ev-net button:focus-visible {outline:2px solid #fff;outline-offset:2px}
   </style><div class="plot"></div>`;
   container.replaceChildren(root);
@@ -114,7 +112,7 @@ function createEvidenceGraph(container, onPick) {
   function line(d, highlighted = false) {
     const stroke = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     stroke.setAttribute('d', d);
-    stroke.setAttribute('stroke', highlighted ? '#d9a552' : '#429aaf');
+    stroke.setAttribute('stroke', highlighted ? 'var(--gold)' : 'var(--sea)');
     stroke.setAttribute('stroke-width', '1.5');
     plot.firstElementChild.append(stroke);
   }
@@ -193,13 +191,18 @@ function createEvidenceGraph(container, onPick) {
     plot.append(bar);
   }
 
-  function render() {
-    const w = plot.clientWidth, h = plot.clientHeight - 40;
-    if (!w || h <= 0) return;
-    const columns = w >= 650 ? 2 : 1;
+  function layout(w, h) {
+    const columns = w >= 650 && links.length > 1 ? 2 : 1;
     const vertical = route.length > 0 || w < 434;
     const capacity = vertical ? Math.min(6, Math.floor((h - 72) / 84))
       : columns * Math.min(6, Math.floor(h / 90));
+    return { columns, vertical, capacity };
+  }
+
+  function render() {
+    const w = plot.clientWidth, h = plot.clientHeight - 40;
+    if (!w || h <= 0) return;
+    const { columns, vertical, capacity } = layout(w, h);
     const last = Math.max(0, Math.ceil(links.length / capacity) - 1);
     page = Math.min(page, last);
     const start = page * capacity;

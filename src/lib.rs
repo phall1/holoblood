@@ -10,6 +10,8 @@ pub mod api;
 pub mod baku;
 #[cfg(feature = "cli")]
 pub mod canvas;
+#[cfg(feature = "renderer")]
+pub mod case;
 #[cfg(feature = "cli")]
 pub mod charts;
 #[cfg(feature = "cli")]
@@ -18,6 +20,8 @@ pub mod compose;
 pub mod compute;
 #[cfg(feature = "renderer")]
 pub mod density;
+#[cfg(feature = "renderer")]
+pub mod earth;
 #[cfg(feature = "cli")]
 pub mod feed;
 #[cfg(feature = "renderer")]
@@ -38,6 +42,8 @@ pub mod motion;
 pub mod operations;
 #[cfg(feature = "renderer")]
 pub mod overlay;
+#[cfg(feature = "renderer")]
+pub mod projection;
 #[cfg(feature = "cli")]
 pub mod room;
 #[cfg(feature = "renderer")]
@@ -48,6 +54,8 @@ pub mod script;
 pub mod spatial;
 #[cfg(feature = "cli")]
 pub mod store;
+#[cfg(feature = "renderer")]
+pub mod style;
 #[cfg(feature = "renderer")]
 pub mod terrain;
 #[cfg(feature = "renderer")]

@@ -150,8 +150,8 @@ pub fn apply(world: &mut World, request: Value) -> Result<Value> {
         kind: "mesh".into(),
         status: "inferred".into(),
         source: "holorune:volume".into(),
-        color: req.color.unwrap_or_else(|| "#42cddd".into()),
-        data: json!({"points":points, "volume":{
+        color: req.color.unwrap_or_else(|| "#d69c64".into()),
+        data: json!({"points":points, "opacity":0.32, "volume":{
             "request":request, "summary":summary, "revision":world.revision, "bins":cells
         }}),
         ..Entity::default()

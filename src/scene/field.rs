@@ -14,10 +14,10 @@ impl Frame {
             };
             let t = cursor - i as f32;
             self.atlas_line(p + a, p + b, rgb, 0.72, 1.45);
-            if (0.0..1.).contains(&t)
+            if self.style.motion
+                && (0.0..1.).contains(&t)
                 && let Some(q) = self.atlas_project(p + a.lerp(b, t))
             {
-                self.halo(q, 7., rgb, 0.42);
                 self.dot(q, 2., rgb.lerp(Vec3::ONE, 0.48), 1.);
             }
         }
@@ -59,6 +59,10 @@ impl Frame {
     }
 
     pub(super) fn mesh(&mut self, p: Vec3, rgb: Vec3, e: &Entity) {
+        let opacity = number(&e.data["opacity"]).unwrap_or(1.).clamp(0., 1.);
+        let wire = e.data["wireframe"] == true;
+        let start = self.triangles.len();
+        let light = (self.up * 0.8 - self.right * 0.55 - self.forward).normalize();
         for face in rows(&e.data["points"]).as_chunks::<3>().0 {
             let (Some(a), Some(b), Some(c)) =
                 (xyz(&face[0], 0), xyz(&face[1], 0), xyz(&face[2], 0))
@@ -66,12 +70,17 @@ impl Frame {
                 continue;
             };
             let normal = (b - a).cross(c - a).normalize_or_zero();
-            let light = Vec3::new(self.time.cos() as f32, 1.5, self.time.sin() as f32).normalize();
-            let strength = 0.08 + 0.24 * normal.dot(light).abs();
-            self.facet([p + a, p + b, p + c], rgb, strength);
+            let strength = 0.28 + 0.72 * normal.dot(light).abs();
+            self.facet([p + a, p + b, p + c], rgb * strength, opacity);
+            if !wire {
+                continue;
+            }
             for (u, v) in [(a, b), (b, c), (c, a)] {
                 self.atlas_line(p + u, p + v, rgb, 0.44, 1.1);
             }
+        }
+        if opacity == 1. && start < self.triangles.len() {
+            self.opaque_faces.push(start..self.triangles.len());
         }
     }
 
@@ -139,22 +148,19 @@ impl Frame {
     ) {
         let mut prev = vec![Vec3::ZERO; nx + 1];
         for j in 0..=nz {
-            let z = 2. * j as f32 / nz as f32 - 1.;
             let mut left = Vec3::ZERO;
             let mut diagonal = Vec3::ZERO;
             for (i, above) in prev.iter_mut().enumerate() {
                 let (q, peak) = sample(i, j);
                 let ink = rgb.lerp(Vec3::new(1., 0.76, 0.27), peak.powi(2));
-                let scan =
-                    (1. - (z - (self.time * 0.38).rem_euclid(2.) as f32 + 1.).abs() * 12.).max(0.);
                 if i > 0 {
-                    self.atlas_line(left, q, ink, 0.41 + scan * 0.44, 1.12);
+                    self.atlas_line(left, q, ink, 0.42, 1.);
                 }
                 if j > 0 {
                     self.atlas_line(*above, q, ink, 0.25 + peak * 0.4, 1.);
                 }
                 if i > 0 && j > 0 {
-                    let alpha = 0.028 + peak * 0.15;
+                    let alpha = 0.21 + peak * 0.38;
                     self.facet([diagonal, left, q], ink, alpha);
                     self.facet([diagonal, q, *above], ink, alpha);
                 }

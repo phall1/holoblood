@@ -22,7 +22,7 @@ function restoreWithheldCollections(data) {
   }
 }
 
-function startObservatory({ data, query }, land) {
+function startObservatory({ data, query }, land, atlas) {
   const $ = (id) => document.getElementById(id);
   const write = (id, text) => ($(id).textContent = text);
   const utc = (t) =>
@@ -52,16 +52,34 @@ function startObservatory({ data, query }, land) {
   let pending, checked, disconnected, tagValue;
   let freshness = {}, errors = {};
   const sourceStatus = new Map();
-  const map = createMaritimeMap($("map"), land, pick);
+  const map = createMaritimeMap($("map"), land, pick, atlas);
   const graph = createEvidenceGraph($("graph"), pick);
   const clock = $("clock");
   $("regimes").checked = query.includeRegimes;
   $("proximity").checked = query.proximity;
   $("ignore").checked = query.excludeSources.includes("registry");
   $("noList").checked = query.excludeSources.includes("sanctions");
+  $("options").open = graphMode || query.proximity || query.includeRegimes || query.excludeSources.length > 0;
 
+  function timeline() {
+    const hasTime = world.stats.fixes > 0;
+    write("begin", hasTime ? utc(clock.min).slice(0, 19) : "");
+    write("end", hasTime ? utc(clock.max).slice(0, 19) : "");
+    const bins = Array(96).fill(0);
+    const span = Math.max(1, clock.max - clock.min);
+    for (const ship of world.tracks)
+      for (const [t] of ship.points)
+        bins[Math.min(bins.length - 1, Math.floor((t - clock.min) / span * bins.length))]++;
+    const peak = Math.max(1, ...bins);
+    $("activity").replaceChildren(...bins.map((count) => {
+      const bar = tag("i", "");
+      bar.setAttribute("style", `height:${100 * count / peak}%`);
+      return bar;
+    }));
+  }
   function inventory() {
     const s = world.stats;
+    timeline();
     sourceStatus.clear();
     $("aisRights").hidden = !!world.data.ais.withheld;
     $("ukRights").hidden = !!world.data.sanctions.withheld;
@@ -139,7 +157,6 @@ function startObservatory({ data, query }, land) {
     function more(offset) {
       for (const n of rows.slice(offset, offset + 60)) {
         const button = recordButton(n, `${n.id}${n.listed ? " · UK" : ""}`);
-        if (n.listed) button.className = "gold";
         list.append(button);
       }
       if (rows.length > offset + 60) {
@@ -159,6 +176,7 @@ function startObservatory({ data, query }, land) {
     if (!fix) return tag("p", "No AIS position at this cutoff.");
     const { lat, lon, epoch, within25Km } = fix;
     const p = tag("p", `${lat.toFixed(5)}°, ${lon.toFixed(5)}°`);
+    p.className = "position";
     for (const gap of v.breaks.values()) {
       if (gap.to > time) continue;
       const note = tag(
@@ -237,10 +255,10 @@ function startObservatory({ data, query }, land) {
     $("graph").hidden = !graphMode;
     $("geo").setAttribute("aria-pressed", String(!graphMode));
     $("network").setAttribute("aria-pressed", String(graphMode));
-    $("reset").disabled = graphMode;
+    $("tools").hidden = $("legend").hidden = graphMode;
     const note = graphMode
       ? "Documentary connections · traversal works in either direction. A shared regime does not imply cooperation."
-      : "Baltic AIS · cyan: other reports · amber: UK IMO match · lilac: ports. Zoom into clusters. Last reports persist until the next fix.";
+      : "Select a cluster to zoom. Open squares mark ports. Last reports persist until the next fix.";
     write(
       "caption",
       note +
@@ -280,7 +298,7 @@ function startObservatory({ data, query }, land) {
     const { byId } = world;
     const incident = view.index.neighbors(selected);
     const list = $("relations");
-    list.replaceChildren(tag("small", `${incident.length} direct links`));
+    list.replaceChildren(tag("small", `${incident.length} direct ${incident.length === 1 ? "link" : "links"}`));
     for (const e of incident) {
       const other = byId.get(e.from === selected ? e.to : e.from);
       list.append(
@@ -301,6 +319,8 @@ function startObservatory({ data, query }, land) {
     display();
     if (center && !graphMode && !$("focus").disabled) map.focus(id);
     $("inspector").scrollTop = 0;
+    if (center && window.matchMedia("(max-width:870px)").matches)
+      $("inspector").scrollIntoView({block: "nearest"});
   }
   function evidence() {
     query.includeRegimes = $("regimes").checked;
@@ -316,6 +336,7 @@ function startObservatory({ data, query }, land) {
     time = t;
     clock.value = t;
     write("moment", world.stats.fixes ? utc(t) : "No fixes");
+    clock.setAttribute("aria-valuetext", $("moment").textContent);
     details();
     if (installing) return;
     if (query.proximity) evidence();
@@ -416,6 +437,8 @@ function startObservatory({ data, query }, land) {
       evidence;
   $("network").onclick = () => {
     graphMode = true;
+    $("expand").setAttribute("aria-pressed", "false");
+    $("options").open = true;
     display();
   };
   $("geo").onclick = () => {
@@ -430,8 +453,16 @@ function startObservatory({ data, query }, land) {
     graphMode = false;
     display();
     map.focus(selected);
+    $("map").focus();
   };
   $("reset").onclick = () => map.reset();
+  $("expand").onclick = () => {
+    const button = $("expand");
+    button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+  };
+  $("closer").onclick = () => map.zoom(2);
+  $("farther").onclick = () => map.zoom(.5);
+  $("coverage").onclick = () => $("rights").showModal();
   $("earth").onclick = () => {
     graphMode = false;
     display();

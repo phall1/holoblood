@@ -32,7 +32,12 @@ async function check(browser, dir, source) {
   assert.match(await page.innerText("#sync"), /SCOPED SNAPSHOT/);
   assert.equal(await page.inputValue("#scope"), scopes[source]);
   assert.ok(await page.locator("#records button").count());
-  assert.equal(await page.locator("#sources a").count(), 1);
+  await page.click("#coverage", { timeout: 5000 });
+  assert.equal(await page.locator("#rights:modal #sources a:visible").count(), 1);
+  assert.equal(await page.locator("#aisRights").isVisible(), source === "ais");
+  assert.equal(await page.locator("#ukRights").isVisible(), source === "sanctions");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(failures, []);
   await page.close();
 }
 

@@ -38,7 +38,7 @@ pub fn inspect(world: &World, scene: &Scene, width: u32, height: u32) -> Value {
     }
     json!({
         "revision":world.revision,"view":world.view,"time":world.time,"speed":world.speed,
-        "camera":world.camera,"selected":world.selected,
+        "camera":world.camera,"selected":world.selected,"style":world.style,
         "entities":world.entities.len(),"kinds":kinds,"hidden":hidden,
         "density":world.density.as_ref().map(crate::density::Density::summary),
         "links":links,"dangling_links":dangling,
@@ -157,7 +157,7 @@ pub fn diff(before: &World, after: &World) -> Value {
             _ => {}
         }
     }
-    let settings = |w: &World| json!({"camera":w.camera,"time":w.time,"speed":w.speed,"view":w.view,"selected":w.selected});
+    let settings = |w: &World| json!({"camera":w.camera,"time":w.time,"speed":w.speed,"view":w.view,"selected":w.selected,"style":w.style});
     let mut delta = changes(settings(before), settings(after));
     if let Some(change) = density_change(before, after) {
         delta["density"] = change;

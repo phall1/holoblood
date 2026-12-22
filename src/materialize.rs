@@ -81,13 +81,13 @@ fn project(points: &mut [DVec3], half: Vec2) -> Result<()> {
     Ok(())
 }
 
-// Four samples across the ribbon: transparent edges and a bright central filament.
+// Narrow feathered edges preserve the curve's shape at crossings.
 fn ribbon(p: Vec3, normal: Vec2, half: Vec2, opacity: f32) -> [Vertex; 4] {
     let near = 1. - p.z;
-    let tint = Vec3::new(0.34, 0.12, 1.2).lerp(Vec3::new(0.12, 1.9, 2.4), near);
+    let tint = Vec3::new(0.11, 0.25, 0.23).lerp(Vec3::new(0.85, 0.91, 0.73), near);
     let radius = ((half.min_element() * 0.0028).clamp(0.75, 3.) * (0.55 + near))
         .min(half.min_element() * 0.04);
-    [(-4., 0.), (-1., 1.), (1., 1.), (4., 0.)].map(|(offset, alpha)| {
+    [(-1.5, 0.), (-1., 1.), (1., 1.), (1.5, 0.)].map(|(offset, alpha)| {
         let xy = (p.truncate() + normal * (radius * offset)) / half;
         Vertex {
             pos: xy.extend(p.z).to_array(),
@@ -109,7 +109,7 @@ fn scatter(mut points: Vec<DVec3>, radius: &[f64], half: Vec2, truncated: bool) 
     for point in points {
         let p = point.as_vec3();
         let xy = p.truncate() / half;
-        let hue = Vec3::new(1.4, 0.38, 0.08).lerp(Vec3::new(0.04, 1.4, 1.2), p.z);
+        let hue = Vec3::new(1., 0.36, 0.11).lerp(Vec3::new(0.35, 0.57, 0.5), p.z);
         let vertex = |pos: Vec2, a| Vertex {
             pos: pos.extend(p.z).to_array(),
             color: hue.extend(a).to_array(),
@@ -170,7 +170,7 @@ pub fn scene(outputs: &BTreeMap<String, Vec<f64>>, width: u32, height: u32) -> R
         })
         .collect();
 
-    // Painter uses source-over blending without a depth buffer.
+    // Transparent ribbon edges composite back-to-front.
     let mut segments: Vec<_> = (0..last).collect();
     let depth = |i: usize| points[i].z + points[i + 1].z;
     segments.sort_by(|&a, &b| depth(b).total_cmp(&depth(a)));

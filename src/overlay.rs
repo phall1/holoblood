@@ -1,75 +1,69 @@
 //! Screen-space annotations for opaque sRGB exports.
-use crate::{model::World, scene::Scene};
-use font8x8::{BASIC_FONTS, UnicodeFonts};
-use std::collections::HashMap;
+mod text;
+
+use crate::{
+    model::{Entity, World},
+    scene::Scene,
+};
+use std::collections::{HashMap, HashSet};
+use text::Line;
 
 type Ink = [u8; 3];
-const ICE: Ink = [214, 241, 249];
-const CYAN: Ink = [99, 214, 232];
-const GOLD: Ink = [255, 202, 116];
-const NAVY: Ink = [4, 15, 28];
+const GRAPHITE: Ink = [24, 26, 29];
+const WHITE: Ink = [243, 241, 235];
+
+fn srgb(linear: f32) -> u8 {
+    let v = if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1. / 2.4) - 0.055
+    };
+    (255. * v).round() as u8
+}
 
 struct Canvas<'a> {
     pixels: &'a mut [u8],
     w: i32,
     h: i32,
-    scale: i32,
+    em: i32,
+    ink: Ink,
+    halo: Ink,
+    accent: Ink,
 }
 
 impl Canvas<'_> {
-    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, ink: Ink, opacity: u16) {
-        for row in y.max(0)..(y + h).min(self.h) {
-            for col in x.max(0)..(x + w).min(self.w) {
-                let i = (row as usize * self.w as usize + col as usize) * 4;
-                for (channel, value) in self.pixels[i..i + 3].iter_mut().zip(ink) {
-                    *channel =
-                        ((u16::from(*channel) * (255 - opacity) + u16::from(value) * opacity + 127)
-                            / 255) as u8;
-                }
-            }
+    fn blend(&mut self, x: i32, y: i32, ink: Ink, opacity: u8) {
+        if !(0..self.w).contains(&x) || !(0..self.h).contains(&y) {
+            return;
+        }
+        let i = (y as usize * self.w as usize + x as usize) * 4;
+        let a = u16::from(opacity);
+        for (channel, value) in self.pixels[i..i + 3].iter_mut().zip(ink) {
+            *channel = ((u16::from(*channel) * (255 - a) + u16::from(value) * a + 127) / 255) as u8;
         }
     }
 
-    fn text(&mut self, mut x: i32, y: i32, text: &str, color: Ink) {
-        let s = self.scale;
-        for ch in text.chars() {
-            let glyph = BASIC_FONTS
-                .get(ch)
-                .unwrap_or_else(|| BASIC_FONTS.get('?').unwrap());
-            for (row, bits) in glyph.into_iter().enumerate() {
-                for col in 0..8 {
-                    if bits & (1 << col) != 0 {
-                        self.fill(x + col * s, y + row as i32 * s, s, s, color, 255);
-                    }
-                }
-            }
-            x += 9 * s;
+    // The script chooses the time origin. Never infer UTC from the size of a number.
+    fn clock(&mut self, time: f64, placed: &[Callout]) {
+        if time == 0. || self.w < 320 || self.h < 160 {
+            return;
         }
-    }
-
-    // Reserve the entire top strip so a callout never runs through the readout.
-    fn header(&mut self, world: &World) -> i32 {
-        let s = self.scale;
-        if self.w < 320 * s || self.h < 160 * s {
-            return 0;
-        }
-        let view = match world.view.as_str() {
-            "graph" => "GRAPH",
-            "field" => "FIELD",
-            _ => "ATLAS",
+        let label = format!("t = {time:.2} s");
+        let Some(line) = Line::fit(&label, self.em as f32 * 0.85, self.w / 2) else {
+            return;
         };
-        let time = format!("T{:+08.2} S", world.time);
-        let right = self.w - 16 * s - time.len() as i32 * 9 * s;
-        self.fill(14 * s, 14 * s, 2 * s, 8 * s, CYAN, 255);
-        self.text(22 * s, 14 * s, "HOLORUNE", ICE);
-        self.text(100 * s, 14 * s, "/", CYAN);
-        self.text(116 * s, 14 * s, view, CYAN);
-        if right > 174 * s {
-            self.text(right, 14 * s, &time, ICE);
+        let area = Rect {
+            x: self.w - self.em - line.width,
+            y: self.h - 2 * self.em,
+            w: line.width,
+            h: self.em,
+        };
+        if placed
+            .iter()
+            .all(|c| !area.overlaps(c.plate, self.em) && !area.overlaps(c.leader, self.em))
+        {
+            line.draw(self, area.x, area.y + self.em * 3 / 4, self.ink, self.halo);
         }
-        self.fill(14 * s, 30 * s, self.w - 28 * s, 1, CYAN, 64);
-        self.fill(14 * s, 30 * s, 32 * s, 1, CYAN, 220);
-        36 * s
     }
 }
 
@@ -89,12 +83,18 @@ impl Rect {
             && other.y < self.y + self.h + gap
     }
 
-    fn fits(self, canvas: &Canvas, top: i32) -> bool {
-        let margin = 3 * canvas.scale;
-        self.x >= margin
-            && self.y >= top + margin
-            && self.x + self.w <= canvas.w - margin
-            && self.y + self.h <= canvas.h - margin
+    fn fits(self, canvas: &Canvas) -> bool {
+        let m = canvas.em / 3;
+        self.x >= m
+            && self.y >= m
+            && self.x + self.w <= canvas.w - m
+            && self.y + self.h <= canvas.h - m
+    }
+
+    fn covers_marker(self, cells: &HashSet<(i32, i32)>, cell: i32) -> bool {
+        (self.y / cell..=(self.y + self.h) / cell).any(|row| {
+            (self.x / cell..=(self.x + self.w) / cell).any(|col| cells.contains(&(col, row)))
+        })
     }
 }
 
@@ -106,15 +106,15 @@ struct Callout {
 }
 
 impl Callout {
-    fn new(x: i32, y: i32, width: i32, side: i32, rise: i32, s: i32) -> Self {
-        let reach = rise.abs() + 9 * s;
+    fn new((x, y): (i32, i32), (w, h): (i32, i32), side: i32, rise: i32, em: i32) -> Self {
+        let reach = em + rise.abs() * 2 / 3;
         let end = x + side * reach;
         Self {
             plate: Rect {
-                x: if side > 0 { end } else { end - width },
-                y: y + rise - 8 * s,
-                w: width,
-                h: 16 * s,
+                x: if side > 0 { end } else { end - w },
+                y: y + rise - h / 2,
+                w,
+                h,
             },
             leader: Rect {
                 x: x.min(end),
@@ -127,66 +127,169 @@ impl Callout {
         }
     }
 
-    fn clear(&self, placed: &[Self], s: i32) -> bool {
-        placed.iter().all(|other| {
-            !self.plate.overlaps(other.plate, 3 * s)
-                && !self.plate.overlaps(other.leader, 2 * s)
-                && !self.leader.overlaps(other.plate, 2 * s)
+    fn clear(&self, placed: &[Self], em: i32) -> bool {
+        placed.iter().all(|c| {
+            !self.plate.overlaps(c.plate, em / 2)
+                && !self.plate.overlaps(c.leader, em / 4)
+                && !self.leader.overlaps(c.plate, em / 4)
+                && !self.leader.overlaps(c.leader, 1)
         })
     }
 
-    fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, text: &str, selected: bool) {
-        let s = canvas.scale;
-        let accent = if selected { GOLD } else { CYAN };
-        let p = self.plate;
-        for i in 4 * s..self.leader.w - 1 {
-            let dy = i.min(self.rise.abs()) * self.rise.signum();
-            canvas.fill(x + i * self.side, y + dy, 1, 1, accent, 186);
+    fn draw(&self, canvas: &mut Canvas, title: &Line, detail: Option<&Line>, selected: bool) {
+        let em = canvas.em;
+        let ink = if selected { canvas.accent } else { canvas.ink };
+        let color = if selected { canvas.accent } else { canvas.ink };
+        let x = if self.side > 0 {
+            self.leader.x
+        } else {
+            self.leader.x + self.leader.w - 1
+        };
+        let y = self.leader.y - self.rise.min(0);
+        let reach = self.leader.w - 1;
+        // Fractional coverage on both sides of a hairline, stopping short of the marker.
+        for i in em / 2..reach {
+            let cy = y as f32 + self.rise as f32 * i as f32 / reach as f32;
+            let radius = 0.5 + em as f32 / 32.;
+            for j in (cy - radius).floor() as i32..=(cy + radius).ceil() as i32 {
+                let a = (radius - (cy - j as f32).abs()).clamp(0., 1.);
+                canvas.blend(
+                    x + i * self.side,
+                    j,
+                    color,
+                    (a * if selected { 225. } else { 125. }) as u8,
+                );
+            }
         }
-        canvas.fill(p.x, p.y, p.w, p.h, NAVY, 203);
-        let edge = if self.side > 0 { p.x } else { p.x + p.w - 1 };
-        canvas.fill(edge, p.y, 1, p.h, accent, 240);
-        canvas.text(
-            p.x + 5 * s,
-            p.y + 4 * s,
-            text,
-            if selected { GOLD } else { ICE },
-        );
+        let left = self.plate.x + em / 3;
+        let baseline = self.plate.y + em;
+        title.draw(canvas, left, baseline, ink, canvas.halo);
+        if let Some(line) = detail {
+            line.draw(canvas, left, baseline + em, canvas.ink, canvas.halo);
+        }
     }
 }
 
-fn caption(text: &str, limit: usize) -> String {
-    let mut chars: Vec<_> = text
-        .trim()
-        .chars()
-        .take(limit + 1)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if chars.len() > limit {
-        chars.truncate(limit - 3);
-        chars.extend(['.'; 3]);
+fn coordinates(e: &Entity) -> Option<String> {
+    let d = &e.data;
+    let lat = d["latitude"].as_f64().or_else(|| d["lat"].as_f64())?;
+    let lon = d["longitude"].as_f64().or_else(|| d["lon"].as_f64())?;
+    if lat.abs() > 90. || lon.abs() > 180. {
+        return None;
     }
-    chars.into_iter().collect()
+    let ns = if lat < 0. { "S" } else { "N" };
+    let ew = if lon < 0. { "W" } else { "E" };
+    Some(format!("{:.2}°{ns}  {:.2}°{ew}", lat.abs(), lon.abs()))
+}
+
+fn evidence(e: &Entity) -> String {
+    let mut parts = Vec::new();
+    if !e.status.is_empty() {
+        parts.push(e.status.clone());
+    }
+    if let Some(c) = e.confidence {
+        parts.push(format!("{:.0}% confidence", 100. * c));
+    }
+    if let Some(location) = coordinates(e) {
+        parts.push(location);
+    }
+    parts.join("  ·  ")
 }
 
 fn place(
     canvas: &Canvas,
-    top: i32,
     placed: &[Callout],
-    x: i32,
-    y: i32,
-    text: &str,
+    cells: &HashSet<(i32, i32)>,
+    anchor: (i32, i32),
+    size: (i32, i32),
+    selected: bool,
 ) -> Option<Callout> {
-    let scale = canvas.scale;
-    let w = (9 * text.chars().count() as i32 + 9) * scale;
-    [-12, 12, 0, -26, 26]
-        .into_iter()
-        .flat_map(|dy| {
-            [1, -1]
-                .into_iter()
-                .map(move |side| Callout::new(x, y, w, side, dy * scale, scale))
-        })
-        .find(|c| c.plate.fits(canvas, top) && c.clear(placed, scale))
+    let em = canvas.em;
+    let outward = if anchor.0 < canvas.w / 2 { -1 } else { 1 };
+    let mut fallback = None;
+    for rise in [-em, em, 0, -2 * em, 2 * em, -3 * em, 3 * em] {
+        for side in [outward, -outward] {
+            let c = Callout::new(anchor, size, side, rise, em);
+            if !c.plate.fits(canvas) || !c.clear(placed, em) {
+                continue;
+            }
+            if !c.plate.covers_marker(cells, em) {
+                return Some(c);
+            }
+            if selected && fallback.is_none() {
+                fallback = Some(c);
+            }
+        }
+    }
+    fallback
+}
+
+fn caption(
+    canvas: &mut Canvas,
+    placed: &[Callout],
+    cells: &HashSet<(i32, i32)>,
+    anchor: (i32, i32),
+    label: &crate::scene::Label,
+    world: &World,
+) -> Option<Callout> {
+    let em = canvas.em;
+    let focus = world.selected.as_deref() == Some(&label.id);
+    let space = anchor.0.max(canvas.w - anchor.0);
+    // On narrow frames keep enough width for the title using the horizontal leader.
+    let rise = if space < 5 * em { 0 } else { em };
+    let available = (space - em - 3 * (em / 3) - rise * 2 / 3).min(22 * em);
+    let title = Line::fit(&label.text, em as f32, available)?;
+    let detail = world
+        .entities
+        .get(&label.id)
+        .filter(|_| focus)
+        .and_then(|e| Line::fit(&evidence(e), em as f32 * 0.8, i32::MAX))
+        .filter(|line| line.width <= available);
+    for line in detail.iter().map(Some).chain(std::iter::once(None)) {
+        let w = title.width.max(line.map_or(0, |l| l.width)) + 2 * (em / 3);
+        let h = em + em / 3 + if line.is_some() { em } else { 0 };
+        if let Some(c) = place(canvas, placed, cells, anchor, (w, h), focus) {
+            c.draw(canvas, &title, line, focus);
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn annotate(canvas: &mut Canvas, world: &World, scene: &Scene) -> Vec<Callout> {
+    let em = canvas.em;
+    let anchors: HashMap<_, _> = scene
+        .points
+        .iter()
+        .map(|(id, x, y)| (id, (*x, *y)))
+        .collect();
+    let cells = anchors
+        .values()
+        .map(|&(x, y)| (x as i32 / em, y as i32 / em))
+        .collect();
+    let selected = |id: &str| world.selected.as_deref() == Some(id);
+    let mut placed = Vec::new();
+    let budget =
+        ((canvas.w as i64 / em as i64) * (canvas.h as i64 / em as i64) / 100).clamp(1, 64) as usize;
+    for focus in [true, false] {
+        for label in scene.labels.iter().filter(|l| selected(&l.id) == focus) {
+            let (px, py) = anchors
+                .get(&label.id)
+                .copied()
+                .unwrap_or((label.x, label.y));
+            if !(0.0..canvas.w as f32).contains(&px) || !(0.0..canvas.h as f32).contains(&py) {
+                continue;
+            }
+            let anchor = (px.round() as i32, py.round() as i32);
+            if let Some(c) = caption(canvas, &placed, &cells, anchor, label, world) {
+                placed.push(c);
+            }
+            if placed.len() >= budget {
+                return placed;
+            }
+        }
+    }
+    placed
 }
 
 pub fn paint(pixels: &mut [u8], width: u32, height: u32, world: &World, scene: &Scene) {
@@ -196,44 +299,22 @@ pub fn paint(pixels: &mut [u8], width: u32, height: u32, world: &World, scene: &
     {
         return;
     }
-    let scale = (width / 640).min(height / 360).clamp(1, 4) as i32;
+    let (ink, halo) = if world.style.paper {
+        (GRAPHITE, WHITE)
+    } else {
+        (WHITE, GRAPHITE)
+    };
     let mut canvas = Canvas {
         pixels,
         w: width as i32,
         h: height as i32,
-        scale,
+        em: (height.min(width) / 45).clamp(13, 64) as i32,
+        ink,
+        halo,
+        accent: world.style.accent.map(srgb),
     };
-    let top = canvas.header(world);
-    let mut placed = Vec::new();
-    let anchors: HashMap<_, _> = scene
-        .points
-        .iter()
-        .map(|(id, x, y)| (id, (*x, *y)))
-        .collect();
-    let selected = |id: &str| world.selected.as_deref() == Some(id);
-    for focus in [true, false] {
-        for label in scene.labels.iter().filter(|l| selected(&l.id) == focus) {
-            let (px, py) = anchors
-                .get(&label.id)
-                .copied()
-                .unwrap_or((label.x, label.y));
-            if !(0.0..width as f32).contains(&px) || !(top as f32..height as f32).contains(&py) {
-                continue;
-            }
-            let (x, y) = (px.round() as i32, py.round() as i32);
-            // Leave room on the wider side for the margin, leader and plate padding.
-            let available = x.max(canvas.w - x) / scale;
-            let limit = ((available - 3 - 9 - 9) / 9).clamp(3, 32);
-            let text = caption(&label.text, limit as usize);
-            if text.is_empty() {
-                continue;
-            }
-            if let Some(callout) = place(&canvas, top, &placed, x, y, &text) {
-                callout.draw(&mut canvas, x, y, &text, focus);
-                placed.push(callout);
-            }
-        }
-    }
+    let placed = annotate(&mut canvas, world, scene);
+    canvas.clock(world.time, &placed);
 }
 
 #[cfg(test)]
@@ -268,8 +349,14 @@ mod tests {
         let mut pixels = vec![255; 320 * 160 * 4];
         paint(&mut pixels, 320, 160, &world, &scene);
         assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-        assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[..3] == GOLD));
-        assert_eq!(&pixels[(14 * 320 + 14) * 4..][..3], &CYAN);
+        assert!(pixels[..320 * 60 * 4].iter().all(|&v| v == 255));
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] == [255, 153, 85])
+        );
     }
 
     #[test]
@@ -278,15 +365,20 @@ mod tests {
             pixels: &mut [],
             w: 640,
             h: 360,
-            scale: 1,
+            em: 13,
+            ink: WHITE,
+            halo: GRAPHITE,
+            accent: WHITE,
         };
         let mut placed = vec![];
+        let cells = HashSet::new();
         for x in (100..500).step_by(5) {
-            if let Some(c) = place(&canvas, 36, &placed, x, 180, "STATION") {
+            if let Some(c) = place(&canvas, &placed, &cells, (x, 180), (65, 18), false) {
                 for other in &placed {
                     assert!(!c.plate.overlaps(other.plate, 0));
                     assert!(!c.plate.overlaps(other.leader, 0));
                     assert!(!other.plate.overlaps(c.leader, 0));
+                    assert!(!other.leader.overlaps(c.leader, 0));
                 }
                 placed.push(c);
             }
@@ -304,8 +396,33 @@ mod tests {
         let mut actual = expected.clone();
         paint(&mut expected, 80, 32, &world, &scene(&["B"]));
         paint(&mut actual, 80, 32, &world, &scene(&["A", "B"]));
-        assert!(expected.as_chunks::<4>().0.iter().any(|p| p[..3] == GOLD));
+        assert!(
+            expected
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] == [255, 153, 85])
+        );
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn centered_selection_can_use_a_horizontal_leader() {
+        let mut scene = scene(&["W"]);
+        scene.labels[0].x = 40.;
+        let world = World {
+            selected: Some("W".into()),
+            ..World::default()
+        };
+        let mut pixels = vec![0; 80 * 32 * 4];
+        paint(&mut pixels, 80, 32, &world, &scene);
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] == [255, 153, 85])
+        );
     }
 
     #[test]
@@ -318,7 +435,27 @@ mod tests {
     }
 
     #[test]
-    fn truncation_respects_character_boundaries() {
-        assert_eq!(caption("  αβγδεζη  ", 5), "αβ...");
+    fn only_explicit_valid_geography_is_shown() {
+        let mut e = Entity {
+            position: [0., 1., 0.],
+            ..Entity::default()
+        };
+        assert!(coordinates(&e).is_none());
+        e.data = serde_json::json!({"latitude":-12.25,"longitude":-100.});
+        assert_eq!(coordinates(&e).unwrap(), "12.25°S  100.00°W");
+        e.data = serde_json::json!({"lat":105,"lon":1});
+        assert!(coordinates(&e).is_none());
+    }
+
+    #[test]
+    fn no_static_hud_and_clock_only_in_lower_right() {
+        let mut pixels = vec![0; 320 * 160 * 4];
+        let mut world = World::default();
+        paint(&mut pixels, 320, 160, &world, &Scene::default());
+        assert!(pixels.iter().all(|&p| p == 0));
+        world.time = -15.25;
+        paint(&mut pixels, 320, 160, &world, &Scene::default());
+        assert!(pixels[..320 * 120 * 4].iter().all(|&p| p == 0));
+        assert!(pixels.iter().any(|&p| p > 0));
     }
 }

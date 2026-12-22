@@ -15,6 +15,19 @@ pub fn guide() -> Value {
         "artifact":holorune_core::guide(),
         "compose":crate::compose::guide(),
         "run":crate::operations::GUIDE,
+        "style":crate::style::GUIDE,
+        "project":crate::projection::GUIDE,
+        "case":crate::case::GUIDE,
+        "compare":"holo compare RESULT_DIRECTORY -o review.html [--title TITLE --before DATE --after DATE --credit CREDIT]. Run vision/cli.py compare on two authorized images first. The offline review exports annotations to a native run plan.",
+        "workspaces":{
+            "earth":"npm ci --prefix atlas; node atlas/serve.js WORLD.json. Loopback, remote tiles opt-in.",
+            "materials":"npm ci --prefix studio; node studio/render.mjs WORLD.json -o mesh.html",
+            "imagery":"uv run --project vision --locked vision/cli.py compare BEFORE AFTER --out DIRECTORY",
+            "models":"See perception/README.md for offline OCR, detection, semantic retrieval and research-only segmentation.",
+            "landscape":"See geovision/README.md for skyline matching and calibrated pose.",
+            "stereo":"See reconstruction/README.md for rectified stereo and the local PLY viewer.",
+            "instruments":"uv run instruments/earth.py orbit (or wind) emits a run plan."
+        },
         "frames":"holo frames NEW_DIR --times 0,1.5,3 [--width 1600 --height 900 --clean]. A single stored revision, PNGs and manifest.json, one GPU device. holo show --linked or holo capture --linked FILE.png for linked atlas + graph.",
         "path":crate::traversal::GUIDE,
         "nearby":crate::spatial::GUIDE,
@@ -51,6 +64,7 @@ pub fn describe_world(world: &World) -> Value {
     if let Some(d) = &world.density {
         value["density"] = d.summary();
     }
+    value["style"] = json!(world.style);
     value
 }
 

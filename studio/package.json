@@ -1,0 +1,9 @@
+{
+  "name": "holorune-studio",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test smoke.test.mjs" },
+  "dependencies": { "esbuild": "0.28.2", "three": "0.188.0" },
+  "devDependencies": { "playwright": "1.66.1" }
+}

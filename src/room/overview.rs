@@ -54,7 +54,7 @@ fn bins(camera: &Camera, size: [u32; 2], scale: f32) -> impl Fn(Vec3) -> Option<
     }
 }
 
-fn anchor(world: &World, e: &Entity) -> Option<Vec3> {
+pub(super) fn anchor(world: &World, e: &Entity) -> Option<Vec3> {
     if world.view != "graph" {
         return scene::observed_position(world, e).map(Vec3::from);
     }
@@ -75,11 +75,19 @@ fn backdrop(world: &World) -> bool {
 }
 
 pub(super) fn globe_camera(world: &World) -> bool {
-    world.atlas_density().is_some() || backdrop(world)
+    world.atlas_density().is_some() || backdrop(world) || unit_globe(world)
+}
+
+pub(super) fn unit_globe(world: &World) -> bool {
+    matches!(world.view.as_str(), "" | "atlas")
+        && world.entities.values().any(|e| {
+            e.kind == "globe" && !e.hidden && e.position == [0.; 3] && matches!(e.size, 0. | 1.)
+        })
 }
 
 fn overview(world: &World, size: [u32; 2], scale: f32) -> World {
     let mut out = World {
+        style: world.style,
         time: world.time,
         speed: world.speed,
         view: world.view.clone(),

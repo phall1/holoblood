@@ -2,6 +2,35 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn sloping_face_depth_matches_perspective_projection() {
+    let f = Frame::new(&Camera::default(), 800, 600, 0.);
+    let near = f.eye + f.forward - f.right * 0.25;
+    let far = f.eye + f.forward * 4. + f.right;
+    // These endpoints project symmetrically. The ray through screen center
+    // intersects the edge one fifth of the way along it in world space.
+    let mid = f.project(near.lerp(far, 0.2)).unwrap();
+    let interpolated = f.project(near).unwrap().lerp(f.project(far).unwrap(), 0.5);
+    assert!((mid.z - interpolated.z).abs() <= f32::EPSILON);
+    let flat = f.project(f.eye + f.forward * 2.).unwrap();
+    assert!(interpolated.z < flat.z);
+}
+
+#[test]
+fn dense_scenes_retain_the_earth_underlay() {
+    let mut w = single("globe", Value::Null);
+    let node = Entity {
+        kind: "node".into(),
+        position: [0., 0., 1.],
+        ..Default::default()
+    };
+    for i in 0..MAX_POINTS {
+        w.entities.insert(format!("n{i}"), node.clone());
+    }
+    let scene = build(&w, 400, 300);
+    assert!(scene.truncated && scene.earth.is_some());
+}
+
+#[test]
 fn budget_preserves_selected_and_omits_undrawn_anchors() {
     let mut w = single("node", Value::Null);
     let node = w.entities["a"].clone();
@@ -48,6 +77,11 @@ fn primitives_emit_finite_sorted_triangles() {
     for &kind in crate::model::KINDS {
         let w = single(kind, data.clone());
         let scene = build(&w, 1280, 720);
+        if kind == "globe" {
+            assert!(scene.earth.is_some());
+            assert!(scene.vertices.is_empty());
+            continue;
+        }
         assert!(!scene.vertices.is_empty(), "{kind}");
         assert_eq!(scene.vertices.len() % 3, 0);
         let mut depth = 3.;

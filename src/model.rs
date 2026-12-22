@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct World {
+    #[serde(skip_serializing_if = "crate::style::Style::is_default")]
+    pub style: crate::style::Style,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub density: Option<crate::density::Density>,
     pub revision: u64,
@@ -225,6 +227,7 @@ fn validate_entity(world: &World, id: &str, e: &Entity) -> Result<usize> {
 }
 
 fn validate_view(world: &World) -> Result<()> {
+    world.style.validate()?;
     let c = &world.camera;
     ensure!(
         coordinate(c.target) && c.yaw.is_finite() && c.pitch.is_finite(),

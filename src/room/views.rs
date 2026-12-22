@@ -31,6 +31,7 @@ fn project(base: &World, view: &str) -> Result<World> {
     let input = if view == "atlas" { &empty } else { base };
     let (mut next, _) = script::execute(input, code)?;
     next.revision = base.revision;
+    next.style = base.style;
     if view == "atlas" {
         restore_atlas(base, &mut next);
     }
@@ -74,6 +75,18 @@ fn restore_city(city: &mut Entity, style: &Entity) {
     }
 }
 
+pub(super) fn geographic(e: &Entity) -> bool {
+    e.data["geo"] == true
+        || e.data["geometry"]["type"] == "Point"
+        || (e.data["longitude"].is_number() && e.data["latitude"].is_number())
+}
+
+pub(super) fn center_earth(camera: &mut Camera, point: glam::Vec3) {
+    camera.target = [0.; 3];
+    camera.yaw = point.x.atan2(point.z);
+    camera.pitch = point.y.atan2(point.x.hypot(point.z));
+}
+
 impl Room {
     // Bring a selected earth location into sight when it is on the far side.
     // Keep the user's orbit for visible points and non-geographic entities.
@@ -86,7 +99,7 @@ impl Room {
         else {
             return;
         };
-        if e.hidden || e.data["geo"] != true {
+        if e.hidden || !geographic(e) || !matches!(self.world.view.as_str(), "" | "atlas") {
             return;
         }
         let Some(point) = crate::scene::observed_position(&self.world, e) else {
@@ -95,8 +108,7 @@ impl Room {
         let point = glam::Vec3::from(point);
         let camera = &mut self.world.camera;
         if camera.target == [0.; 3] && super::overview::behind_earth(camera, point) {
-            camera.yaw = point.x.atan2(point.z);
-            camera.pitch = point.y.atan2(point.x.hypot(point.z));
+            center_earth(camera, point);
         }
     }
 
@@ -125,6 +137,7 @@ impl Room {
     }
 
     pub(super) fn unlink(&mut self) {
+        self.transition = None;
         self.graph = None;
         self.graph_projection.take();
         self.graph_active = false;
@@ -134,6 +147,7 @@ impl Room {
     // Materialize the alternate layout once per revision. The stage copies
     // only time and selection from the atlas when preparing a frame.
     pub(super) fn link(&mut self) -> Result<()> {
+        self.transition = None;
         let mut graph = if let Some(base) = &self.meridian {
             let graph = project(base, "graph")?;
             if self.world.view != "atlas" && !self.world.view.is_empty() {
@@ -146,6 +160,7 @@ impl Room {
                     .take()
                     .filter(|id| atlas.entities.contains_key(id));
                 self.home = atlas.camera.clone();
+                self.kinds = super::filter::kinds(&atlas);
                 self.world = atlas;
             }
             graph
@@ -158,6 +173,7 @@ impl Room {
         self.world.view = "atlas".into();
         super::constrain_camera(&mut self.world);
         self.samples = sample_range(&self.world);
+        self.clock = super::clock::Basis::timeline(&self.world);
         self.orbit = None;
         self.graph_home = graph_camera(&graph);
         graph.camera.clone_from(&self.graph_home);
@@ -166,6 +182,7 @@ impl Room {
     }
 
     pub(super) fn switch_view(&mut self, view: &str) {
+        self.transition = None;
         if let Some(graph) = self.graph.take() {
             let selection = self.world.selected.clone();
             self.unlink();
@@ -175,6 +192,7 @@ impl Room {
                 self.home.clone_from(&self.graph_home);
             }
             self.world.selected = selection.filter(|id| self.world.entities.contains_key(id));
+            self.check_filter();
             return;
         }
         if self.world.view == view {
@@ -194,12 +212,15 @@ impl Room {
         next.time = self.world.time;
         next.speed = self.world.speed;
         self.samples = sample_range(&next);
+        self.clock = super::clock::Basis::timeline(&next);
+        self.kinds = super::filter::kinds(&next);
         self.home = next.camera.clone();
         self.orbit = None;
         self.cell = None;
         super::constrain_camera(&mut next);
         self.page = 0;
         self.world = next;
+        self.check_filter();
     }
 
     pub(super) fn refresh_view(&mut self, mut next: World) -> World {

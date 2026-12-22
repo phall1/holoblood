@@ -14,6 +14,56 @@ The viewer maps node names to positions and builds a second numeric program
 from `args` and `next` to draw the connections. Expand **Inspect the running
 programs** to download either curve, the latest patch or the wiring.
 
+## Compare two Earth observations
+
+Build `holo` with `cargo build --release --locked`. Use `target/release/holo`
+for the commands below if it is not on PATH. The [Aral Sea study](vision/README.md)
+includes the two NASA Earth Observatory images and reproducible comparison products.
+
+```sh
+holo compare vision/examples/aral/result -o aral.html --title "Aral Sea" \
+  --before "25 August 2000" --after "19 August 2014" \
+  --credit "NASA Earth Observatory · Terra MODIS"
+```
+
+Open `aral.html` offline. Drag the divider, zoom, switch to Changes and click
+an image point. Add a note and choose **Export case**. The downloaded file is
+a plan for a fresh session. **Report** saves the measurement details and notes.
+
+```sh
+holo -s aral run ~/Downloads/comparison.plan.json
+holo -s aral show
+echo '{"steps":[{"op":"case","input":{"action":"report","case":"comparison"}}]}' | holo -s aral run -
+```
+
+The pair has 148 inliers in 169 matches and a 0.41 px median registration
+error. Of 516,981 comparable pixels, 48,390 show strong differences and 47,769
+are uncertain. Clouds, annotations and registration error can all contribute.
+The case cites the originals by digest. Retain the originals and report;
+case JSON does not contain image bytes. The packager checks embedded PNGs
+against the report and recounts mask classes. Those checks detect mix-ups;
+they cannot authenticate the report's author.
+
+For another pair, use `uv run --project vision --locked vision/cli.py compare
+BEFORE AFTER --out NEW_DIRECTORY`, then `holo compare NEW_DIRECTORY -o review.html`.
+Only accepted registrations can be packaged. Use imagery you have permission to analyze.
+
+## Choose a workspace
+
+Run `holo describe workspaces` for entry points. These tools use local files;
+the browser and Python tools have separate dependency sets.
+
+| Investigation | Open |
+|---|---|
+| Navigate geography across scales | [Atlas](atlas/README.md) — local globe and cities, optional network tiles for streets, terrain, buildings and NASA imagery |
+| Inspect a mesh or terrain | [Studio](studio/README.md) — retained WebGL geometry, material lighting, shadows, section plane and PNG export |
+| Rank references and compare imagery | [Vision](vision/README.md) — SIFT correspondences, geometric rejection and aligned differences |
+| Search by meaning, read text and inspect detections | [Perception](perception/README.md) — local models downloaded separately; segmentation restricted to noncommercial research/evaluation |
+| Compare a skyline with terrain or fit a calibrated camera | [GeoVision](geovision/README.md) — candidate headings, ambiguity diagnostics and held-out control points |
+| Reconstruct a measured surface | [Stereo](reconstruction/README.md) — rectified pairs, disparity, PLY and world export; viewer also accepts Gaussian splats |
+| Inspect orbital predictions or wind reports | [Instruments](instruments/README.md) — SGP4 and NOAA METAR plans |
+| Explore documentary relationships alongside observations | [Maritime Observatory](maritime/README.md) — offline map, graph and temporal evidence |
+
 ## Build and investigate a world in one transaction
 
 From the repository root with `holo` on PATH and a new session name:
@@ -33,7 +83,15 @@ The nearest-neighbor results and voxel counts are separate analyses;
 neither establishes a relationship. The voxel mesh is a snapshot at its
 recorded time. Recompute it for another time using a new ID.
 
+The example hides the inferred voxel mesh after computing it so it doesn't
+cover the observations. Inspect `track-density` or use
+`world.patch("track-density",{hidden:false})` to show it.
+
 In Rune, press **L** to toggle linked views. They share selection and time.
+Use **/** to search, **F** to center the selection, **I** to hide the inspector,
+and **H** to toggle the chrome. **Connected** filters incoming and outgoing
+records. The native globe uses [NASA Earth Observatory imagery](src/earth/README.md)
+from July 2004. Credit NASA Earth Observatory when publishing captures.
 Dense overviews sample markers and links; query the full session for counts.
 `frames` uses one revision and one GPU device. Choose a new directory and
 check `manifest.json` for timestamps and truncation flags. If rendering
@@ -45,6 +103,24 @@ Rust callers deserialize `operations::Plan` and call `operations::run`.
 Use `create:true` only once, `expect` for optimistic concurrency and
 `dry_run:true` to preview changes. Each step sees earlier edits; validation,
 budget or revision failures discard the entire staged update.
+
+`style`, `project` and `case` are also available as PsychoScript
+`world.style`, `world.project` and `world.case`. For example:
+
+```json
+{"steps":[
+  {"op":"style","input":{"preset":"paper","accent":"#ae4014","marker_scale":1.25}},
+  {"op":"project","input":{"preset":"section","dimensions":2}},
+  {"op":"view","input":"graph"}
+]}
+```
+
+Use this on a session of earthquake points with longitude and `depth_km`.
+The receipt gives axis units, domains and omitted counts. Only complete,
+in-domain records get new graph coordinates. Others retain their previous
+positions and can still be visible. Use a dedicated session for the population
+being analyzed. Atlas positions are preserved. `holo describe case` details
+how to cite, dispute and review records and check for missing or changed evidence.
 
 ```sh
 echo '{"expect":0,"steps":[{"op":"path","input":{"from":"imo:9144782","max_hops":1}}]}' | holo -s baltic run -
@@ -359,4 +435,5 @@ regenerates the points and compares the full count grid with that asset.
 - Sessions store current and previous worlds together, with a file lock and atomic replacement. Use a trusted local directory; session JSON and PNGs are plaintext. Do not expose the process as a public service.
 - The Rust Psychoscript VM has no ambient I/O. Programs have a 256 KiB source cap, 2 million steps, a 3 s VM timeout, 64 MiB VM heap and 16 MiB cumulative host argument budget. Native calls, serialization and GPU work have separate costs.
 - A world is limited to 31 MiB of serialized interchange data, 100,000 entities and 500,000 geometry entries plus links combined. CPU projection budgets 16,384 anchors and 160,000 triangles. GPU compute adds up to 131,072 particles across 64 clouds. Check `viewport.truncated` before interpreting a dense visualization.
-- The renderer uses additive HDR, bloom and projected geometry. Dense transparent surfaces can obscure each other. Use the data query and evidence fields for quantitative decisions. The spherical basemap, orbital approximations and synthetic scenarios are for visualization.
+- Native wgpu depth-tests opaque geometry and composites transparent triangles back to front. Intersecting transparent surfaces can still sort incorrectly. The first globe uses a textured analytic sphere; additional globes use the legacy geometry path. Most native geometry is CPU-projected. Bloom and decorative flow are optional. The separate Canvas, WebGL and Rune hosts have their own display controls.
+- Treat scripts as trusted local code. The host budget applies after argument materialization; [PsychoScript #433](https://github.com/anomalyco/psychoscript/issues/433) describes a memory limit gap. Isolate untrusted processes externally.

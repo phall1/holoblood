@@ -1,3 +1,13 @@
+// Shared by the plot and its key. The dark midpoint keeps small marks legible.
+function markColor(t) {
+  const green = [37, 108, 96],
+    slate = [54, 70, 81],
+    copper = [179, 67, 24];
+  const [from, to] = t < 0.5 ? [green, slate] : [slate, copper];
+  const u = t < 0.5 ? t * 2 : t * 2 - 1;
+  return `rgb(${from.map((v, i) => Math.round(v + u * (to[i] - v)))})`;
+}
+
 function createStage(canvas, land, onPick) {
   const ctx = canvas.getContext("2d", { alpha: false });
   const earth = document.createElement("canvas");
@@ -6,7 +16,14 @@ function createStage(canvas, land, onPick) {
     rad = tau / 360;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   let w, h, dpr, cx, cy, scale, yaw, pitch, zoom, frame, cached;
-  let c, s, a, b, pending, drag, flight;
+  let c,
+    s,
+    a,
+    b,
+    pending,
+    drag,
+    flight,
+    hovered = -1;
   let px, py, depth, opacity, next;
   const heads = new Int32Array(128);
 
@@ -25,24 +42,7 @@ function createStage(canvas, land, onPick) {
   for (let lat = -75; lat <= 75; lat += 15)
     grid.push(Array.from({ length: 181 }, (_, i) => sphere([2 * i, lat])));
 
-  // A small sprite strip keeps gradients and glow out of the point loop.
-  const strip = document.createElement("canvas");
-  strip.width = 64 * 64;
-  strip.height = 64;
-  const ink = strip.getContext("2d");
-  for (let i = 0; i < 64; ++i) {
-    const t = i / 63,
-      x = i * 64 + 32;
-    const rgb = `${Math.round(60 + 195 * t)},${Math.round(233 - 53 * t)},${Math.round(255 - 182 * t)}`;
-    const g = ink.createRadialGradient(x, 32, 0, x, 32, 32);
-    g.addColorStop(0, "#ffffff");
-    g.addColorStop(0.22, `rgb(${rgb})`);
-    g.addColorStop(0.48, `rgb(${rgb})`);
-    g.addColorStop(0.51, `rgba(${rgb},.24)`);
-    g.addColorStop(1, `rgba(${rgb},0)`);
-    ink.fillStyle = g;
-    ink.fillRect(x - 32, 0, 64, 64);
-  }
+  const palette = Array.from({ length: 128 }, (_, i) => markColor(i / 127));
 
   function front([x, y, z]) {
     return (s * x + c * z) * a + b * y >= 0;
@@ -89,19 +89,13 @@ function createStage(canvas, land, onPick) {
     earth.width = canvas.width;
     earth.height = canvas.height;
     map.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const halo = map.createRadialGradient(cx, cy, scale, cx, cy, scale * 1.18);
-    halo.addColorStop(0, "#51dbff55");
-    halo.addColorStop(0.19, "#25bdec20");
-    halo.addColorStop(1, "#137fa600");
-    map.fillStyle = halo;
-    map.fillRect(0, 0, w, h);
     map.beginPath();
     map.arc(cx, cy, scale, 0, tau);
-    map.fillStyle = "#0c3045";
+    map.fillStyle = "#e4efef";
     map.fill();
-    map.fillStyle = "#246171";
-    map.strokeStyle = "#6bb9bb99";
-    map.lineWidth = 0.65;
+    map.fillStyle = "#bccab3";
+    map.strokeStyle = "#667e71";
+    map.lineWidth = 0.8;
     for (const poly of shores) {
       map.beginPath();
       for (const ring of poly) trace(ring, true);
@@ -110,26 +104,12 @@ function createStage(canvas, land, onPick) {
     }
     map.beginPath();
     for (const line of grid) trace(line, false);
-    map.strokeStyle = "#a1e7f437";
+    map.strokeStyle = "#45696240";
     map.stroke();
-    const light = map.createRadialGradient(
-      cx - scale * 0.38,
-      cy - scale * 0.48,
-      0,
-      cx,
-      cy,
-      scale,
-    );
-    light.addColorStop(0, "#59deff24");
-    light.addColorStop(0.75, "#02132568");
-    light.addColorStop(0.97, "#010c1a99");
-    light.addColorStop(1, "#54dfff55");
     map.beginPath();
     map.arc(cx, cy, scale, 0, tau);
-    map.fillStyle = light;
-    map.fill();
-    map.strokeStyle = "#93edffba";
-    map.lineWidth = 1.2;
+    map.strokeStyle = "#647e77";
+    map.lineWidth = 1;
     map.stroke();
   }
 
@@ -153,12 +133,33 @@ function createStage(canvas, land, onPick) {
       py[i] = cy - scale * (a * y[i] - b * back);
       const alpha = clamp(0.76 + 0.24 * d, 0.35, 1);
       opacity[i] = d < 0 ? alpha * (1 - globe) : alpha + (1 - alpha) * globe;
-      const bucket = clamp(Math.floor(64 + 36 * d), 0, 127);
+      // On the globe, keep larger events above clusters of small events.
+      const bucket =
+        globe === 1
+          ? Math.round(frame.radius[i] * 9)
+          : clamp(Math.floor(64 + 36 * d), 0, 127);
       next[i] = heads[bucket];
       heads[bucket] = i;
     }
   }
 
+  // Keep the highest-priority mark per screen cell without changing the data filter.
+  function declutter() {
+    const occupied = new Set();
+    const columns = Math.ceil(w / 12);
+    for (let k = heads.length - 1; k >= 0; --k) {
+      for (let i = heads[k]; i >= 0; i = next[i]) {
+        if (outside(i, 0)) continue;
+        const key = Math.floor(px[i] / 12) + columns * Math.floor(py[i] / 12);
+        if (occupied.has(key) && i !== frame.selected && i !== frame.pinned)
+          opacity[i] = 0;
+        occupied.add(key);
+      }
+    }
+  }
+  function outside(i, r) {
+    return px[i] < -r || px[i] > w + r || py[i] < -r || py[i] > h + r;
+  }
   function edgeVisible(i, j, fading) {
     if (!opacity[i] || !opacity[j]) return false;
     if (!frame.globe) return true;
@@ -175,32 +176,29 @@ function createStage(canvas, land, onPick) {
         ctx.moveTo(px[i], py[i]);
         ctx.lineTo(px[j], py[j]);
       }
-      ctx.strokeStyle = highlight ? "#ffda91c4" : "#87dcfb40";
+      ctx.strokeStyle = highlight ? "#914522" : "#46645c55";
       ctx.lineWidth = highlight ? 1.5 : 0.85;
       ctx.stroke();
     }
   }
 
+  function marker(i) {
+    const r = frame.radius[i];
+    if (!opacity[i] || outside(i, r)) return;
+    ctx.globalAlpha = opacity[i];
+    ctx.beginPath();
+    ctx.arc(px[i], py[i], r, 0, tau);
+    ctx.fillStyle = palette[Math.round(frame.tone[i] * 127)];
+    ctx.fill();
+    if (r > 2) {
+      ctx.strokeStyle = "#fffef9";
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
+  }
   function markers() {
     for (const head of heads) {
-      for (let i = head; i >= 0; i = next[i]) {
-        const x = px[i],
-          y = py[i],
-          r = frame.radius[i] * 2;
-        if (x < -r || x > w + r || y < -r || y > h + r) continue;
-        ctx.globalAlpha = opacity[i];
-        ctx.drawImage(
-          strip,
-          Math.round(frame.tone[i] * 63) * 64,
-          0,
-          64,
-          64,
-          x - r,
-          y - r,
-          2 * r,
-          2 * r,
-        );
-      }
+      for (let i = head; i >= 0; i = next[i]) marker(i);
     }
     ctx.globalAlpha = 1;
   }
@@ -222,35 +220,38 @@ function createStage(canvas, land, onPick) {
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(len * u, len * v);
-      ctx.strokeStyle = ctx.fillStyle = ["#7ae4ef", "#adbacf", "#ffd08c"][i];
+      ctx.strokeStyle = ctx.fillStyle = ["#23594d", "#414557", "#914522"][i];
       ctx.stroke();
       ctx.fillText(name, len * u + 4, len * v + (v > 0 ? 8 : -8), w * 0.28);
     });
     ctx.restore();
   }
 
-  function selection(i) {
-    if (!opacity[i]) return;
+  function selection(i, pinned, label) {
+    if (!opacity[i] || outside(i, 0)) return;
+    marker(i);
     const x = px[i],
       y = py[i],
       r = frame.radius[i] + 5;
-    if (x < 0 || x > w || y < 0 || y > h) return;
+    ctx.globalAlpha = 1;
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, tau);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "#fff2cc";
+    if (pinned) ctx.rect(x - r, y - r, 2 * r, 2 * r);
+    else ctx.arc(x, y, r, 0, tau);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "#fffef9";
     ctx.stroke();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = pinned ? "#914522" : "#222529";
+    ctx.stroke();
+    if (!label) return;
     const text = frame.labels[i];
-    if (!text) return;
     ctx.font = "600 12px system-ui";
     const width = Math.min(w - 16, ctx.measureText(text).width + 20);
     const left = clamp(x - width / 2, 8, w - 8 - width);
     const top = y > r + 42 ? y - r - 34 : y + r + 8;
-    ctx.fillStyle = "#04121ff2";
+    ctx.fillStyle = "#222529";
     ctx.fillRect(left, top, width, 26);
-    ctx.fillStyle = "#ffd68d";
-    ctx.fillRect(left, top, 2, 26);
-    ctx.fillStyle = "#f2fbff";
+    ctx.fillStyle = "#fffef9";
     ctx.fillText(text, left + 10, top + 17, width - 20);
   }
 
@@ -264,9 +265,9 @@ function createStage(canvas, land, onPick) {
       }
     }
     markers();
-    if (depth[frame.selected] < 0) ctx.globalAlpha = 1 - frame.globe;
-    selection(frame.selected);
-    ctx.globalAlpha = 1;
+    selection(frame.pinned, true, false);
+    selection(frame.selected, false, !opacity[hovered]);
+    if (opacity[hovered]) selection(hovered, false, true);
   }
 
   function draw(value) {
@@ -276,8 +277,8 @@ function createStage(canvas, land, onPick) {
     s = Math.sin(yaw);
     a = Math.cos(pitch);
     b = Math.sin(pitch);
-    scale = Math.min(w, h) * (0.35 + 0.058 * frame.globe) * zoom;
-    ctx.fillStyle = "#061019";
+    scale = Math.min(w, h) * (0.35 + 0.11 * frame.globe) * zoom;
+    ctx.fillStyle = "#fffef9";
     ctx.fillRect(0, 0, w, h);
     if (frame.globe > 0) {
       const key = `${yaw}/${pitch}/${scale}`;
@@ -291,6 +292,7 @@ function createStage(canvas, land, onPick) {
     }
     if (frame.globe < 1) axes();
     project();
+    if (frame.declutter) declutter();
     overlay();
   }
 
@@ -320,7 +322,7 @@ function createStage(canvas, land, onPick) {
     zoom = 1;
     draw(frame);
   }
-  function focus(i) {
+  function focus(i, initial = false) {
     if (!frame?.globe || !Number.isFinite(frame.x[i])) return;
     cancelAnimationFrame(flight);
     const { x, y, z } = frame;
@@ -330,7 +332,8 @@ function createStage(canvas, land, onPick) {
     const delta = Math.atan2(x[i], z[i]) - lon;
     const dx = Math.atan2(Math.sin(delta), Math.cos(delta));
     const dy = Math.atan2(y[i], Math.hypot(x[i], z[i])) - lat;
-    const instant = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const instant =
+      initial || matchMedia("(prefers-reduced-motion: reduce)").matches;
     function rotate(now) {
       const t = instant ? 1 : clamp((now - start) / 480, 0, 1);
       const ease = t * t * (3 - 2 * t);
@@ -339,10 +342,11 @@ function createStage(canvas, land, onPick) {
       draw(frame);
       if (t < 1) flight = requestAnimationFrame(rotate);
     }
-    flight = requestAnimationFrame(rotate);
+    if (instant) rotate(start);
+    else flight = requestAnimationFrame(rotate);
   }
   function pick(x, y) {
-    if (!px) return;
+    if (!px) return -1;
     let best = Infinity,
       hit = -1;
     for (let i = 0; i < px.length; ++i) {
@@ -355,18 +359,48 @@ function createStage(canvas, land, onPick) {
         hit = i;
       }
     }
-    onPick(hit);
+    return hit;
   }
+  function hover(i) {
+    if (hovered === i) return;
+    hovered = i;
+    canvas.style.cursor = i < 0 ? "grab" : "pointer";
+    redraw();
+  }
+  function magnify(factor) {
+    hover(-1);
+    zoom = clamp(zoom * factor, 0.45, 5);
+    redraw();
+  }
+  canvas.addEventListener("keydown", (e) => {
+    const movement = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, 1],
+      ArrowDown: [0, -1],
+    }[e.key];
+    if (!movement) return;
+    e.preventDefault();
+    cancelAnimationFrame(flight);
+    hover(-1);
+    yaw += (movement[0] * rad * 10) / zoom;
+    pitch = clamp(pitch + (movement[1] * rad * 10) / zoom, -tau / 4, tau / 4);
+    redraw();
+  });
+  canvas.addEventListener("pointerleave", () => hover(-1));
   canvas.style.touchAction = "none";
   canvas.style.cursor = "grab";
   canvas.addEventListener("pointerdown", (e) => {
     if (!e.isPrimary || e.button !== 0) return;
+    hover(-1);
     cancelAnimationFrame(flight);
     canvas.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw, pitch };
     canvas.style.cursor = "grabbing";
   });
   canvas.addEventListener("pointermove", (e) => {
+    if (!drag && e.pointerType === "mouse")
+      return hover(pick(e.offsetX, e.offsetY));
     if (drag?.id !== e.pointerId) return;
     const dx = e.clientX - drag.x,
       dy = e.clientY - drag.y;
@@ -377,7 +411,8 @@ function createStage(canvas, land, onPick) {
     redraw();
   });
   canvas.addEventListener("pointerup", (e) => {
-    if (drag?.id === e.pointerId && !drag.moved) pick(e.offsetX, e.offsetY);
+    if (drag?.id === e.pointerId && !drag.moved)
+      onPick(pick(e.offsetX, e.offsetY));
   });
   canvas.addEventListener("lostpointercapture", () => {
     drag = null;
@@ -387,17 +422,18 @@ function createStage(canvas, land, onPick) {
     "wheel",
     (e) => {
       e.preventDefault();
-      zoom = clamp(
-        zoom * Math.exp(-e.deltaY * (e.deltaMode ? 0.04 : 0.0015)),
-        0.45,
-        5,
-      );
-      redraw();
+      magnify(Math.exp(-e.deltaY * (e.deltaMode ? 0.04 : 0.0015)));
     },
     { passive: false },
   );
   reset();
   resize();
   new ResizeObserver(resize).observe(canvas);
-  return { draw, reset, focus, png: () => canvas.toDataURL("image/png") };
+  return {
+    draw,
+    reset,
+    focus,
+    magnify,
+    png: () => canvas.toDataURL("image/png"),
+  };
 }

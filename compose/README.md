@@ -16,6 +16,14 @@ to one turn with radius proportional to magnitude. The 928 records are a frozen
 14-day extract of the [USGS M2.5+ feed](https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_month.geojson)
 ending 2026-12-20 03:35:32 UTC. The page reports the source and cutoff.
 
+Hover over a mark to preview it or select it to inspect the row. With the
+plot focused, use the arrow keys to rotate and the **−** and **+** buttons
+to zoom. **Compare** pins the current row; select another to compare fields
+side by side across views. A square marks the pinned row and a circle marks
+the selection. When the recipe includes links, the inspector lists matching
+neighbors. **Reduce overlap** keeps one mark per 12-pixel cell plus the
+selection and pin, leaving the record count and filters unchanged.
+
 ## Authoring
 
 Start with the `example` in `holo describe compose`. Use inline `rows` or pass
@@ -33,7 +41,7 @@ displayed verbatim. Include provenance, units and the meaning of color and size.
 - Give each of 1–8 views a unique `name` and either `globe` (longitude and
   latitude field names in degrees) or `xyz` (three expressions). Aim for
   coordinates near ±1. `axes` labels positive X, Y, Z. Override `radius`
-  (1–14 pixels) or `tone` (0 cyan to 1 amber) with expressions.
+  (1–14 pixels) or `tone` (0 green, 0.5 slate, 1 copper) with expressions.
 - Expressions are numbers, numeric field names, `["unit","field"]` (min/max
   scaled to ±1, constant maps to zero), or prefix operations from
   `holo describe artifact`, e.g. `["sin",["mul",["time"],6.2831853]]`.

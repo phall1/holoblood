@@ -33,16 +33,18 @@ required-features = ["cli"]
 
 [features]
 default = ["cli"]
-cli = ["renderer", "dep:clap", "dep:psychoscript", "dep:rune", "dep:png"]
+cli = ["renderer", "dep:clap", "dep:psychoscript", "dep:rune", "dep:sha2", "dep:png"]
 renderer = [
-    "dep:anyhow", "dep:base64", "dep:bytemuck", "dep:flate2", "dep:font8x8",
+    "dep:anyhow", "dep:base64", "dep:bytemuck", "dep:flate2", "dep:ab_glyph", "dep:jpeg-decoder",
     "dep:glam", "dep:pollster", "dep:serde", "dep:serde_json", "dep:wgpu",
 ]
 
 [dependencies]
 holorune-core = { path = "engine" }
+sha2 = { version = "0.10", optional = true }
 base64 = { version = "0.22", optional = true }
-font8x8 = { version = "0.3", optional = true }
+ab_glyph = { version = "0.2", optional = true }
+jpeg-decoder = { version = "0.3", default-features = false, optional = true }
 anyhow = { version = "1", optional = true }
 serde = { version = "1", features = ["derive", "rc"], optional = true }
 flate2 = { version = "1", optional = true }

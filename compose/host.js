@@ -14,6 +14,35 @@ function extent(rows, field) {
   const values = rows.map((row) => row[field]);
   return [Math.min(...values), Math.max(...values)];
 }
+function keyStep(t, value, sized) {
+  const dot = element("i", "");
+  dot.style.width = dot.style.height = `${sized ? 4 + 12 * t : 10}px`;
+  dot.style.background = markColor(t);
+  return [dot, String(Number(value.toPrecision(6)))];
+}
+function customTone(tone) {
+  const order = Array.isArray(tone) && tone[0] === "u";
+  const steps = typeof tone === "number" ? [tone] : [0, 0.5, 1];
+  return [
+    order ? "Sample order" : "Tone",
+    ...steps.flatMap((t) => keyStep(t, t, false)),
+  ];
+}
+function showKey(view, metric, lo, hi) {
+  const key = el("key");
+  key.replaceChildren();
+  if (view.tone != null) {
+    key.append(...customTone(view.tone));
+    if (metric && view.radius == null) key.append(`Size: ${metric}`);
+  } else if (metric) {
+    key.append(metric);
+    const steps = lo === hi ? [0.3] : [0, 0.5, 1];
+    for (const t of steps)
+      key.append(...keyStep(t, lo + t * (hi - lo), view.radius == null));
+  }
+  if (Array.isArray(view.radius)) key.append("Radius: 1–14 px");
+  key.hidden = !key.hasChildNodes();
+}
 function channels(engine, t, n, names) {
   engine.sample(t, "{}", false);
   const result = {};
@@ -47,6 +76,9 @@ async function boot(data, wasm, land) {
   const animated = programs.map((p) => p.includes('"op":"time"'));
   const { rows, views, metric, clock } = spec;
   const labels = rows.map((row) => row[spec.label]);
+  const captions = rows.map((row, i) =>
+    metric ? `${labels[i]} · ${row[metric]}` : labels[i],
+  );
   const searchable = rows.map((row) =>
     Object.values(row).join(" ").toLowerCase(),
   );
@@ -57,6 +89,7 @@ async function boot(data, wasm, land) {
   );
   const size = color.map((v) => 2 + 6 * v);
   let selected = color.indexOf(Math.max(...color)),
+    pinned = -1,
     current = 0,
     position = 1;
   let frame,
@@ -71,7 +104,15 @@ async function boot(data, wasm, land) {
     el(id).textContent = spec[id];
   const stage = createStage(el("stage"), land, select);
   function redraw() {
-    stage.draw({ ...frame, visible, selected, labels, links: edges });
+    stage.draw({
+      ...frame,
+      visible,
+      selected,
+      pinned,
+      labels: captions,
+      links: edges,
+      declutter: el("declutter").checked,
+    });
   }
   function select(index) {
     if (!visible[index]) return;
@@ -79,17 +120,66 @@ async function boot(data, wasm, land) {
     inspect();
     redraw();
   }
+  function compare() {
+    const comparing = pinned >= 0 && pinned !== selected;
+    el("pin").textContent = pinned < 0 ? "Compare" : "Unpin";
+    el("pin").setAttribute("aria-pressed", String(pinned >= 0));
+    const note = comparing
+      ? "□ Pinned: "
+      : "Choose another record to compare with ";
+    const filtered = visible[pinned] ? "" : " · filtered";
+    el("pinned").textContent =
+      pinned < 0 ? "" : note + labels[pinned] + filtered;
+    fields(comparing);
+  }
+  function fields(comparing) {
+    const detail = el("detail");
+    detail.classList.toggle("compare", comparing);
+    detail.replaceChildren();
+    const columns = comparing ? [selected, pinned] : [selected];
+    if (comparing)
+      detail.append(
+        element("dt", "Field"),
+        element("dd", "Selected"),
+        element("dd", "Pinned"),
+      );
+    const keys = new Set(columns.flatMap((i) => Object.keys(rows[i])));
+    for (const k of keys) {
+      detail.append(element("dt", k));
+      for (const i of columns) {
+        const v = Object.hasOwn(rows[i], k) ? rows[i][k] : null;
+        detail.append(element("dd", String(v ?? "—")));
+      }
+    }
+  }
+  function related() {
+    const neighbors = new Set();
+    for (const [i, j] of edges) {
+      if (i === selected && visible[j]) neighbors.add(j);
+      if (j === selected && visible[i]) neighbors.add(i);
+    }
+    neighbors.delete(selected);
+    const links = el("related");
+    links.hidden = !neighbors.size;
+    links.replaceChildren();
+    for (const i of neighbors) {
+      const button = element("button", labels[i]);
+      button.onclick = () => {
+        select(i);
+        stage.focus(i);
+        el("selected").focus({ preventScroll: true });
+      };
+      links.append(button);
+    }
+  }
   function inspect() {
     const active = visible[selected];
     el("focus").disabled = !active || !views[current].globe;
     el("selected").textContent =
       labels[selected] + (active ? "" : " · filtered");
-    el("detail").replaceChildren(
-      ...Object.entries(rows[selected]).flatMap(([k, v]) => [
-        element("dt", k),
-        element("dd", v === null ? "—" : String(v)),
-      ]),
-    );
+    el("focus").hidden = !views[current].globe;
+    compare();
+    if (edges.length) related();
     for (const b of el("records").querySelectorAll("button"))
       b.setAttribute(
         "aria-pressed",
@@ -124,7 +214,14 @@ async function boot(data, wasm, land) {
         const b = element("button", "");
         b.append(
           element("span", labels[i]),
-          element("small", String(rows[i][metric || spec.id])),
+          element(
+            "small",
+            metric
+              ? String(rows[i][metric])
+              : rows[i][spec.id] === labels[i]
+                ? ""
+                : rows[i][spec.id],
+          ),
         );
         b.dataset.index = i;
         b.setAttribute("aria-pressed", String(i === selected));
@@ -171,6 +268,8 @@ async function boot(data, wasm, land) {
     cancelAnimationFrame(transition);
     if (views[current].globe && !views[index].globe) stage.reset();
     current = index;
+    showKey(views[index], metric, lo, hi);
+    el("focus").hidden = !views[index].globe;
     el("focus").disabled = !views[index].globe || !visible[selected];
     el("status").textContent = "";
     for (const [i, b] of Array.from(el("views").children).entries())
@@ -180,11 +279,12 @@ async function boot(data, wasm, land) {
     const instant =
       !from || matchMedia("(prefers-reduced-motion: reduce)").matches;
     function morph(now) {
-      const u = instant ? 1 : Math.min(1, Math.max(0, (now - begin) / 800));
+      const u = instant ? 1 : Math.min(1, Math.max(0, (now - begin) / 360));
       frame = blend(from, target, u * u * (3 - 2 * u));
       redraw();
       if (u < 1) transition = requestAnimationFrame(morph);
-      else if (visible[selected] && views[index].globe) stage.focus(selected);
+      else if (visible[selected] && views[index].globe)
+        stage.focus(selected, !from);
     }
     morph(begin);
   }
@@ -234,6 +334,14 @@ async function boot(data, wasm, land) {
     redraw();
   };
   el("reset").onclick = () => stage.reset();
+  el("in").onclick = () => stage.magnify(1.25);
+  el("out").onclick = () => stage.magnify(0.8);
+  el("declutter").onchange = redraw;
+  el("pin").onclick = () => {
+    pinned = pinned < 0 ? selected : -1;
+    compare();
+    redraw();
+  };
   el("focus").onclick = () => stage.focus(selected);
   el("save").onclick = () => {
     const a = element("a", "");
