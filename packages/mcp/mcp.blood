@@ -74,7 +74,7 @@ priv fn initialize(requested: str) -> val.Value {
     val.object([
         ("protocolVersion", val.str(if known { requested } else { "2025-11-25" })),
         ("capabilities", val.object([("tools", val.object([]))])),
-        ("serverInfo", val.object([("name", val.str("holorune")), ("version", val.str("0.1.0"))])),
+        ("serverInfo", val.object([("name", val.str("holoblood")), ("version", val.str("0.1.0"))])),
     ])
 }
 

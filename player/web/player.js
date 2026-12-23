@@ -1,4 +1,4 @@
-// Plays one holorune.world/1 file. Any page can hold the player:
+// Plays one holoblood.world/1 file. Any page can hold the player:
 //   <script src="PLAYER/gpu.js"></script><script src="PLAYER/player.js" data-src="NAME.json"></script>
 // Without data-src the file is the page's own ?src=NAME.json. Everything about the world itself,
 // its clock and camera included, lives in player.wasm; this handles files, input and labels.

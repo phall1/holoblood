@@ -1,6 +1,8 @@
 namespace api
 
-pub const FORMAT: str = "holorune.world/1"
+pub const FORMAT: str = "holoblood.world/1"
+/// The project's first name, in files exported under it. They are the same otherwise.
+pub const FIRST_FORMAT: str = "holorune.world/1"
 
 /// The world for agents: layer metadata without copying a full binary grid.
 pub fn describe_world(w: world.World) -> val.Value { script.describe_world(w) }

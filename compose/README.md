@@ -55,7 +55,7 @@ request limit). Set `html` to receive the page as an embedded resource.
 **Recipe** downloads the complete input with samples expanded; **View .holo**
 downloads the active numeric program for `holo eval` or further edits.
 **Save PNG** captures the canvas. Rendering uses Canvas2D and the bundled
-HoloRune WebAssembly runtime. No server, CDN, or API key is required.
+HoloBlood WebAssembly runtime. No server, CDN, or API key is required.
 
 To test both exports with `playwright-core` and Chromium installed, run
 `node compose/check.cjs seismic.html harmonics.html`. Set `CHROMIUM` to

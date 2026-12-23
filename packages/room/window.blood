@@ -144,7 +144,7 @@ priv fn enter(root: str, name: str, linked: bool) -> Screen needs { real.Libm, s
 
 priv fn open_live(root: str, name: str, linked: bool) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
     let s = enter(root, name, linked)?
-    let sh = ui.Window.open(WIDTH, HEIGHT, "Holorune", .Dark, .Standard { min_w_pt: 920.0, min_h_pt: 600.0 })
+    let sh = ui.Window.open(WIDTH, HEIGHT, "HoloBlood", .Dark, .Standard { min_w_pt: 920.0, min_h_pt: 600.0 })
     val.ensure(sh.is_open(), "cannot open a window")?
     defer sh.close()
     let updates: std.sync.Channel<Option<world.World>> = std.sync.Channel.new(1)
@@ -180,7 +180,7 @@ priv fn ensure_new(file: str) needs { std.sys.Fs } fails { val.Fail } {
 
 /// Draws `s` offscreen into a PNG, at the session's stored time.
 priv fn picture(mut s: Screen, file: str) needs { gpu.Metal, real.Libm, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
-    let sh = ui.Window.open(WIDTH, HEIGHT, "Holorune", .Dark, .Headless {})
+    let sh = ui.Window.open(WIDTH, HEIGHT, "HoloBlood", .Dark, .Headless {})
     val.ensure(sh.is_open(), "cannot draw without a GPU")?
     defer sh.close()
     let easel = Easel {}

@@ -1,4 +1,4 @@
-import init, { Runtime } from "./holorune.js";
+import init, { Runtime } from "./holoblood.js";
 
 let ready;
 function encode(value) {

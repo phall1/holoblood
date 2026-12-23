@@ -1,4 +1,4 @@
-# HoloRune program version 1
+# HoloBlood program version 1
 
 A `.holo` file is UTF-8 JSON. The interpreter accepts numeric operations only.
 Programs have no filesystem, network, process, device or wall-clock access.

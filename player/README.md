@@ -1,6 +1,6 @@
-# HoloRune player
+# HoloBlood player
 
-Plays `holorune.world/1` files in a browser. The file is the artifact; one copy
+Plays `holoblood.world/1` files in a browser. The file is the artifact; one copy
 of the player serves any number of them.
 
 ```html

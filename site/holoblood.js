@@ -115,10 +115,10 @@ async function open(source) {
 }
 
 let opening;
-/** Starts from `{ module_or_path }`, by default `holorune_bg.wasm` beside this file. */
+/** Starts from `{ module_or_path }`, by default `holoblood_bg.wasm` beside this file. */
 export default function init(options = {}) {
   if (wasm) return Promise.resolve(wasm);
-  opening ??= open(options.module_or_path ?? new URL("holorune_bg.wasm", import.meta.url)).then(start);
+  opening ??= open(options.module_or_path ?? new URL("holoblood_bg.wasm", import.meta.url)).then(start);
   opening.catch(() => (opening = undefined));
   return opening;
 }

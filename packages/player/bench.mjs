@@ -10,7 +10,7 @@ const soup = Array.from({ length: 1000 }, (_, f) => face(f)).flat()
 const meshes = (data) => Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`m${i}`, { kind: 'mesh', label: `m${i}`, color: '#20ddff', data: { points: soup, ...data(i) } }]))
 const slide = (i) => ({ keyframes: [{ time: 0, position: [i / 50 - 1, 0, 0], ease: 'smooth' }, { time: 2, position: [1 - i / 50, 0.5, 0], color: '#ff8030' }] })
 const morph = () => ({ keyframes: [{ time: 0, points: soup }, { time: 2, points: soup.map(([x, y, z]) => [y, x, z + 0.1]) }] })
-const file = (entities) => Buffer.from(JSON.stringify({ format: 'holorune.world/1', world: { speed: 1, entities } }))
+const file = (entities) => Buffer.from(JSON.stringify({ format: 'holoblood.world/1', world: { speed: 1, entities } }))
 const files = {
   'bubble-sort': readFileSync(`${root}player/web/bubble-sort.json`),
   bridge: readFileSync(`${root}player/web/bridge.json`),

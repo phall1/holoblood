@@ -1,4 +1,4 @@
-/// Keyframe sampling: the cases HoloRune's `motion` pins, then a check against a plain scan.
+/// Keyframe sampling: the cases HoloBlood's `motion` pins, then a check against a plain scan.
 namespace player
 
 priv fn motion(keys: str) -> Motion fails { Stop } {

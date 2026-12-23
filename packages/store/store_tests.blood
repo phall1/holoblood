@@ -53,9 +53,9 @@ test "a crash leftover is replaced and the cursor sees each commit once" {
         let dir = std.test.TempDir.with_prefix("holo-store")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = Store.new(dir.path())
-        std.sys.Fs.write(dir.join(".holorune.pending"), b"{\"torn\":")?
+        std.sys.Fs.write(dir.join(".holoblood.pending"), b"{\"torn\":")?
         s.create("a", world.World {})?
-        assert !std.sys.Fs.exists(dir.join(".holorune.pending"))?
+        assert !std.sys.Fs.exists(dir.join(".holoblood.pending"))?
         let c = Cursor {}
         assert c.read(s, "a")?.is_some() && c.read(s, "a")?.is_none()
         let _ = s.commit("a", 0, at(1.0))?

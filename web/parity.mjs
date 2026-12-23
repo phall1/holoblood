@@ -2,11 +2,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { initSync } from "../site/holorune.js";
+import { initSync } from "../site/holoblood.js";
 import { createRuntime } from "../site/runtime.js";
 import { compare,dependencies,wiring } from "../site/diagram.js";
 
-initSync({module: readFileSync(new URL("../site/holorune_bg.wasm",import.meta.url))});
+initSync({module: readFileSync(new URL("../site/holoblood_bg.wasm",import.meta.url))});
 const binary = process.env.HOLO || "./build/holo";
 let runtime;
 for (const name of ["orbit","bloom","resonance","portrait","feedback"]) {

@@ -1,7 +1,9 @@
 /// What a case node stores, and the rules it keeps when another program has edited the file.
 namespace evidence_case
 
-const OWNER: str = "holorune.case/1"
+const OWNER: str = "holoblood.case/1"
+/// The project's first name, in cases saved under it.
+const FIRST_OWNER: str = "holorune.case/1"
 const LAST_SECOND: i64 = 8_640_000_000_000
 const RECORD_BYTES: u64 = 262_144
 
@@ -230,7 +232,7 @@ priv fn hex16(n: u64) -> str {
     s
 }
 
-priv fn owned(e: world.Entity) -> bool { (e.data.str_of("owner") ?? "") == OWNER }
+priv fn owned(e: world.Entity) -> bool { (e.data.str_of("owner") ?? "") == OWNER || (e.data.str_of("owner") ?? "") == FIRST_OWNER }
 
 priv fn snapshot(e: world.Entity) -> Snapshot {
     let reference: Option<str> = .None

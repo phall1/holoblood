@@ -27,7 +27,8 @@ priv fn branch(s: store.Store, name: str, dest: str, from: Option<str>) -> val.V
 
 priv fn import(s: store.Store, name: str, file: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
     let data = val.parse(input.read(file)?)?
-    val.ensure((data.str_of("format") ?? "") == api.FORMAT, "unsupported world format")?
+    let format = data.str_of("format") ?? ""
+    val.ensure(format == api.FORMAT || format == api.FIRST_FORMAT, "unsupported world format")?
     s.create(name, world.World.from_value(data.get("world") ?? val.Value.Null)?)?
     summary(name, s.load(name)?)
 }

@@ -5,7 +5,7 @@ namespace player
 priv const SQUARE: str = "{\"kind\":\"mesh\",\"label\":\"square\",\"data\":{\"points\":[[-1,-1,0],[1,-1,0],[1,1,0],[-1,-1,0],[1,1,0],[-1,1,0]],\"keyframes\":[{\"time\":0,\"position\":[0,0,0]},{\"time\":2,\"position\":[1,0,0]}]}}"
 
 priv fn playing(entities: str) -> Player fails { Unplayable } {
-    Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"speed\":1,\"camera\":{\"pitch\":0,\"distance\":4},\"entities\":{$entities}}}")?
+    Player.open("{\"format\":\"holoblood.world/1\",\"world\":{\"speed\":1,\"camera\":{\"pitch\":0,\"distance\":4},\"entities\":{$entities}}}")?
 }
 
 priv fn square() -> Player fails { Unplayable } { playing("\"a\":$SQUARE")? }
@@ -114,7 +114,7 @@ test "a viewer can turn and zoom a camera the file moves" {
 
 priv fn slider(time: str, first: str, last: str) -> (Span, f64) fails { Unplayable } {
     let keys = "[{\"time\":$first,\"size\":1},{\"time\":$last,\"size\":2}]"
-    let p = Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"speed\":1,\"time\":$time,\"entities\":{\"a\":{\"kind\":\"path\",\"data\":{\"points\":[[0,0,0]],\"keyframes\":$keys}}}}}")?
+    let p = Player.open("{\"format\":\"holoblood.world/1\",\"world\":{\"speed\":1,\"time\":$time,\"entities\":{\"a\":{\"kind\":\"path\",\"data\":{\"points\":[[0,0,0]],\"keyframes\":$keys}}}}}")?
     (p.span, p.time)
 }
 
@@ -127,7 +127,7 @@ test "the slider covers the keys and a short lead-in, but not the years before a
 }
 
 test "zooming keeps a camera the file points straight down" {
-    let p = Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"camera\":{\"pitch\":2.5},\"entities\":{}}}")?
+    let p = Player.open("{\"format\":\"holoblood.world/1\",\"world\":{\"camera\":{\"pitch\":2.5},\"entities\":{}}}")?
     p.zoom(0.1)
     assert p.camera_now().pitch == 2.5
     p.orbit(0.0, 1.0)

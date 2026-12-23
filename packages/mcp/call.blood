@@ -209,7 +209,7 @@ priv fn composition(recipe: val.Value, html: bool) -> val.Value needs { engine.M
     if html {
         content.push(val.object([
             ("type", val.str("resource"))
-            ("resource", val.object([("uri", val.str("holorune://composition/view.html")), ("mimeType", val.str("text/html")), ("text", val.str(package.html()))]))
+            ("resource", val.object([("uri", val.str("holoblood://composition/view.html")), ("mimeType", val.str("text/html")), ("text", val.str(package.html()))]))
         ]))
     }
     val.object([("content", .List(move content))])

@@ -192,7 +192,7 @@ pub fn apply(mut w: world.World, request: val.Value) -> val.Value fails { val.Fa
     }
     let record = val.object([("request", request.clone()), ("summary", summary.clone()), ("revision", .Uint(w.revision)), ("bins", .List(move cells))])
     w.entities.put(r.id, world.Entity {
-        kind: "mesh", status: "inferred", source: "holorune:volume", color: r.color ?? "#d69c64"
+        kind: "mesh", status: "inferred", source: "holoblood:volume", color: r.color ?? "#d69c64"
         data: val.object([("points", .List(move points)), ("opacity", val.num(0.32)), ("volume", move record)])
     })
     try { w.validate()? } catch {

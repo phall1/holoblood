@@ -1,10 +1,10 @@
-# HoloRune
+# HoloBlood
 
-HoloRune is an embeddable engine for turning computation into interactive media.
+HoloBlood is an embeddable engine for turning computation into interactive media.
 An agent or host supplies a numeric program, time and inputs. The host chooses
 how to use its outputs. The same signals can drive geometry, audio or another computation.
 
-[Explore a running graph and its visual diff](https://holorune.phall.io)
+[Explore a running graph and its visual diff](https://holoblood.phall.io)
 
 The homepage runs two copies of [portrait.holo](demo/portrait.holo) in
 lockstep. Change a constant to compare definition addresses and shapes at
@@ -213,7 +213,7 @@ host. The WAV adapter reads all `audio` samples as mono PCM16 at 48 kHz.
 
 ## Build
 
-HoloRune is written in [Blood](https://github.com/anomalyco/blood) 0.0.19 and draws with Metal,
+HoloBlood is written in [Blood](https://github.com/anomalyco/blood) 0.0.19 and draws with Metal,
 so the native tools need macOS on Apple silicon. Blood needs LLVM and lld 22 on PATH.
 
 ```sh
@@ -247,7 +247,7 @@ texture, and hand that to the `ui` package's window.
 
 ## Session demo
 
-The existing session host offers a separate `holorune.world/1` scene model.
+The existing session host offers a separate `holoblood.world/1` scene model.
 An agent edits that model in [Psychoscript](https://github.com/anomalyco/psychoscript).
 A window follows each committed revision.
 
@@ -258,7 +258,7 @@ holo demo
 holo show
 ```
 
-`demo` creates a new session and refuses to replace one. Run `holo show` directly to resume. `--session NAME` (default `default`) and `--root DIR` (default `.holorune` under the working directory) apply to every command. Use an absolute root when different clients share a room.
+`demo` creates a new session and refuses to replace one. Run `holo show` directly to resume. `--session NAME` (default `default`) and `--root DIR` (default `.holoblood` under the working directory) apply to every command. Use an absolute root when different clients share a room.
 
 Meridian is a **synthetic network exercise** on 18 real city coordinates. The 184 ms event and all circuits are simulated. Atlas, Graph and Field are local projections in the viewer. Click a point or a row, drag to orbit, scroll to zoom, drag the timeline to seek, press Space to pause, arrows to step, R to reset the camera, Esc to deselect. `SYNCED` refers to the local session file. The viewer's clock and controls stay local.
 
@@ -393,7 +393,7 @@ holo -s earth watch --once
 
 Coordinates are Y-up; a unit globe faces +Z at 0° longitude, 0° latitude. Track samples are `[seconds,x,y,z]` relative to the entity position. The script controls the time origin. Data sources should use consistent units and explicitly mark predictions and simulated records. The included observations are snapshots.
 
-For a running local [Baku](https://github.com/anomalyco/baku) session `studio`, create a separate HoloRune session for the assembly:
+For a running local [Baku](https://github.com/anomalyco/baku) session `studio`, create a separate HoloBlood session for the assembly:
 
 ```sh
 holo -s model open

@@ -1,7 +1,7 @@
 # Integration ledger
 
 Keep GitHub Actions disabled. Run checks locally. The script contract and
-`holorune.world/1` interchange are the compatibility boundary.
+`holoblood.world/1` interchange are the compatibility boundary.
 
 ## Spatial and visual workspaces · 2026-12-21
 
@@ -20,7 +20,7 @@ quality comparison with another service.
 
 ## Stack: Blood, with the file as the contract · 2026-12-22
 
-HoloRune was written in Rust until `f538ba3` and is now written in Blood 0.0.19. The files, commands,
+HoloBlood was written in Rust until `f538ba3` and is now written in Blood 0.0.19. The files, commands,
 MCP replies and pictures are the same; [`parity/`](parity/README.md) checks them against the last
 Rust build and lists the known differences. [Measurements](perf/README.md) compare the two.
 

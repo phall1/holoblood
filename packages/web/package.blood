@@ -1,4 +1,4 @@
-/// `web`: the numeric engine for browsers, behind `holorune.js`. No host imports.
+/// `web`: the numeric engine for browsers, behind `holoblood.js`. No host imports.
 Package {
     name: "web"
     deps: [Dep { name: "cells" }, Dep { name: "engine", allow_ffi: true }, Dep { name: "val" }]

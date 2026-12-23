@@ -1,5 +1,5 @@
 // A procedural sculpture. Every point follows its own path through the cycle.
-const simulated = {source:"HoloRune / assembly study", status:"simulated"};
+const simulated = {source:"HoloBlood / assembly study", status:"simulated"};
 world.view("atlas");
 world.timeline({time:0, speed:1});
 world.camera({distance:4.15, pitch:0.22, yaw:-0.52, target:[0,0,0]});

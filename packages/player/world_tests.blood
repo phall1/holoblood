@@ -18,16 +18,17 @@ test "a small world is accepted with its defaults" {
 test "refusals say what is wrong" {
     assert says("", "valid")
     assert says("{\"format\":", "valid")
-    assert says("{\"format\":\"holorune.world/2\",\"world\":{}}", "opens holorune.world/1")
-    assert says("{\"format\":\"holorune.world/1\",\n\"world\":{\"tempo\":1}}", "Line 2, column 10: expected a known key in \"tempo\"")
-    assert says("{\"format\":\"holorune.world/1\",\"world\":{\"view\":\"graph\"}}", "graph")
-    assert says("{\"format\":\"holorune.world/1\",\"world\":{\"camera\":{\"distance\":0}}}", "camera distance")
-    assert says("{\"format\":\"holorune.world/1\",\"world\":{\"camera\":{\"yaw\":1e39}}}", "yaw")
+    let _ = Player.open("{\"format\":\"holorune.world/1\",\"world\":{}}")?
+    assert says("{\"format\":\"holoblood.world/2\",\"world\":{}}", "opens holoblood.world/1")
+    assert says("{\"format\":\"holoblood.world/1\",\n\"world\":{\"tempo\":1}}", "Line 2, column 10: expected a known key in \"tempo\"")
+    assert says("{\"format\":\"holoblood.world/1\",\"world\":{\"view\":\"graph\"}}", "graph")
+    assert says("{\"format\":\"holoblood.world/1\",\"world\":{\"camera\":{\"distance\":0}}}", "camera distance")
+    assert says("{\"format\":\"holoblood.world/1\",\"world\":{\"camera\":{\"yaw\":1e39}}}", "yaw")
     assert says(file("\"a\":{\"kind\":\"globe\"}"), "only mesh and path")
     assert says(file("\"a\":{\"kind\":\"blob\"}"), "kind")
     assert says(file("\"a\":{\"kind\":\"mesh\"}"), "no data.points")
     assert says(file("\"a\":{\"kind\":\"mesh\",\"data\":{\"points\":[[0,0,0]]}}"), "three points")
-    assert says(file("\"a\":{\"kind\":\"mesh\",\"data\":{\"points\":[[0,0]]}}"), "\"a\": data.points is not a list of points. Line 1, column 92: expected [x, y, z].")
+    assert says(file("\"a\":{\"kind\":\"mesh\",\"data\":{\"points\":[[0,0]]}}"), "\"a\": data.points is not a list of points. Line 1, column 93: expected [x, y, z].")
     assert says(file("\"a\":{\"kind\":\"path\",\"data\":{\"points\":[[0,0,1e8]]}}"), "within 1e7")
     assert says(mesh(",\"color\":\"red\"", ""), "#rrggbb")
     assert says(file("\"a\":{\"kind\":\"node\",\"hidden\":true,\"data\":{\"camera_keyframes\":[{\"time\":0,\"yaw\":1}]}}"), "need a panel")
@@ -103,7 +104,7 @@ test "kinds the engine would not draw here do not stop a file" {
     assert refusal(file("$m,\"n\":{\"kind\":\"node\",\"data\":{\"graph_only\":true}}")) == ""
     assert says(file("$m,\"g\":{\"kind\":\"globe\",\"data\":{}}"), "globe")
     let globe = "\"g\":{\"kind\":\"globe\",\"label\":\"G\",\"data\":{\"points\":[[0,0,0],[1,0,0]]}}"
-    let p = Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"view\":\"field\",\"entities\":{$globe}}}")?
+    let p = Player.open("{\"format\":\"holoblood.world/1\",\"world\":{\"view\":\"field\",\"entities\":{$globe}}}")?
     p.draw(VIEW)
     assert p.canvas.vertices.is_empty() && p.canvas.labels.is_empty()
 }

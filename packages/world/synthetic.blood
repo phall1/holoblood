@@ -65,5 +65,5 @@ pub fn synthetic_density(nodes: u32, seed: u32, move counts: Vec<u32>) -> Densit
     val.ensure(nodes > 0, "expected a positive node count")?
     let grid = Grid.new(move counts)?
     val.ensure(grid.total == nodes, "node count mismatch")?
-    Density { grid: move grid, source: "HoloRune / synthetic global distribution v1", status: "simulated", seed: .Some(seed) }
+    Density { grid: move grid, source: "HoloBlood / synthetic global distribution v1", status: "simulated", seed: .Some(seed) }
 }

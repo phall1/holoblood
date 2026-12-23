@@ -8,6 +8,7 @@ priv layer Pictures: artifact.Pictures needs { gpu.Metal, real.Libm } {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
+    args.root.text = home(args.root.text)
     try {
         provide { engine.Math.Host, Pictures, real.Libm.Host, real.C, gpu.Metal } {
             if is_viewer(args.command) {
@@ -23,6 +24,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         std.sys.Stdio.eprintln(val.object([("error", val.str(message))]).encode())
         1
     } }
+}
+
+/// Where sessions are: a folder made under the project's first name stays in use.
+priv fn home(root: str) -> str needs { std.sys.Fs } {
+    let first = root == HOME && !(std.sys.Fs.exists(HOME) ?? false) && (std.sys.Fs.exists(FIRST_HOME) ?? false)
+    if first { FIRST_HOME } else { root.clone() }
 }
 
 priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {

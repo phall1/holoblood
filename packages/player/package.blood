@@ -1,4 +1,4 @@
-/// `player`: opens a `holorune.world/1` file and turns it into frames a browser can draw.
+/// `player`: opens a `holoblood.world/1` file and turns it into frames a browser can draw.
 /// No host imports. `ffi` names the exports, and the allocator that JavaScript's buffers come from.
 Package {
     name: "player"

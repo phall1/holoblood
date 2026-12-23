@@ -2,7 +2,7 @@
 const el = (id) => document.getElementById(id);
 const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 function showFailure(error) {
-  el("status").textContent = `HoloRune: ${error.message || error}`;
+  el("status").textContent = `HoloBlood: ${error.message || error}`;
 }
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -99,7 +99,7 @@ async function boot(data, wasm, land) {
     transition = 0,
     last = 0;
   const engine = new Runtime();
-  document.title = spec.title + " · HoloRune";
+  document.title = spec.title + " · HoloBlood";
   for (const id of ["title", "subtitle", "source"])
     el(id).textContent = spec[id];
   const stage = createStage(el("stage"), land, select);
@@ -345,7 +345,7 @@ async function boot(data, wasm, land) {
   el("focus").onclick = () => stage.focus(selected);
   el("save").onclick = () => {
     const a = element("a", "");
-    a.download = "holorune.png";
+    a.download = "holoblood.png";
     a.href = stage.png();
     a.click();
   };

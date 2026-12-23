@@ -15,7 +15,7 @@ const types = { html: 'text/html', js: 'text/javascript', json: 'application/jso
 
 const sort = await readFile(join(web, 'bubble-sort.json'), 'utf8')
 const T = [[0, 0, 0], [0.5, 0, 0], [0, 0.5, 0]]
-const file = (entities, rest = {}) => JSON.stringify({ format: 'holorune.world/1', world: { entities, ...rest } })
+const file = (entities, rest = {}) => JSON.stringify({ format: 'holoblood.world/1', world: { entities, ...rest } })
 const mesh = (rest = {}, data = {}) => ({ kind: 'mesh', label: 'M', color: '#20ddff', data: { points: T, ...data }, ...rest })
 const made = {
   '/web/shot.json': file({ a: mesh(), s: { kind: 'panel', hidden: true, data: { camera_keyframes: [{ time: 0, yaw: 0, distance: 4 }, { time: 2, yaw: 1 }] } } }),
@@ -25,7 +25,7 @@ const made = {
     mesh({ label: `item ${i}`, position: [(i % 50) / 25 - 1, Math.floor(i / 50) / 20 - 0.7, 0] }, { points: T.map((p) => p.map((v) => v * 0.05)) })]))),
   '/web/blocked.json': sort,
   '/web/truncated.json': sort.slice(0, 9000),
-  '/web/unsupported.json': '{"format":"holorune.world/1","world":{"entities":{"earth":{"kind":"globe"}}}}',
+  '/web/unsupported.json': '{"format":"holoblood.world/1","world":{"entities":{"earth":{"kind":"globe"}}}}',
 }
 const server = createServer(async (request, response) => {
   const { pathname, search } = new URL(request.url, 'http://x')
@@ -167,7 +167,7 @@ for (const backend of ['webgpu', 'webgl2']) {
   check(jam.ms < 20 && jam.count > 50 && jam.top > -40, `${backend}: 1500 labels: ${jam.count} fit, ${jam.ms.toFixed(1)} ms a frame`)
   for (const { page } of [shot, epoch, paper, crowd]) await page.close()
 
-  for (const [src, words] of [['truncated.json', /not a valid holorune.world\/1 file/], ['unsupported.json', /"earth" has kind "globe"/], ['absent.json', /HTTP 404/], ['blocked.json', /Access-Control-Allow-Origin/]]) {
+  for (const [src, words] of [['truncated.json', /not a valid holoblood.world\/1 file/], ['unsupported.json', /"earth" has kind "globe"/], ['absent.json', /HTTP 404/], ['blocked.json', /Access-Control-Allow-Origin/]]) {
     const bad = await open(context, src)
     const shown = await bad.frame.locator('#error').innerText()
     check(await bad.frame.locator('#error').isVisible() && words.test(shown), `${backend}: ${src} says: ${shown}`)

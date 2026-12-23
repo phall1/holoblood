@@ -68,7 +68,7 @@ priv fn Store.snapshot_path(s: Store, name: str, key: str) -> str fails { val.Fa
 priv fn Store.lock(s: Store) -> std.os.Fd needs { std.sys.Fs } fails { val.Fail } {
     try {
         if !s.root.is_empty() { std.sys.Fs.make_dir_all(s.root)? }
-        let fd = std.sys.Fs.open(std.path.join(s.root, ".holorune.lock"), .ReadWriteCreate)?
+        let fd = std.sys.Fs.open(std.path.join(s.root, ".holoblood.lock"), .ReadWriteCreate)?
         errdefer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.lock(fd, .Exclusive)?
         fd
@@ -79,7 +79,7 @@ priv fn Store.lock(s: Store) -> std.os.Fd needs { std.sys.Fs } fails { val.Fail 
 priv fn Store.publish(s: Store, path: str, v: val.Value) needs { std.sys.Fs } fails { val.Fail } {
     let out = std.bytes.Bytes.new()
     v.write(mut out)
-    let staging = std.path.join(s.root, ".holorune.pending")
+    let staging = std.path.join(s.root, ".holoblood.pending")
     try {
         if std.sys.Fs.exists(staging)? { std.sys.Fs.remove(staging)? }
         write_synced(staging, out.view_range(0, out.len()))?

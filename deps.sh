@@ -10,7 +10,7 @@ fixes="heap-walk string-length safe-collection"
 pins="$script $blood"
 for fix in $fixes; do pins="$pins $(git hash-object "patches/psychoscript-$fix.patch")"; done
 [ "$(cat pkg/.pins 2>/dev/null)" = "$pins" ] && exit 0
-stage=$(mktemp -d "${TMPDIR:-/tmp}/holorune-deps.XXXXXX")
+stage=$(mktemp -d "${TMPDIR:-/tmp}/holoblood-deps.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 fetch() { # repository commit path...
   repo=$1 commit=$2; shift 2

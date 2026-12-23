@@ -63,7 +63,7 @@ priv fn turn(mut p: gpu.Painter, mut sh: ui.Window) needs { gpu.Metal, real.Libm
 priv fn run() needs { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
     let painter = gpu.Painter.new()?
     defer gpu.Painter.close(move painter)
-    let sh = ui.Window.open(W, H, "HoloRune", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    let sh = ui.Window.open(W, H, "HoloBlood", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { fail val.Fail { message: "no window" } }
     defer sh.close()
     turn(mut painter, mut sh)?

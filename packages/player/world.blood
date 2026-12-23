@@ -1,7 +1,9 @@
-/// The `holorune.world/1` file: its shape, and the rules a file must meet to be played.
+/// The `holoblood.world/1` file: its shape, and the rules a file must meet to be played.
 namespace player
 
-pub const FORMAT: str = "holorune.world/1"
+pub const FORMAT: str = "holoblood.world/1"
+/// The project's first name, in files exported under it. They are the same otherwise.
+priv const FIRST_FORMAT: str = "holorune.world/1"
 /// Limit over the whole world for vertices plus links, and again for keys plus morph targets.
 priv const MAX_ELEMENTS: u64 = 500_000
 
@@ -284,7 +286,7 @@ pub fn World.read(src: [u8]) -> World fails { Unplayable } {
     let (format, world) = try { r.file()? } catch {
         Stop {} => { fail Unplayable { why: "This is not a valid ${FORMAT} file. ${r.bad.describe(src)}." } }
     }
-    if format != FORMAT { fail Unplayable { why: "This player opens ${FORMAT} files, not \"${format}\"." } }
+    if format != FORMAT && format != FIRST_FORMAT { fail Unplayable { why: "This player opens ${FORMAT} files, not \"${format}\"." } }
     if world.objection() is .Some(why) { fail Unplayable { why: why.clone() } }
     let shape: u64 = 0
     let motion: u64 = 0

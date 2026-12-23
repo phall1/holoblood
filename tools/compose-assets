@@ -10,7 +10,7 @@ out = [
 ]
 for name, path in [
     ("PAGE", "compose/page.html"),
-    ("BINDINGS", "site/holorune.js"),
+    ("BINDINGS", "site/holoblood.js"),
     ("STAGE", "compose/stage.js"),
     ("HOST", "compose/host.js"),
     ("LAND", "site/land.json"),
@@ -18,6 +18,6 @@ for name, path in [
     text = (root / path).read_text()
     assert '"##' not in text, path
     out.append(f'\npriv const {name}: str = r##"{text}"##')
-wasm = base64.b64encode((root / "site/holorune_bg.wasm").read_bytes()).decode()
+wasm = base64.b64encode((root / "site/holoblood_bg.wasm").read_bytes()).decode()
 out.append(f'\npriv const WASM_BASE64: str = "{wasm}"')
 (root / "packages/compose/assets.blood").write_text("\n".join(out) + "\n")

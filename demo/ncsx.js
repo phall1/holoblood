@@ -1,4 +1,4 @@
-// HoloRune study of BRepGPU's NCSX goal object.
+// HoloBlood study of BRepGPU's NCSX goal object.
 // Eighteen modular-coil envelopes follow pinned SIMSOPT Fourier centerlines
 // (three field periods, stellarator symmetry). The inner surface is the
 // separately sourced FOCUS plasma boundary, not the vacuum vessel.
@@ -193,7 +193,7 @@ const COIL_COLORS = ["#de753b", "#f7a357", "#b85229"];
 const COIL_SOURCE = "SIMSOPT NCSX.dat (MIT); illustrative rectangular coil-pack section";
 const PLASMA_SOURCE = "SIMSOPT input.NCSX_c09r00_halfTeslaTF (MIT); FOCUS plasma boundary, not the vacuum vessel";
 
-// Source geometry is Z-up; HoloRune is Y-up.
+// Source geometry is Z-up; HoloBlood is Y-up.
 function lift(p) { return [p[0], p[2], -p[1]]; }
 function unit(v) {
   const l = Math.hypot(v[0], v[1], v[2]);

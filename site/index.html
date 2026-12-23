@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#06090c">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%239ef4da' stroke-width='2'%3E%3Cellipse id='a' cx='20' cy='20' rx='8' ry='19'/%3E%3Cuse href='%23a' transform='rotate(60 20 20)'/%3E%3Cuse href='%23a' transform='rotate(120 20 20)'/%3E%3C/svg%3E">
-  <meta name="description" content="HoloRune is an embeddable engine for turning computation into interactive media. Edit a running program, follow the graph, and take the executable curve with you.">
-  <title>HoloRune — computation into interactive media</title>
+  <meta name="description" content="HoloBlood is an embeddable engine for turning computation into interactive media. Edit a running program, follow the graph, and take the executable curve with you.">
+  <title>HoloBlood — computation into interactive media</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/portrait.js"></script>
   <script type="module" src="/ncsx.js"></script>
@@ -15,13 +15,13 @@
 <header class="bar">
   <a class="brand" href="#top">
     <svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(120 20 20)"/></svg>
-    HoloRune
+    HoloBlood
   </a>
   <nav aria-label="Explore">
     <a href="#live">Live program</a>
     <a href="#ncsx">NCSX</a>
     <a href="#embed">Embed</a>
-    <a href="https://github.com/phall1/holorune" rel="me">GitHub ↗</a>
+    <a href="https://github.com/phall1/holoblood" rel="me">GitHub ↗</a>
   </nav>
 </header>
 
@@ -32,7 +32,7 @@
     </div>
     <div class="hero-copy">
       <small class="eyebrow">Embeddable engine · Blood + Wasm</small>
-      <h1 id="title">HoloRune<span>.</span></h1>
+      <h1 id="title">HoloBlood<span>.</span></h1>
       <p class="lede">Turn computation into interactive media. Supply a numeric program, time and inputs; take back signals for geometry, audio or another computation.</p>
       <div class="actions">
         <a class="button primary" href="#live">Edit a running program ↓</a>
@@ -78,7 +78,7 @@
           </div>
         </div>
         <div class="drawing-wrap">
-          <canvas id="drawing" aria-label="Overlaid curves from two HoloRune programs sharing the same rotation"></canvas>
+          <canvas id="drawing" aria-label="Overlaid curves from two HoloBlood programs sharing the same rotation"></canvas>
         </div>
         <div class="key"><span id="before-label"></span><span id="after-label"></span></div>
       </div>
@@ -112,7 +112,7 @@
       <summary>Inspect the running programs &amp; download</summary>
       <p>The host sends a speed to two copies of <code>portrait.holo</code>. The engine is written in Blood and runs in WebAssembly. Each step returns coordinates, then updates the rotation slot. The browser draws the coordinates as lines. Both copies keep the same rotation through edits.</p>
       <p>Each address includes the operation and its dependencies. Editing a constant changes addresses downstream. The last edit count measures work immediately after the patch, with rotation held still. The dashed connection writes state for the next step.</p>
-      <p>The wiring is a second HoloRune program. The viewer supplies node locations and reads dependencies from the running program. HoloRune computes the curves connecting them.</p>
+      <p>The wiring is a second HoloBlood program. The viewer supplies node locations and reads dependencies from the running program. HoloBlood computes the curves connecting them.</p>
       <div class="source">
         <div><label>Source <select id="which-source"><option value="after">After</option><option value="before">Before</option><option value="edit">Last patch</option><option value="diagram">Wiring</option></select></label>
           <button id="save-portrait">Download</button></div>
@@ -128,12 +128,12 @@
         <small class="eyebrow">02 · Native study</small>
         <h2 id="ncsx-title">Stellarator<span>.</span></h2>
       </div>
-      <p>Eighteen modular-coil envelopes and a three-period plasma boundary, rebuilt as a HoloRune mesh scene from pinned SIMSOPT Fourier coefficients. Drag to orbit the field.</p>
+      <p>Eighteen modular-coil envelopes and a three-period plasma boundary, rebuilt as a HoloBlood mesh scene from pinned SIMSOPT Fourier coefficients. Drag to orbit the field.</p>
     </div>
 
     <div class="ncsx-frame">
       <canvas id="ncsx-canvas" tabindex="0" aria-label="Interactive 18-coil NCSX stellarator and plasma boundary mesh. Drag, scroll or use arrow keys to orbit."></canvas>
-      <img id="ncsx-fallback" src="/ncsx.webp" width="1600" height="1000" alt="HoloRune render of 18 NCSX modular coils around the plasma boundary" hidden>
+      <img id="ncsx-fallback" src="/ncsx.webp" width="1600" height="1000" alt="HoloBlood render of 18 NCSX modular coils around the plasma boundary" hidden>
       <small class="hint">Drag to orbit · scroll to zoom · double-click resets</small>
       <div class="ncsx-readout">
         <span>18 coils · 3 field periods</span>
@@ -146,7 +146,7 @@
       <div class="prose">
         <h3>From Fourier modes to mesh</h3>
         <p>This browser viewer evaluates the same pinned source tables as <code>demo/ncsx.js</code>: 30 coil Fourier modes expanded through three field periods and stellarator symmetry, plus a 136-mode FOCUS plasma boundary. Geometry is built locally when the page loads.</p>
-        <p>In a native session the same scene runs through Psychoscript and HoloRune’s mesh renderer. Coil-pack sections are illustrative rectangles; the plasma boundary is not the vacuum vessel.</p>
+        <p>In a native session the same scene runs through Psychoscript and HoloBlood’s mesh renderer. Coil-pack sections are illustrative rectangles; the plasma boundary is not the vacuum vessel.</p>
         <p><a href="/ncsx.js">Viewer source ↗</a> &nbsp; <a href="/ncsx.LICENSE.simsopt">SIMSOPT license ↗</a></p>
       </div>
       <div class="source">
@@ -188,9 +188,9 @@ holo -s ncsx render ncsx.png --clean --width 1600 --height 1000</code></pre>
     </div>
 
     <div class="links-row">
-      <a href="https://github.com/phall1/holorune">GitHub ↗</a>
-      <a href="https://github.com/phall1/holorune#readme">README ↗</a>
-      <a href="https://github.com/phall1/holorune/blob/main/engine/README.md">Program semantics ↗</a>
+      <a href="https://github.com/phall1/holoblood">GitHub ↗</a>
+      <a href="https://github.com/phall1/holoblood#readme">README ↗</a>
+      <a href="https://github.com/phall1/holoblood/blob/main/engine/README.md">Program semantics ↗</a>
       <a href="/portrait.holo">portrait.holo ↓</a>
       <a href="/resonance.holo">resonance.holo ↓</a>
     </div>
@@ -198,7 +198,7 @@ holo -s ncsx render ncsx.png --clean --width 1600 --height 1000</code></pre>
 </main>
 
 <footer>
-  <span>HoloRune · Blood + Wasm</span>
+  <span>HoloBlood · Blood + Wasm</span>
   <a href="#top">Back to top ↑</a>
 </footer>
 </body>

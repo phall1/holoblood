@@ -1,10 +1,13 @@
 /// The command line: every subcommand, option and default of `holo`.
 namespace holo
 
+const HOME: str = ".holoblood"
+const FIRST_HOME: str = ".holorune"
+
 @derive(cli.Command)
-@cli.Command(name: "holo", about: "HoloRune • programmable visual computing engine", version: "holorune 0.1.0")
+@cli.Command(name: "holo", about: "HoloBlood • programmable visual computing engine", version: "holoblood 0.1.0")
 pub struct Args {
-    root: Path = Path { text: ".holorune" }
+    root: Path = Path { text: HOME }
     @cli.Command(short: "s")
     session: str = "default"
     command: Cmd
@@ -43,7 +46,7 @@ pub enum Cmd {
     }
     @cli.Command(help: "Stateful .holo runtime: one JSON request per line over stdio")
     Live
-    @cli.Command(help: "Play an x/y/z program in Rune and hot-reload saved edits")
+    @cli.Command(help: "Play an x/y/z program in a window and hot-reload saved edits")
     Play {
         @cli.Command(positional: true) file: Path
         inputs: Inputs = Inputs { values: engine.Table {} }
@@ -63,7 +66,7 @@ pub enum Cmd {
         @cli.Command(positional: true) name: str
         from: Option<str> = .None
     }
-    @cli.Command(help: "Create a session from a holorune.world/1 JSON file")
+    @cli.Command(help: "Create a session from a holoblood.world/1 JSON file")
     Import { @cli.Command(positional: true) file: str }
     @cli.Command(help: "Run Psychoscript from a file or stdin (-)")
     Script {
@@ -131,9 +134,9 @@ pub enum Cmd {
         status: str = "observed"
         binary: bool
     }
-    @cli.Command(help: "Run the live native Rune viewer")
+    @cli.Command(help: "Run the live native viewer")
     Show { @cli.Command(help: "Link the atlas and relationship graph side by side") linked: bool }
-    @cli.Command(help: "Capture the full Rune application including the inspector")
+    @cli.Command(help: "Capture the full window application including the inspector")
     Capture {
         @cli.Command(positional: true) file: Path
         @cli.Command(help: "Capture linked atlas and graph panes") linked: bool

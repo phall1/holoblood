@@ -68,6 +68,7 @@ priv fn hash_u64(mut h: std.crypto.Sha256, x: u64) {
 
 priv fn address(n: Node, op: Op, size: u64, args: Vec<u64>, slots: Vec<Slot>) -> Address {
     let h = std.crypto.Sha256.new()
+    // The project's first name. Another would change the address of every definition.
     h.update(b"holorune/1\0")
     h.update(n.op)
     h.update(b"\0")

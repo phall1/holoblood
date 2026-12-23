@@ -1,4 +1,4 @@
-/// What `holorune.js` calls. A call answers how many bytes (or values, for `take`) it has ready to
+/// What `holoblood.js` calls. A call answers how many bytes (or values, for `take`) it has ready to
 /// copy out, or, when it refuses, the bitwise complement of its message's length in bytes.
 namespace web
 

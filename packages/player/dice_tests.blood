@@ -18,7 +18,7 @@ priv const TRIANGLE: str = "[[0,0,0],[1,0,0],[0,1,0]]"
 priv const VIEW: Viewport = Viewport { width: 1000.0, height: 600.0 }
 
 priv fn file(entities: str) -> str {
-    "{\"format\":\"holorune.world/1\",\"world\":{\"entities\":{$entities}}}"
+    "{\"format\":\"holoblood.world/1\",\"world\":{\"entities\":{$entities}}}"
 }
 
 /// Why `src` is refused, or `""` when it plays.

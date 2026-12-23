@@ -145,7 +145,7 @@ priv fn load_player(file: str, move inputs: engine.Table<f64>) -> Player needs {
 /// Plays the program in `file` until its window closes, and follows saved edits.
 pub fn play(file: str, move inputs: engine.Table<f64>) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
     let p = load_player(file, move inputs)?
-    let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloRune · Play", .Dark, .Standard {})
+    let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloBlood · Play", .Dark, .Standard {})
     val.ensure(sh.is_open(), "cannot open a window")?
     defer sh.close()
     let painter = gpu.Painter.new()?
@@ -157,7 +157,7 @@ pub fn play(file: str, move inputs: engine.Table<f64>) needs { engine.Math, gpu.
 pub fn capture_play(file: str, move inputs: engine.Table<f64>, time: f64, png: str) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
     ensure_new(png)?
     let p = load_player(file, move inputs)?
-    let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloRune · Play", .Dark, .Headless {})
+    let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloBlood · Play", .Dark, .Headless {})
     val.ensure(sh.is_open(), "cannot draw without a GPU")?
     defer sh.close()
     let painter = gpu.Painter.new()?

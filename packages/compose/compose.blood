@@ -1,4 +1,4 @@
-/// Compile record projections to ordinary portable HoloRune programs.
+/// Compile record projections to ordinary portable HoloBlood programs.
 namespace compose
 
 pub struct Package { priv payload: val.Value, priv report: val.Value }

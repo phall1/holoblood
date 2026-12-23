@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {initSync} from "../site/holorune.js";
+import {initSync} from "../site/holoblood.js";
 import {createRuntime} from "../site/runtime.js";
 import {DAY,flightFeed,schedule,timeline} from "../site/flights.js";
 
-initSync({module:readFileSync("site/holorune_bg.wasm")});
+initSync({module:readFileSync("site/holoblood_bg.wasm")});
 const flights=schedule();
 assert.deepEqual(flights,schedule(42));
 assert.notEqual(flights[0].departure,schedule(43)[0].departure);

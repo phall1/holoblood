@@ -1,4 +1,4 @@
-// Interactive NCSX goal-object study for the HoloRune site.
+// Interactive NCSX goal-object study for the HoloBlood site.
 // Geometry mirrors demo/ncsx.js from the pinned SIMSOPT Fourier inputs:
 //   NCSX.dat                       sha256 2b857ca137184d0f4b5e7fa271c6cf946cf7fdfa127a19ec302d4f9731db57a7
 //   input.NCSX_c09r00_halfTeslaTF  sha256 32b5609d02643d05b30c353ba5ab0a9b3ef6c486a8122f141a3c14e01748c956
@@ -560,7 +560,7 @@ function startViewer() {
     console.warn(error);
     canvas.hidden = true;
     if (fallback) fallback.hidden = false;
-    if (status) status.textContent = "Static HoloRune render";
+    if (status) status.textContent = "Static HoloBlood render";
   }
 }
 
