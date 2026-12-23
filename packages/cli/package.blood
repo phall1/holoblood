@@ -1,0 +1,11 @@
+/// `cli`: the `holo` program.
+Package {
+    name: "cli"
+    entry: "cli.main"
+    deps: [
+        Dep { name: "feed", allow_ffi: true }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "world" }
+    ]
+}
