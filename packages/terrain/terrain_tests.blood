@@ -1,0 +1,70 @@
+namespace terrain
+
+const HILL: str = r##"{"id":"hill","source":"test","datum":"local","status":"simulated","lon":[0,90],"lat":[45,0],"heights_m":[[0,0],[-1000,1000]]}"##
+
+/// The sample tile with some fields replaced by JSON text.
+priv fn hill(fields: [(str, str)]) -> val.Value fails { val.Fail } {
+    let v = val.parse(HILL)?
+    for f in fields { v.set(f.0, val.parse(f.1)?) }
+    v
+}
+
+priv fn mesh(w: world.World, id: str) -> Vec<real.Vec3> fails { val.Fail } {
+    let out: Vec<real.Vec3> = []
+    if w.entities.get(id) is .Some(e) { if e.data.list_of("points") is .Some(rows) { for r in rows.view_of() { out.push(real.widen(world.triple_of(r)?)) } } }
+    out
+}
+
+test "orientation, scale and winding" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let _ = apply(mut w, hill([("exaggeration", "10")])?)?
+        let p = mesh(w, "hill")?
+        let (delta, half) = (10000.0 / EARTH_M, 0.5f64.sqrt())
+        assert p[0].distance(real.vec3(0.0, half, half)) < 1e-6
+        assert p[1].distance(real.vec3(0.0, 0.0, 1.0 - delta)) < 1e-6 && p[2].distance(real.vec3(1.0 + delta, 0.0, 0.0)) < 1e-6
+        for t in 0..p.len() / 3 { assert p[3 * t + 1].sub(p[3 * t]).cross(p[3 * t + 2].sub(p[3 * t])).dot(p[3 * t]) > 0.0 }
+    }
+}
+
+test "edges on both sides of the antimeridian are identical" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let _ = apply(mut w, hill([("lon", "[179,180]")])?)?
+        let _ = apply(mut w, hill([("id", "\"other\""), ("lon", "[-180,-179]"), ("heights_m", "[[0,3],[1000,2]]")])?)?
+        let (west, east) = (mesh(w, "hill")?, mesh(w, "other")?)
+        assert west[5] == east[0] && west[2] == east[1]
+    }
+}
+
+test "a missing height removes the cells around it" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let grid = "\"lon\":[0,1,2],\"lat\":[2,1,0]"
+        for row in [("5", "8", "0"), ("null", "0", "4")] {
+            let text = "{\"id\":\"hill\",\"source\":\"t\",\"datum\":\"d\",\"status\":\"observed\",$grid,\"heights_m\":[[1,2,3],[4,${row.0},6],[7,8,9]]}"
+            let receipt = try { apply(mut w, val.parse(text)?)?.encode() } catch { val.Fail { message } => message }
+            assert if row.0 == "null" { receipt == "no complete terrain cells" } else { receipt == "{\"id\":\"hill\",\"triangles\":8,\"missing_cells\":0}" }
+        }
+        let corner = "{\"id\":\"hill\",\"source\":\"t\",\"datum\":\"d\",\"status\":\"observed\",$grid,\"heights_m\":[[null,2,3],[4,5,6],[7,8,9]]}"
+        assert apply(mut w, val.parse(corner)?)?.encode() == "{\"id\":\"hill\",\"triangles\":6,\"missing_cells\":1}" && w.entities.len() == 1
+    }
+}
+
+test "refused imports leave the world alone" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let _ = apply(mut w, hill([])?)?
+        let original = w.clone()
+        for bad in [
+            ("id", "\"bad id\""), ("source", "\" \""), ("datum", "null"), ("status", "\"bad\""), ("exaggeration", "101"), ("lon", "[0,181]"), ("lon", "[1,1]"),
+            ("lat", "[0,45]"), ("heights_m", "[[0,0],[1]]"), ("heights_m", "[[null,0],[0,0]]"), ("heights_m", "[[0,0],[-32768,0]]"), ("extra", "1"),
+        ] {
+            let refused = try { let _ = apply(mut w, hill([bad.clone()])?)?; false } catch { val.Fail { .. } => true }
+            assert refused && w == original
+        }
+        w.entities.put("hill", world.Entity { kind: "node" })
+        let message = try { let _ = apply(mut w, hill([])?)?; "" } catch { val.Fail { message } => message }
+        assert message == "id collision: hill" && w.entities.items[0].kind == "node"
+    }
+}
