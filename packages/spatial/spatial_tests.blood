@@ -1,0 +1,101 @@
+namespace spatial
+
+priv fn point(lon: f64, lat: f64) -> world.Entity {
+    world.Entity { kind: "node", data: val.object([("geometry", val.object([("type", val.str("Point")), ("coordinates", val.nums([lon, lat, 7.0]))])), ("properties", .Null)]) }
+}
+
+priv fn find(w: world.World, request: str) -> val.Value needs { real.Libm } fails { val.Fail } { query(w, val.parse(request)?)? }
+
+priv fn said(w: world.World, move request: val.Value) -> str needs { real.Libm } { try { let _ = query(w, move request)?; "" } catch { val.Fail { message } => message } }
+
+/// The IDs of a result's hits.
+priv fn found(out: val.Value) -> str {
+    let ids: Vec<str> = []
+    if out.list_of("hits") is .Some(hits) { for h in hits.view_of() { ids.push((h.str_of("id") ?? "").to_owned()) } }
+    val.strs(ids).encode()
+}
+
+priv fn result(out: val.Value, i: u64) -> val.Value { match out.list_of("results") { .Some(r) => r[i].clone(), .None => .Null } }
+
+test "the seam, poles and ties" {
+    provide { real.Libm } {
+        let w = world.World {}
+        w.entities.put("b", point(-180.0, 0.0))
+        w.entities.put("a", point(180.0, 0.0))
+        w.entities.put("pole", point(10.0, 90.0))
+        let out = find(w, "{\"queries\":[{\"lon\":-180,\"lat\":0,\"radius_km\":0},{\"lon\":-95,\"lat\":90,\"radius_km\":0},{\"lon\":179.9,\"lat\":0},{\"lon\":0,\"lat\":0,\"radius_km\":1}]}")?
+        assert found(result(out, 0)) == "[\"a\",\"b\"]" && found(result(out, 1)) == "[\"pole\"]"
+        assert found(result(out, 2)) == "[\"a\"]" && found(result(out, 3)) == "[]"
+    }
+}
+
+const TRACKED: str = r##"{"time":11,"entities":{"track":{"kind":"track","position":[1,0,0],"source":"radar","status":"observed","observed_at":12,"data":{"geo":true,"interpolation":"step","samples":[[10,-1,0,2],[12,1,0,0]]}},"local":{"position":[0,0,1]},"zero":{"data":{"geo":true}},"graph":{"kind":"node","data":{"graph_only":true,"geo":true}},"missing":{"kind":"node","data":{"properties":{"missing":true}}}}}"##
+
+test "tracks answer as of a time and absences are counted" {
+    provide { real.Libm } {
+        let w = world.World.from_value(val.parse(TRACKED)?)?
+        let before = find(w, "{\"lon\":0,\"lat\":0,\"at\":9}")?
+        assert before.encode() == "{\"at\":9.0,\"indexed\":0,\"skipped\":{\"graph_only\":1,\"invalid_position\":1,\"missing_observation\":1,\"missing_sample\":1,\"not_georeferenced\":1},\"count\":0,\"hits\":[]}"
+        let out = find(w, "{\"lon\":0,\"lat\":0,\"radius_km\":0}")?.encode()
+        assert out.contains("\"sample_at\":10.0") && out.contains("\"source\":\"radar\"") && out.contains("\"confidence\":null")
+        assert find(w, "{\"lon\":90,\"lat\":0,\"at\":12,\"radius_km\":0}")?.encode().contains("\"sample_at\":12.0")
+    }
+}
+
+test "the tree agrees with a full scan and keeps its boundary" {
+    provide { real.Libm } {
+        let w = world.World {}
+        for i in 0..400u64 { w.entities.put("$i", point((i * 137 % 360).to_f64() - 180.0, (i * 71 % 179).to_f64() - 89.0)) }
+        let x = index(w, 0.0)?
+        for lon in [-179.99f64, -30.25, 67.4, 179.9] {
+            let ask = val.object([("lon", val.num(lon)), ("lat", val.num(34.5)), ("limit", val.uint(17))])
+            let out = x.search(w, ask)?
+            // The radius of the last hit must find the same seventeen, and no more.
+            let last = match out.list_of("hits") { .Some(h) => h[16].f64_of("distance_km") ?? -1.0, .None => -1.0 }
+            let _ = ask.remove("limit")
+            ask.set("radius_km", val.num(last))
+            assert x.search(w, ask)? == out
+            let within: u64 = 0
+            let center = val.need(project(lon, 34.5), "bad")?
+            for p in x.points { if EARTH_KM * real.atan2(center.cross(p.at).length(), center.dot(p.at)) <= last + 1e-8 { within += 1 } }
+            assert within == 17
+        }
+    }
+}
+
+test "oversized and escaped metadata stays within the budget" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let staged = point(0.0, 0.0)
+        staged.source = "x".repeat(MAX_BYTES + 1)
+        w.entities.put("staged", staged)
+        assert said(w, val.parse("{\"queries\":[{\"lon\":0,\"lat\":0}]}")?) == "query 0: nearby source too long"
+        w.entities.items[0].source = ""
+        w.entities.items[0].label = "船".repeat(129)
+        assert said(w, val.parse("{\"lon\":0,\"lat\":0}")?) == "nearby label too long"
+        let crowd = world.World {}
+        for i in 0..100u64 {
+            let e = point(0.0, 0.0)
+            e.source = "\0".repeat(2048)
+            crowd.entities.put("$i", move e)
+        }
+        let ask = val.parse("{\"lon\":0,\"lat\":0,\"limit\":2}")?
+        let x = index(crowd, 0.0)?
+        let size = x.search(crowd, ask)?.encode().len()
+        let exact = Budget { left: size }
+        let _ = search_within(x, crowd, ask, mut exact)?
+        assert exact.left == 0
+        let short = Budget { left: size - 1 }
+        let refused = try { let _ = search_within(x, crowd, ask, mut short)?; false } catch { val.Fail { .. } => true }
+        assert refused && said(crowd, val.parse("{\"lon\":0,\"lat\":0,\"radius_km\":0}")?) == "nearby response exceeds 1 MiB"
+    }
+}
+
+test "invalid queries are refused" {
+    provide { real.Libm } {
+        for bad in [
+            "{\"lon\":181,\"lat\":0}", "{\"lat\":91,\"lon\":0}", "{\"lon\":0,\"lat\":0,\"radius_km\":-1}", "{\"lon\":0,\"lat\":0,\"limit\":0}",
+            "{\"queries\":[]}", "{\"queries\":[{\"lon\":0}]}", "{\"lon\":0,\"lat\":0,\"at\":null}", "{\"lon\":0,\"lat\":0,\"radius\":4}",
+        ] { assert said(world.World {}, val.parse(bad)?) != "" }
+    }
+}

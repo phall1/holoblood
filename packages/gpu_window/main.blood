@@ -1,0 +1,76 @@
+/// A turning Earth in a window, drawn by `gpu` straight into textures the window samples.
+///
+///     blood build gpu_window.main -o globe && ./globe
+///     ./globe --headless-render out.png --frames 30    # no window: the last frame as a PNG
+namespace gpu_window
+
+const W: f32 = 640.0
+const H: f32 = 400.0
+const TEXT: ui.OutlineText = ui.OutlineText { advance: 8.5 }
+const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
+
+@derive(Eq, Show, Copy)
+enum Msg { Quit }
+
+@derive(Copy)
+struct Globe {}
+
+impl ui.App<Msg> for Globe {
+    fn draw(_: Globe, mut v: ui.View<Msg>) {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        v.image("world", ui.Size { w: W, h: H }, ui.ImageId.external(SLOT))
+    }
+    fn on(mut _: Globe, _: Msg, mut cmds: ui.Cmds<Msg>) { cmds.quit() }
+}
+
+priv fn earth() -> world.World {
+    let w = world.World {}
+    w.entities.put("earth", world.Entity { kind: "globe" })
+    w
+}
+
+/// Draws `w` at the window's own pixel size and hands the window the texture.
+priv fn show(mut p: gpu.Painter, mut sh: ui.Window, w: world.World) needs { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let size = sh.pixel_size()
+    let (width, height) = if size.is_empty() { (1280u32, 800u32) } else { (size.w, size.h) }
+    let texture = p.paint(scene.build(w, width, height), .None, width, height)?
+    if !sh.bind_external(SLOT, ui.ExternalSource.MetalTexture, texture, false) { fail val.Fail { message: "the window refused the texture" } }
+}
+
+/// Steps the view. An idle view is encoded again all the same: a frame encoded before
+/// `bind_external` still names the texture that was bound then.
+priv fn next_frame(mut v: ui.Scene<Msg>, app: Globe, mut sh: ui.Window) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    let kind = v.step(app, mut sh, TEXT)
+    if !(kind is ui.engine.FrameKind.Idle) { return kind }
+    sh.encode(v, ui.engine.FrameKind.Paint)
+    ui.engine.FrameKind.Paint
+}
+
+priv fn turn(mut p: gpu.Painter, mut sh: ui.Window) needs { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let (app, view_of, w) = (Globe {}, ui.Scene.open<Msg>(16, W, H), earth())
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let open = true
+    while open {
+        w.camera.yaw += 0.01
+        show(mut p, mut sh, w)?
+        let kind = next_frame(mut view_of, app, mut sh)
+        let _ = sh.present(mut view_of, kind, true)
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 16)
+        open = sh.poll_inputs(12, mut into, mut view_of, mut app, TEXT)
+    }
+}
+
+priv fn run() needs { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let painter = gpu.Painter.new()?
+    defer gpu.Painter.close(move painter)
+    let sh = ui.Window.open(W, H, "HoloRune", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { fail val.Fail { message: "no window" } }
+    defer sh.close()
+    turn(mut painter, mut sh)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } {
+        try { run()?; 0 } catch { val.Fail { message } => { std.sys.Stdio.eprintln(message); 1 } }
+    }
+}

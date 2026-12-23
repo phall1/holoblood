@@ -1,0 +1,242 @@
+namespace gpu
+
+priv fn face(depth: [f32; 3], color: [f32; 4]) -> Vec<scene.Vertex> {
+    [
+        scene.Vertex { pos: [-0.25, 0.25, depth[0]], color },
+        scene.Vertex { pos: [0.25, 0.25, depth[1]], color },
+        scene.Vertex { pos: [0.0, 0.75, depth[2]], color },
+    ]
+}
+
+priv fn red_scene() -> scene.Scene { scene.Scene { vertices: face([0.5, 0.5, 0.5], [1.0, 0.0, 0.0, 1.0]) } }
+
+priv fn near_byte(a: u8, b: u8) -> bool { a.to_i32() - b.to_i32() <= 1 && b.to_i32() - a.to_i32() <= 1 }
+
+/// Every pixel from `row` down is `color`, within one step.
+priv fn check_rows(pixels: Vec<u8>, width: u64, row: u64, color: [u8; 4]) {
+    for i in row * width..pixels.len() / 4 {
+        for k in 0..4u64 { assert near_byte(pixels[i * 4 + k], color[k]) }
+    }
+}
+
+priv fn failure_of(mut h: Headless, s: scene.Scene, width: u32, height: u32) -> str needs { Metal, real.Libm } {
+    try { let _ = h.render(s, .None, width, height)?; "" } catch { val.Fail { message } => message }
+}
+
+test "an empty or oversized target is refused before Metal is asked" {
+    let s = scene.Scene {}
+    for size in [(0u32, 128u32), (128u32, 0u32)] {
+        let said = try { check_size(s, size.0, size.1)?; "" } catch { val.Fail { message } => message }
+        assert said == "empty render target"
+    }
+    let wide = try { check_size(s, 4_294_967_295, 128)?; "" } catch { val.Fail { message } => message }
+    assert wide == "render exceeds GPU texture limit"
+}
+
+test "mixed alpha faces keep transparent submission order" {
+    let vertices: Vec<scene.Vertex> = []
+    for _ in 0..3u64 { vertices.append_copy(face([0.5, 0.5, 0.5], [1.0, 0.0, 0.0, 1.0])) }
+    vertices[1].color[3] = 0.0
+    vertices[6].color[3] = 0.5
+    let (ordered, split) = batches(vertices)
+    let .Some(v) = ordered else { assert false; return }
+    assert split == 3 && v.len() == 9 && v[4].color[3] == 0.0 && v[6].color[3] == 0.5
+    let (same, all) = batches(face([0.5, 0.5, 0.5], [1.0, 0.0, 0.0, 1.0]))
+    assert same.is_none() && all == 3
+}
+
+test "an odd width reads back top down, with glow around the shape" {
+    provide { Metal, real.Libm } {
+        let s = red_scene()
+        s.style.bloom = 1.0
+        let p = render(s, .None, 129, 128)?
+        assert p.len() == 129 * 128 * 4
+        for i in 0..129 * 128u64 { assert p[i * 4 + 3] == 255 }
+        assert p[(32 * 129 + 64) * 4] > 210
+        assert p[(50 * 129 + 64) * 4] > p[(96 * 129 + 64) * 4] + 25
+    }
+}
+
+test "the background is flat and linear, with bloom on and off" {
+    provide { Metal, real.Libm } {
+        let h = Headless.new()?
+        defer Headless.close(move h)
+        let s = red_scene()
+        let flat = h.render(s, .None, 129, 128)?
+        check_rows(flat, 129, 49, [flat[0], flat[1], flat[2], 255])
+        s.style.bloom = 1.0
+        assert h.render(s, .None, 129, 128)?[50 * 129 * 4] != flat[0]
+        s.style.bloom = 0.0
+        s.style.background = [0.0, 0.5, 1.0]
+        check_rows(h.render(s, .None, 129, 128)?, 129, 49, [0, 188, 255, 255])
+    }
+}
+
+test "crossing faces test depth per pixel before transparency" {
+    provide { Metal, real.Libm } {
+        let s = scene.Scene {}
+        // Both overlays must blend even though submitted before both solids, and the closer
+        // green face must not write depth and hide the black tint.
+        s.vertices.append_copy(face([0.1, 0.1, 0.1], [0.0, 1.0, 0.0, 0.5]))
+        s.vertices.append_copy(face([0.15, 0.15, 0.15], [0.0, 0.0, 0.0, 0.5]))
+        s.vertices.append_copy(face([0.2, 0.8, 0.5], [1.0, 0.0, 0.0, 1.0]))
+        s.vertices.append_copy(face([0.5, 0.5, 0.5], [0.0, 0.0, 1.0, 1.0]))
+        s.vertices.append_copy(face([0.9, 0.9, 0.9], [1.0, 1.0, 1.0, 0.5]))
+        let p = render(s, .None, 128, 128)?
+        // Two half-opacity layers leave 0.25 linear (137 sRGB) in each lit channel.
+        for k in 0..4u64 {
+            assert near_byte(p[(40 * 128 + 56) * 4 + k], ([137u8, 137, 0, 255])[k])
+            assert near_byte(p[(40 * 128 + 72) * 4 + k], ([0u8, 137, 137, 255])[k])
+        }
+    }
+}
+
+test "a reused renderer matches fresh frames after a clear, a resize and an error" {
+    provide { Metal, real.Libm } {
+        let h = Headless.new()?
+        defer Headless.close(move h)
+        let (s, empty) = (red_scene(), scene.Scene {})
+        assert failure_of(mut h, s, 4_294_967_295, 128) == "render exceeds GPU texture limit"
+        assert h.render(s, .None, 129, 128)? == render(s, .None, 129, 128)?
+        assert h.render(empty, .None, 129, 128)? == render(empty, .None, 129, 128)?
+        assert h.render(s, .None, 128, 129)? == render(s, .None, 128, 129)?
+        assert failure_of(mut h, s, 0, 129) == "empty render target"
+        assert h.render(empty, .None, 1, 1)? == render(empty, .None, 1, 1)?
+        assert h.render(s, .None, 129, 128)? == render(s, .None, 129, 128)?
+    }
+}
+
+test "a shader mistake fails with the Metal compiler's words" {
+    provide { Metal } {
+        let pool = Metal.pool_push()
+        defer Metal.pool_pop(pool)
+        let bag = Bag {}
+        defer drop_all(mut bag)
+        let gpu = hold(mut bag, Metal.device(), "device")?
+        let said = try { let _ = compile(mut bag, gpu, "fragment float4 broken() { return nonsense; }")?; "" } catch { val.Fail { message } => message }
+        assert said.starts_with("compile shaders: ") && said.contains("nonsense")
+    }
+}
+
+priv fn looking(longitude: f32, latitude: f32, distance: f32) -> world.Camera {
+    world.Camera { yaw: longitude * 0.017453292, pitch: latitude * 0.017453292, distance }
+}
+
+test "satellite landmarks from orbit and close up" {
+    provide { Metal, real.Libm } {
+        let h = Headless.new()?
+        defer Headless.close(move h)
+        let s = scene.Scene {}
+        s.style.background = [0.0, 0.0, 0.0]
+        // Sahara, central Australia, the Pacific across the seam, and its south-east.
+        for (camera, desert, far) in [
+            (looking(15.0, 24.0, 3.2), true, true),
+            (looking(135.0, -25.0, 1.2), true, false),
+            (looking(180.0, 0.0, 3.2), false, true),
+            (looking(-135.0, -25.0, 1.2), false, false),
+        ] {
+            s.earth = .Some(scene.Globe { camera, center: [0.0, 0.0, 0.0], radius: 1.0, land: true })
+            let p = h.render(s, .None, 129, 129)?
+            let center: u64 = 4 * (64 * 129 + 64)
+            assert (p[center] > p[center + 2]) == desert
+            assert (p[0] == 0 && p[1] == 0 && p[2] == 0) == far
+        }
+        s.earth = .None
+        check_rows(h.render(s, .None, 129, 129)?, 129, 0, [0, 0, 0, 255])
+    }
+}
+
+test "the density map is hot where the counts are and picking agrees" {
+    provide { Metal, real.Libm } {
+        let w = world.World {}
+        w.camera.pitch = 0.0
+        let counts = world.empty_counts()
+        world.count_point(mut counts, 0.0, 0.0)?
+        world.count_point(mut counts, 90.0, 0.0)?
+        w.density = .Some(world.Density { grid: world.Grid.new(move counts)?, source: "sensor", status: "observed" })
+        let s = scene.build(w, 401, 401)
+        let (.Some(layer), .Some(d)) = (s.density, w.density) else { assert false; return }
+        let .Some(cell) = layer.pick(d, 200.5, 200.5) else { assert false; return }
+        assert cell.count == 1 && layer.pick(d, 0.0, 0.0).is_none()
+        let p = render(s, .Some(d), 401, 401)?
+        assert p[4 * (200 * 401 + 200)] > 80
+    }
+}
+
+priv fn particles(count: u32) -> world.Entity {
+    world.Entity { kind: "particles", data: val.object([("compute", .Bool(true)), ("count", .Uint(count.to_u64()))]) }
+}
+
+priv fn draw_world(w: world.World) -> Vec<u8> needs { Metal, real.Libm } fails { val.Fail } { render(scene.build(w, 257, 192), .None, 257, 192)? }
+
+test "particle triangles follow the timeline and vanish behind the camera" {
+    provide { Metal, real.Libm } {
+        let w = world.World {}
+        let empty = draw_world(w)?
+        w.entities.put("a", particles(1025))
+        w.entities.put("b", particles(512))
+        let first = draw_world(w)?
+        assert first != empty
+        w.time = 1.0
+        assert first != draw_world(w)?
+        w.time = 0.0
+        assert first == draw_world(w)?
+        w.camera.distance = 0.01
+        for e in mut w.entities.items { e.size = 0.002 }
+        assert draw_world(w)? != empty
+        w.camera.pitch = 0.0
+        for e in mut w.entities.items { e.position[2] = 0.02 }
+        assert draw_world(w)? == empty
+    }
+}
+
+test "a morph is the same however its time is reached" {
+    provide { Metal, real.Libm } {
+        let w = world.World {}
+        let data = val.parse("{\"compute\":true,\"mode\":\"shell\",\"morph_to\":\"helix\",\"count\":100000,\"seed\":5,\"pixels\":0.64,\"speed\":0,\"start\":1,\"duration\":5,\"pingpong\":true}")?
+        w.entities.put("assembly", world.Entity { kind: "particles", size: 1.04, data })
+        let frames: Vec<Vec<u8>> = []
+        for time in [1.0f64, 3.5, 6.0, 11.0] {
+            w.time = time
+            frames.push(draw_world(w)?)
+        }
+        assert frames[0] != frames[1] && frames[1] != frames[2] && frames[0] == frames[3]
+    }
+}
+
+test "clouds are laid end to end and capped" {
+    let w = world.World {}
+    w.entities.put("a", particles(100_000))
+    provide { real.Libm } {
+        let one = scene.build(w, 64, 64).clouds[0]
+        let batch = batch_clouds([one, one, one])
+        assert batch.len() == 2 && batch[1].start == 100_000 && batch[1].end == MAX_PARTICLES
+    }
+}
+
+test "many frames leave no memory behind" {
+    provide { Metal, real.Libm } {
+        let h = Headless.new()?
+        defer Headless.close(move h)
+        let w = world.World {}
+        w.entities.put("a", particles(4096))
+        let s = scene.build(w, 320, 200)
+        s.style.bloom = 1.0
+        s.vertices = face([0.5, 0.5, 0.5], [1.0, 0.0, 0.0, 1.0])
+        let _ = h.render(s, .None, 320, 200)?
+        let before = h.allocated()
+        for i in 0..200u32 { let _ = h.render(s, .None, 320 + i % 2, 200)? }
+        assert h.allocated() < before + 4_000_000
+    }
+}
+
+test "a painter hands out four textures in turn" {
+    provide { Metal, real.Libm } {
+        let p = Painter.new()?
+        let s = red_scene()
+        let first = p.paint(s, .None, 64, 48)?
+        for _ in 0..3u64 { assert p.paint(s, .None, 64, 48)? != first }
+        assert p.paint(s, .None, 64, 48)? == first
+        Painter.close(move p)
+    }
+}
