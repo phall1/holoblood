@@ -1,0 +1,57 @@
+namespace scene
+
+priv fn face(p: [[f32; 3]; 3], alpha: f32 = 1.0) -> Vec<Vertex> { [Vertex { pos: q, color: [1.0, 1.0, 1.0, alpha] } for q in p] }
+
+priv fn bare_frame() -> Frame needs { real.Libm } { Frame.new(world.Camera {}, 800, 400, 0.0) }
+
+priv fn pins(ids: [str]) -> Vec<Point> { [Point { id: id.clone(), x: 0.0, y: 0.0 } for id in ids] }
+
+test "a wire stroke in a mesh's range costs no pick budget" {
+    provide { real.Libm } {
+        let f = bare_frame()
+        f.vertices = face([[-1.0, -0.01, 0.0], [1.0, -0.01, 0.0], [0.0, 0.01, 0.0]], 0.44)
+        f.opaque.push(Span { from: 0, to: 1 })
+        f.anchors.push(Anchor { at: math.Vec3.Z })
+        let s = Scene { points: pins(["under wire"]) }
+        f.occlude(mut s, 0)
+        assert !s.truncated && s.points.len() == 1
+    }
+}
+
+test "overlapping faces spend one budget in pick order" {
+    provide { real.Libm } {
+        let f = bare_frame()
+        for _ in 0..2u64 { f.vertices.append_copy(face([[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [0.0, 1.0, 1.0]])) }
+        f.opaque.push(Span { from: 0, to: 2 })
+        f.anchors = [Anchor { at: math.Vec3.ZERO }, Anchor { at: math.Vec3.ZERO }]
+        let s = Scene { points: pins(["first", "second"]) }
+        f.occlude(mut s, 3)
+        assert s.truncated && s.points.len() == 1 && s.points[0].id == "first"
+    }
+}
+
+test "depth at an anchor handles slopes, edges, winding and ties" {
+    let t = [math.Vec3.new(-1.0, -1.0, 0.0), math.Vec3.new(1.0, -1.0, 1.0), math.Vec3.new(-1.0, 1.0, 0.0)]
+    for _ in 0..2u64 {
+        assert covers(t, math.Vec3.new(-0.5, 0.0, 0.3)) && !covers(t, math.Vec3.new(-0.5, 0.0, 0.25))
+        assert !covers(t, math.Vec3.new(0.5, -0.75, 0.6)) && covers(t, math.Vec3.new(0.0, 0.0, 0.6))
+        assert !covers(t, math.Vec3.new(0.0, 0.1, 1.0))
+        t = [t[2], t[1], t[0]]
+    }
+    assert !covers([math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO], math.Vec3.Z)
+}
+
+test "only solid faces hide picks and their labels" {
+    provide { real.Libm } {
+        let f = bare_frame()
+        f.vertices = face([[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+        f.vertices.append_copy(face([[0.98, 1.0, 0.5], [1.0, 0.98, 0.5], [1.0, 1.0, 0.5]]))
+        f.opaque.push(Span { from: 1, to: 2 })
+        f.anchors = [Anchor { at: math.Vec3.Z }, Anchor { at: math.Vec3.new(398.0, 199.0, 0.8) }, Anchor { at: math.Vec3.new(400.0, 200.0, 0.4) }]
+        let s = Scene { points: pins(["unlabelled", "behind", "front"]) }
+        for id in ["behind", "front"] { s.labels.push(Label { id: id.clone(), text: id.clone(), x: 0.0, y: 0.0 }) }
+        f.occlude(mut s)
+        assert s.points.len() == 2 && s.points[0].id == "unlabelled" && s.points[1].id == "front"
+        assert s.labels.len() == 1 && s.labels[0].id == "front" && !s.truncated
+    }
+}

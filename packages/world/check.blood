@@ -24,10 +24,7 @@ priv fn numbers_in_range(items: Vec<val.Value>, from: u64) -> bool {
 }
 
 /// Nothing but white space, Unicode's included.
-pub fn blank(s: str) -> bool {
-    for c in s.chars() { if !std.text.is_whitespace(c) { return false } }
-    true
-}
+pub fn blank(s: str) -> bool { val.is_blank(s) }
 
 pub fn valid_id(id: str) -> bool {
     if id.len() == 0 || id.len() > 96 { return false }
