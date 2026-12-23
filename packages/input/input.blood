@@ -63,11 +63,14 @@ pub fn Lines.next(mut l: Lines, max: u64) -> Vec<u8> needs { Feed } fails { val.
             if l.held.byte(looked - 1) == '\n' { return l.cut(looked) }
         }
         if looked - l.at == max || l.done { return l.cut(looked) }
-        let rest = std.slice.to_vec(l.held.view_range(l.at, l.held.len()))
-        looked -= l.at
-        l.at = 0
-        l.held.clear()
-        l.held.push_bytes(rest)
+        // Only once per line: a long one stays where it is while more of it arrives.
+        if l.at > 0 {
+            let rest = std.slice.to_vec(l.held.view_range(l.at, l.held.len()))
+            looked -= l.at
+            l.at = 0
+            l.held.clear()
+            l.held.push_bytes(rest)
+        }
         if Feed.more(mut l.held, BLOCK)? == 0 { l.done = true }
     }
 }

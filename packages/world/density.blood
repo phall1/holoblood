@@ -120,8 +120,14 @@ pub fn Density.from_value(v: val.Value) -> Density fails { val.Fail } {
         grid: Grid.decode(read_str(f, "grid", "")?)?
         source: read_str(f, "source", "")?
         status: read_str(f, "status", "")?
-        seed: if missing(f, "seed") { .None } else { .Some(read_u64(f, "seed", 0)?.to_u32()) }
+        seed: if missing(f, "seed") { .None } else { .Some(read_seed(f)?) }
     }
+}
+
+priv fn read_seed(f: val.Fields) -> u32 fails { val.Fail } {
+    let n = read_u64(f, "seed", 0)?
+    val.ensure(n <= 4_294_967_295, "invalid value: integer `$n`, expected u32")?
+    n.to_u32()
 }
 
 pub fn Density.validate(d: Density) fails { val.Fail } {

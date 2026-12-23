@@ -6,6 +6,19 @@ pub fn is_blank(s: str) -> bool {
     true
 }
 
+/// The text without Unicode white space around it.
+pub fn trimmed(s: str) -> str {
+    let (from, to, ends_next): (u64, u64, bool) = (s.len(), 0, false)
+    for entry in std.text.char_indices(s) {
+        let (at, c) = entry
+        if ends_next { to = at }
+        ends_next = !std.text.is_whitespace(c)
+        if ends_next { from = std.num.min(from, at) }
+    }
+    if ends_next { to = s.len() }
+    if from < to { s[from..to] } else { "" }
+}
+
 /// Whether any character is Unicode white space.
 pub fn has_space(s: str) -> bool {
     for c in s.chars() { if std.text.is_whitespace(c) { return true } }

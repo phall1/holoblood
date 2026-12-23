@@ -102,7 +102,8 @@ priv fn entity_id(source: str, name: str) -> str {
 }
 
 priv fn instances(source: str, s: Scene) -> world.Entities fails { val.Fail } {
-    let out = world.Entities {}
+    let (ids, items): (Vec<str>, Vec<world.Entity>) = ([], [])
+    let seen: Set<str> = Set.new()
     let left = GEOMETRY_LIMIT
     for o in s.objects.values_view() {
         if !o.visible { continue }
@@ -113,9 +114,13 @@ priv fn instances(source: str, s: Scene) -> world.Entities fails { val.Fail } {
         val.ensure(g.indices <= left, "Baku scene exceeds geometry limit")?
         left -= g.indices
         let id = entity_id(source, o.name)
-        val.ensure(!out.has(id), "duplicate object")?
-        out.put(id, entity(o, mesh.view_of(), g, source, s.frame)?)
+        val.ensure(!seen.contains(id), "duplicate object")?
+        seen.insert(id.clone())
+        items.push(entity(o, mesh.view_of(), g, source, s.frame)?)
+        ids.push(move id)
     }
+    let out = world.Entities {}
+    out.extend(move ids, move items)
     out
 }
 
