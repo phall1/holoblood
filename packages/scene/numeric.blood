@@ -5,7 +5,7 @@ const PI: f32 = 3.1415927
 const TAU: f32 = 6.2831855
 
 @inline
-priv fn sin_cos32(x: f32) -> (f32, f32) needs { real.Libm } { (real.sin32(x), real.cos32(x)) }
+priv fn sin_cos32(x: f32) -> (f32, f32) needs { real.Libm } { real.sin_cos32(x) }
 
 /// A NaN stays NaN, unlike `max` then `min`.
 @inline
