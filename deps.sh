@@ -6,7 +6,7 @@ script=430022e57b26604c9ea329e3c05abd0f8b3e83ba
 blood=2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
 cd "$(dirname "$0")"
 # Our fixes to PsychoScript, in the order they apply. Each says at its top what it fixes.
-fixes="heap-walk string-length kept-operands"
+fixes="heap-walk string-length safe-collection"
 pins="$script $blood"
 for fix in $fixes; do pins="$pins $(git hash-object "patches/psychoscript-$fix.patch")"; done
 [ "$(cat pkg/.pins 2>/dev/null)" = "$pins" ] && exit 0
