@@ -18,19 +18,24 @@ priv fn call(mut t: Transaction, path: str, args: [u8]) needs { real.Libm } fail
 
 /// From here up the Rust interpreter hands the world a whole number as a float.
 const FIRST_FLOAT: i64 = 9_000_000_000_000_000
+/// The same for a program's result.
+const FIRST_FLOAT_RESULT: i64 = 9_200_000_000_000_000_000
 
-/// Turns whole numbers of `limit` and more, on either side of zero, into floats.
+/// Reads whole numbers as the Rust interpreter hands them over: exact, and as floats from `limit`
+/// up, on either side of zero.
 priv fn widen(mut v: val.Value, limit: i64) {
     if v.is_list() {
         let items = v.take_items()
-        for i in 0..items.len() { widen(mut items[i], limit) }
+        for item in mut items { widen(mut item, limit) }
         v = .List(move items)
     } else if v.is_object() {
         let f = v.take_fields() ?? val.Fields {}
-        for i in 0..f.items.len() { widen(mut f.items[i], limit) }
+        for item in mut f.items { widen(mut item, limit) }
         v = .Object(move f)
-    } else if v is .Uint(_) | .Int(_) && !(v.as_i64() is .Some(n) && n > -limit && n < limit) {
-        v = .Float(v.as_f64() ?? 0.0)
+    } else if v is .Uint(_) | .Int(_) {
+        // Past 2^53 the text holds rounded digits; the number itself is the nearest float.
+        let x = v.as_f64() ?? 0.0
+        v = if x.abs() < limit.to_f64() { val.int(x.to_i64()) } else { .Float(x) }
     }
 }
 
