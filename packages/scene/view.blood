@@ -1,0 +1,43 @@
+/// The camera in the units of the two layers that are not triangles: the Earth and density.
+namespace scene
+
+/// The camera relative to the globe, in radii.
+pub fn Globe.eye(g: Globe) -> math.Vec3 needs { real.Libm } {
+    over(Frame.new(g.camera, 2, 2, 0.0).eye.sub(vec3(g.center)), g.radius)
+}
+
+/// False from inside the globe, where there is no surface to draw.
+pub fn Globe.is_visible(g: Globe) -> bool needs { real.Libm } {
+    let eye = g.eye()
+    eye.is_finite() && eye.length_sq() > 1.0
+}
+
+/// The Earth shader's uniform: eye and land, forward and focal length, right and paper, half size.
+pub fn Globe.uniforms(g: Globe, width: u32, height: u32, paper: bool) -> [[f32; 4]; 4] needs { real.Libm } {
+    let f = Frame.new(g.camera, width, height, 0.0)
+    let eye = g.eye()
+    [
+        [eye.x, eye.y, eye.z, if g.land { 1.0 } else { 0.0 }],
+        [f.forward.x, f.forward.y, f.forward.z, f.focal],
+        [f.right.x, f.right.y, f.right.z, if paper { 1.0 } else { 0.0 }],
+        [f.half.x, f.half.y, 0.0, 0.0],
+    ]
+}
+
+/// The density cell under a pixel, none off the globe. `d` is the world's own layer.
+pub fn Layer.pick(l: Layer, d: world.Density, x: f32, y: f32) -> Option<world.Cell> needs { real.Libm } {
+    let (yaw, pitch) = (l.camera.yaw.to_f64(), l.camera.pitch.to_f64())
+    let (s, c, q) = (real.sin(yaw), real.cos(yaw), real.cos(pitch))
+    let forward = real.vec3(-(s * q), -real.sin(pitch), -(c * q))
+    let right = real.vec3(c, 0.0, -s)
+    let up = right.cross(forward)
+    let eye = real.widen(l.camera.target).sub(forward.scale(l.camera.distance.to_f64()))
+    let (hw, hh) = (l.width.to_f64() * 0.5, l.height.to_f64() * 0.5)
+    let aim = forward.scale(hw.min(hh)).scale(2.45).add(right.scale(x.to_f64() - hw)).add(up.scale(hh - y.to_f64()))
+    let ray = aim.scale(1.0 / aim.length())
+    let along = -eye.dot(ray)
+    let t = along - (along * along + 1.0 - eye.dot(eye)).sqrt()
+    if !t.is_finite() || t <= 0.0 { return .None }
+    let v = eye.add(ray.scale(t))
+    .Some(d.grid.cell(real.degrees(real.atan2(v.x, v.z)), real.degrees(real.asin(clamp64(v.y, -1.0, 1.0)))))
+}

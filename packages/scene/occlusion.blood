@@ -1,0 +1,90 @@
+/// Solid meshes hide the picks and labels behind them: sparse depth queries at projected anchors.
+namespace scene
+
+const LEVELS: u64 = 7 // 1x1 through 64x64, whatever the viewport's size
+const MAX_TESTS: u64 = 4_000_000
+
+/// Faces by the screen cells they touch: one square grid per level, finest last, in one list.
+struct Bins { cells: Vec<Vec<u64>> }
+
+/// Where level `l` starts: the cells of all coarser ones.
+priv fn level_start(l: u64) -> u64 { ((1u64 << (2 * l)) - 1) / 3 }
+
+priv fn cell_of(v: f32, side: u64) -> u64 { std.num.min(((v + 1.0) * 0.5 * side.to_f32()).to_u64(), side - 1) }
+
+/// Files a face at the finest level where its bounds touch at most four cells. A pick then
+/// checks one cell per level and sees each candidate once.
+priv fn Bins.insert(mut b: Bins, index: u64, t: [math.Vec3; 3]) {
+    let low = t[0].min(t[1]).min(t[2])
+    let high = t[0].max(t[1]).max(t[2])
+    for up in 0..LEVELS {
+        let level = LEVELS - 1 - up
+        let side = 1u64 << level
+        let (x0, x1) = (cell_of(low.x, side), cell_of(high.x, side))
+        let (y0, y1) = (cell_of(low.y, side), cell_of(high.y, side))
+        if x1 > x0 + 1 || y1 > y0 + 1 { continue }
+        for y in y0..y1 + 1 {
+            for x in x0..x1 + 1 { b.cells[level_start(level) + y * side + x].push(index) }
+        }
+        return
+    }
+}
+
+/// Whether a face covers `anchor` and is nearer. Signed subareas include shared edges in either
+/// winding; depth is interpolated in f64 and rounded once.
+priv fn covers(t: [math.Vec3; 3], anchor: math.Vec3) -> bool {
+    let d: [[f64; 2]; 3] = [[0.0, 0.0]; 3]
+    for i in 0..3u64 { d[i] = [t[i].x.to_f64() - anchor.x.to_f64(), t[i].y.to_f64() - anchor.y.to_f64()] }
+    let x = d[1][0] * d[2][1] - d[1][1] * d[2][0]
+    let y = d[2][0] * d[0][1] - d[2][1] * d[0][0]
+    let z = d[0][0] * d[1][1] - d[0][1] * d[1][0]
+    if x.min(y).min(z) < 0.0 && x.max(y).max(z) > 0.0 { return false }
+    let area = x + y + z
+    area != 0.0 && ((x * t[0].z.to_f64() + y * t[1].z.to_f64() + z * t[2].z.to_f64()) / area).to_f32() < anchor.z
+}
+
+priv fn Frame.face(f: Frame, i: u64) -> [math.Vec3; 3] {
+    [vec3(f.vertices[i * 3].pos), vec3(f.vertices[i * 3 + 1].pos), vec3(f.vertices[i * 3 + 2].pos)]
+}
+
+priv fn Frame.solid(f: Frame, i: u64) -> bool {
+    f.vertices[i * 3].color[3] == 1.0 && f.vertices[i * 3 + 1].color[3] == 1.0 && f.vertices[i * 3 + 2].color[3] == 1.0
+}
+
+/// Whether a nearer face hides an anchor; none when `budget` ran out first.
+priv fn Frame.hidden(f: Frame, bins: Bins, a: Anchor, mut budget: u64) -> Option<bool> {
+    let p = math.Vec3.new(a.at.x / f.half.x, a.at.y / f.half.y, a.at.z)
+    for level in 0..LEVELS {
+        let side = 1u64 << level
+        for i in bins.cells[level_start(level) + cell_of(p.y, side) * side + cell_of(p.x, side)] {
+            if budget == 0 { return .None }
+            budget -= 1
+            if (i < a.own.from || i >= a.own.to) && covers(f.face(i), p) { return .Some(true) }
+        }
+    }
+    .Some(false)
+}
+
+/// Drops hidden points and their labels. `scene.points` and `f.anchors` run in parallel.
+pub fn Frame.occlude(f: Frame, mut scene: Scene, budget: u64 = MAX_TESTS) {
+    if f.opaque.is_empty() || f.anchors.is_empty() { return }
+    let bins = Bins { cells: [[] for _ in 0..level_start(LEVELS)] }
+    for span in f.opaque {
+        // A mesh's range can also contain translucent wireframe strokes.
+        for i in span.from..span.to { if f.solid(i) { bins.insert(i, f.face(i)) } }
+    }
+    let shown: Set<str> = Set.new()
+    let (points, left) = (std.mem.replace(mut scene.points, []), budget)
+    let i: u64 = 0
+    for p in move points {
+        let hidden = f.hidden(bins, f.anchors[i], mut left)
+        i += 1
+        // Keep priority order and omit unverified picks on overload.
+        if hidden.is_none() { scene.truncated = true }
+        if hidden is .Some(false) {
+            shown.insert(p.id.clone())
+            scene.points.push(move p)
+        }
+    }
+    scene.labels.retain({ l => shown.contains(l.id) })
+}
