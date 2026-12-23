@@ -1,0 +1,12 @@
+/// `materialize`: named numeric outputs as a drawable curve or point cloud, or as mono audio.
+Package {
+    name: "materialize"
+    deps: [
+        Dep { name: "engine", allow_ffi: true }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+    ]
+    /// Tests provide `real.Libm` themselves.
+    ffi: Ffi { symbols: ["sin", "cos", "exp", "log", "pow", "atan2"] }
+}

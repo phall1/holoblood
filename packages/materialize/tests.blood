@@ -1,0 +1,94 @@
+namespace materialize
+
+priv fn curve(move x: Vec<f64>) -> engine.Table<Vec<f64>> {
+    let t: engine.Table<Vec<f64>> = engine.Table {}
+    let _ = t.put("x", move x)
+    let _ = t.put("y", [1.0])
+    let _ = t.put("z", [0.0])
+    t
+}
+
+priv fn counted(n: u64) -> Vec<f64> { [ i.to_f64() for i in 0..n ] }
+
+priv fn audio(move samples: Vec<f64>) -> engine.Table<Vec<f64>> {
+    let t: engine.Table<Vec<f64>> = engine.Table {}
+    let _ = t.put("audio", move samples)
+    t
+}
+
+priv fn sampled(name: str) -> engine.Table<Vec<f64>>
+    needs { std.sys.Fs, engine.Math } fails { std.sys.IoError, std.Malformed, val.Fail }
+{
+    let e = engine.Engine.new()
+    let _ = e.load_str(std.sys.Fs.read_text("demo/$name.holo")?)?
+    e.frame(0.0, engine.Table {})?
+}
+
+test "fits long curves with depth and scalar axes" {
+    let mesh = scene(curve(counted(8192)), 900, 400)?
+    assert !mesh.truncated && mesh.vertices.len() == 8191 * 18
+    let (left, right, near, far): (f32, f32, f32, f32) = (1.0, -1.0, 1.0, -1.0)
+    for v in mesh.vertices {
+        assert v.pos[0].abs() <= 1.0 && v.pos[1].abs() <= 1.0 && v.pos[2] >= 0.0 && v.pos[2] <= 1.0
+        left = left.min(v.pos[0])
+        right = right.max(v.pos[0])
+        near = near.min(v.pos[2])
+        far = far.max(v.pos[2])
+    }
+    assert left < -0.8 && right > 0.8 && far - near > 0.5
+}
+
+test "bloom draws separate points" {
+    provide { std.sys.Host, engine.Math.Host, real.Libm } {
+        let data = sampled("bloom")?
+        assert scene(data, 960, 720)?.vertices.len() == 8192 * 12
+        let _ = data.put("radius_px", [0.0])
+        assert (try scene(data, 960, 720)).is_err()
+    }
+}
+
+test "resonance decimates only geometry" {
+    provide { std.sys.Host, engine.Math.Host, real.Libm } {
+        let data = sampled("resonance")?
+        let mesh = scene(data, 900, 400)?
+        assert mesh.truncated && !mesh.vertices.is_empty() && mesh.vertices.len() <= (MAX_POINTS - 1) * 18
+        assert wav(data, 48000)?.len() == 44 + 48000 * 2
+    }
+}
+
+test "decimation covers the entire input and checks skipped samples" {
+    let xs = counted(48000)
+    let (points, truncated) = coordinates(curve(xs.clone()))?
+    assert truncated && points.len() == MAX_POINTS && points[0].x == 0.0 && points[MAX_POINTS - 1].x == 47999.0
+    for i in 1..points.len() {
+        let gap = points[i].x - points[i - 1].x
+        assert gap >= 2.0 && gap <= 3.0
+    }
+    xs[1] = std.f64.NAN
+    assert (try coordinates(curve(move xs))).is_err()
+}
+
+test "rejects invalid geometry" {
+    let bad: Vec<Vec<f64>> = [[], [0.0], [1.0, 1.0], [0.0, std.f64.NAN], Vec.filled(MAX_POINTS + 1, 0.0)]
+    for x in bad { assert (try scene(curve(x.clone()), 100, 100)).is_err() }
+    let data = curve([0.0, 1.0])
+    assert (try scene(data, 0, 100)).is_err()
+    let _ = data.put("y", [1.0, 2.0, 3.0])
+    assert (try scene(data, 100, 100)).is_err()
+    let _ = data.take("y")
+    assert (try scene(data, 100, 100)).is_err()
+}
+
+test "PCM header and full scale" {
+    let bytes = wav(audio([-1.0, 0.0, 1.0]), 48000)?
+    let text = std.bytes.Bytes.new()
+    for b in bytes { text.push_hex(b.to_u64(), 2, .Lower) }
+    assert text.to_str()? == "524946462a00000057415645666d7420100000000100010080bb00000077010002001000646174610600000000800000ff7f"
+    assert (try wav(audio([0.0]), 0)).is_err() && (try wav(audio([0.0]), 4_294_967_295)).is_err()
+}
+
+test "rejects invalid audio" {
+    assert (try wav(engine.Table {}, 44100)).is_err()
+    let bad: Vec<Vec<f64>> = [[], [std.f64.INFINITY], [std.f64.NAN], [-1.1], [1.1]]
+    for samples in bad { assert (try wav(audio(samples.clone()), 44100)).is_err() }
+}
