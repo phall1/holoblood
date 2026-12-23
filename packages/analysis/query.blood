@@ -140,12 +140,15 @@ priv fn Filter.spatial(f: Filter, p: [f32; 3]) -> bool {
     real.widen(p).distance(real.widen(center)) <= (f.radius ?? 0.0).to_f64()
 }
 
+/// Slots of the entities matching every filter, in ID order.
+pub fn matching(w: world.World, filter: val.Value) -> Vec<u64> fails { val.Fail } {
+    let f = parse(filter)?
+    [i for i in 0..w.entities.len() if f.matches(w.entities.ids[i], w.entities.items[i], w)]
+}
+
 /// Entities matching every filter, as `{count, ids, entities}`.
 pub fn query(w: world.World, filter: val.Value) -> val.Value fails { val.Fail } {
-    let f = parse(filter)?
     let found = val.Fields {}
-    for i in 0..w.entities.len() {
-        if f.matches(w.entities.ids[i], w.entities.items[i], w) { found.push(w.entities.ids[i], w.entities.items[i].to_value()) }
-    }
+    for i in matching(w, filter)? { found.push(w.entities.ids[i], w.entities.items[i].to_value()) }
     val.object([("count", .Uint(found.len())), ("ids", val.strs(found.keys)), ("entities", .Object(move found))])
 }
