@@ -1,7 +1,82 @@
-/// A stand-in until the commands land: it keeps the workspace checking as one with a program.
-namespace cli
+namespace holo
 
-pub fn main() -> u8 {
-    let s = provide { real.Libm } { scene.build(world.World {}, 64, 64) }
-    if s.truncated { 1 } else { 0 }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
+    try {
+        provide { real.Libm } { run(args)? }
+        0
+    } catch { val.Fail { message } => {
+        std.sys.Stdio.eprintln(val.object([("error", val.str(message))]).encode())
+        1
+    } }
+}
+
+const INPUT_LIMIT: u64 = 33_554_432
+
+/// A whole file, or standard input for `-`, as text of at most 32 MiB.
+priv fn input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    let raw = std.bytes.Bytes.new()
+    if file == "-" {
+        try {
+            while raw.len() <= INPUT_LIMIT && std.sys.Stdio.read_in_max(mut raw, INPUT_LIMIT + 1 - raw.len())? > 0 {}
+        } catch { e => fail store.io_fail(e) }
+    } else {
+        let fd = try { std.sys.Fs.open(file, .Read)? } catch { e => fail store.io_fail(e).within(file) }
+        defer std.sys.Fs.close_quiet(move fd)
+        try {
+            while raw.len() <= INPUT_LIMIT && std.sys.Fs.read_some_max(fd, mut raw, INPUT_LIMIT + 1 - raw.len())? > 0 {}
+        } catch { e => fail store.io_fail(e) }
+    }
+    val.ensure(raw.view_range(0, raw.len()).is_valid_utf8(), "stream did not contain valid UTF-8")?
+    val.ensure(raw.len() <= INPUT_LIMIT, "input exceeds 32 MiB")?
+    std.text.from_utf8_lossy(raw.view_range(0, raw.len()))
+}
+
+priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
+    let out = std.bytes.Bytes.new()
+    v.write(mut out)
+    out.push_byte('\n')
+    try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
+}
+
+priv fn summary(name: str, w: world.World) -> val.Value {
+    let f = val.Fields {}
+    f.push("session", val.str(name))
+    f.push("revision", .Uint(w.revision))
+    f.push("entities", .Uint(w.entities.len()))
+    f.push("time", val.num(w.time))
+    f.push("speed", val.num(w.speed))
+    f.push("view", val.str(w.view))
+    f.push("selected", val.opt_str(w.selected))
+    if w.density is .Some(d) { f.push("density", d.summary()) }
+    .Object(move f)
+}
+
+priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    let s = store.Store.new(args.root)
+    let name = args.session.clone()
+    match args.command {
+        .Open => {
+            if !s.list()?.contains(name) { s.create(name, world.World {})? }
+            emit(summary(name, s.load(name)?))?
+        }
+        .List => emit(val.strs(s.list()?))?
+        .Export => emit(val.object([("format", val.str("holorune.world/1")), ("world", s.load(name)?.to_value(.Wide))]))?
+        .Script { file, dry_run } => {
+            let before = s.load(name)?
+            let (after, result) = script.execute(before, input(file)?)?
+            after.revision = before.revision
+            after.validate()?
+            let changed = !(after == before)
+            if changed && !dry_run { after = s.commit(name, before.revision, after)? }
+            emit(val.object([("revision", .Uint(after.revision)), ("changed", .Bool(changed)), ("committed", .Bool(changed && !dry_run)), ("result", move result)]))?
+        }
+        .Timeline { time, speed } => {
+            let w = s.load(name)?
+            if time is .Some(t) { w.time = t }
+            if speed is .Some(x) { w.speed = x }
+            emit(summary(name, s.commit(name, w.revision, w)?))?
+        }
+        _ => fail val.Fail { message: "not available yet" }
+    }
 }

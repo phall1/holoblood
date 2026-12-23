@@ -1,0 +1,140 @@
+/// What each `world.*` call does to the staged world.
+namespace script
+
+priv fn call(mut t: Transaction, path: str, args: [u8]) needs { real.Libm } fails { val.Fail } {
+    let name: view str = path["world.".len()..]
+    let given = val.parse(unshift(std.text.from_utf8_lossy(args), prologue().len()))?
+    let a = given.take_items()
+    let arity = arity_of(name)
+    if a.len() != arity { fail val.Fail { message: "expected $arity arguments, got ${a.len()}" } }
+    let cost = 128 + args.len()
+    val.ensure(t.remaining >= cost, "world argument budget exceeded (16 MiB)")?
+    t.remaining -= cost
+    let reply = dispatch(mut t.staged, name, a)?
+    t.reply = std.bytes.Bytes.new()
+    reply.write(mut t.reply)
+}
+
+priv fn arity_of(name: str) -> u64 {
+    for m in METHODS { if m.0 == name { return m.1 } }
+    0
+}
+
+priv fn dispatch(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value needs { real.Libm } fails { val.Fail } {
+    match name {
+        "get" => entity_value(w, id_of(a[0])?)
+        "put" => put(mut w, a, "")?
+        "globe" => put(mut w, a, "globe")?
+        "graph" => put(mut w, a, "node")?
+        "patch" => patch(mut w, a)?
+        "remove" => remove(mut w, id_of(a[0])?)
+        "entities" => w.entities.to_value()
+        "inspect" => describe_world(w)
+        "cell" => w.cell(val.need(a[0].as_f64(), "expected longitude")?, val.need(a[1].as_f64(), "expected latitude")?)?
+        "style" => w.apply_style(a[0].clone())?
+        "select" => select(mut w, a[0])?
+        "camera" => camera(mut w, a[0])?
+        "timeline" => timeline(mut w, a[0])?
+        "view" => {
+            w.view = val.need(a[0].as_str(), "expected a view name")?.to_owned()
+            a[0].clone()
+        }
+        _ => fail val.Fail { message: "not available yet" }
+    }
+}
+
+/// The world for agents: layer metadata instead of the full binary grid.
+pub fn describe_world(w: world.World) -> val.Value {
+    let f = val.Fields {}
+    f.push("entities", w.entities.to_value())
+    f.push("camera", w.camera.to_value())
+    f.push("selected", val.opt_str(w.selected))
+    f.push("view", val.str(w.view))
+    f.push("revision", .Uint(w.revision))
+    f.push("time", val.num(w.time))
+    f.push("speed", val.num(w.speed))
+    if w.density is .Some(d) { f.push("density", d.summary()) }
+    f.push("style", w.style.to_value())
+    .Object(move f)
+}
+
+priv fn id_of(v: val.Value) -> str fails { val.Fail } {
+    match v { .Str(s) => if !s.is_empty() { return s.clone() }, _ => () }
+    fail val.Fail { message: "expected a nonempty string id" }
+}
+
+priv fn entity_value(w: world.World, id: str) -> val.Value { match w.entities.get(id) { .Some(e) => e.to_value(), .None => .Null } }
+
+priv fn put(mut w: world.World, a: Vec<val.Value>, kind: str) -> val.Value fails { val.Fail } {
+    let id = id_of(a[0])?
+    if !a[1].is_object() { fail val.Fail { message: "expected entity fields for ${val.debug(id)}" } }
+    let fields = a[1].clone()
+    if !kind.is_empty() { fields.set("kind", val.str(kind)) }
+    let e = try { world.Entity.from_value(fields)? } catch { e => fail e.within("invalid entity ${val.debug(id)}") }
+    let result = e.to_value()
+    w.entities.put(id, move e)
+    result
+}
+
+/// `current` with the members of `fields` replaced.
+priv fn merged(move current: val.Value, fields: val.Value) -> val.Value fails { val.Fail } {
+    match fields {
+        .Object(f) => for i in 0..f.len() { current.set(f.keys[i], f.items[i].clone()) }
+        _ => fail val.Fail { message: "expected an object of fields" }
+    }
+    current
+}
+
+priv fn patch(mut w: world.World, a: Vec<val.Value>) -> val.Value fails { val.Fail } {
+    let id = id_of(a[0])?
+    let i = val.need(w.entities.find(id), "no entity ${val.debug(id)}")?
+    let next = try { world.Entity.from_value(merged(w.entities.items[i].to_value(), a[1])?)? } catch { e => fail e.within("invalid patch for ${val.debug(id)}") }
+    let result = next.to_value()
+    w.entities.items[i] = next
+    result
+}
+
+/// Removes an entity with its selection, the links to it and their edges.
+priv fn remove(mut w: world.World, id: str) -> val.Value {
+    if w.entities.remove(id).is_none() { return .Bool(false) }
+    if w.selected is .Some(s) && s == id { w.selected = .None }
+    for i in 0..w.entities.len() {
+        let links = std.mem.replace(mut w.entities.items[i].links, [])
+        let before = links.len()
+        links.retain({ link => link != id })
+        if before != links.len() { drop_edges(mut w.entities.items[i].data, id) }
+        w.entities.items[i].links = links
+    }
+    .Bool(true)
+}
+
+priv fn drop_edges(mut data: val.Value, id: str) {
+    let .Some(f) = data.take_fields() else { return }
+    if f.find("edges") is .Some(at) {
+        if f.items[at].is_list() {
+            let edges = f.items[at].take_items()
+            edges.retain({ edge => (edge.str_of("to") ?? "") != id })
+            f.items[at] = .List(move edges)
+        }
+    }
+    data = .Object(move f)
+}
+
+priv fn select(mut w: world.World, v: val.Value) -> val.Value fails { val.Fail } {
+    w.selected = world.opt_str_from(v)?
+    val.opt_str(w.selected)
+}
+
+priv fn camera(mut w: world.World, fields: val.Value) -> val.Value fails { val.Fail } {
+    w.camera = world.Camera.from_value(merged(w.camera.to_value(), fields)?)?
+    w.camera.to_value()
+}
+
+priv fn timeline(mut w: world.World, fields: val.Value) -> val.Value fails { val.Fail } {
+    let next = merged(val.object([("time", val.num(w.time)), ("speed", val.num(w.speed))]), fields)?
+    let f = world.read_fields(next, "struct Timeline", ["time", "speed"])?
+    let (time, speed) = (world.read_f64(f, "time", 0.0)?, world.read_f64(f, "speed", 0.0)?)
+    w.time = time
+    w.speed = speed
+    val.object([("time", val.num(time)), ("speed", val.num(speed))])
+}
