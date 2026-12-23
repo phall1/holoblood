@@ -39,7 +39,8 @@ async function start() {
     for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const { name } = gl.getActiveUniform(p, i); at[name] = gl.getUniformLocation(p, name) }
     return { p, at }
   }
-  const line = program(0, 1), face = program(2, 3), shrink = program(4, 5), spread = program(4, 6), finish = program(4, 7), rays = program(4, 8)
+  const line = program(0, 1), face = program(2, 3), shrink = program(4, 5), spread = program(4, 6), finish = program(4, 7), rays = program(4, 15)
+  const sheet = program(8, 9), nearest = program(10, 11), drop = program(10, 12), bubble = program(10, 13), light = program(4, 14)
 
   // Lines are instances, so a part's lines are found by where the attributes begin.
   const buffer = (bytes) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (bytes) gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW); return b }
@@ -81,16 +82,92 @@ async function start() {
     }
     return { picture, frame, store, w, h }
   }
-  let main, shafts, halos = [], px = 1, detail = 1, slow = 0
+  let main, shafts, wet = [], halos = [], px = 1, detail = 1, slow = 0
   function resize() {
     px = Math.min(Math.max(devicePixelRatio || 1, 1.5), 2.5) * detail
     const w = Math.max(Math.round(canvas.clientWidth * px), 1), h = Math.max(Math.round(canvas.clientHeight * px), 1)
     if (main?.w === w && main.h === h) return
-    for (const t of [main, shafts, ...halos]) if (t) { gl.deleteTexture(t.picture); gl.deleteFramebuffer(t.frame); gl.deleteTexture(t.store) }
+    for (const t of [main, shafts, ...halos, ...wet]) if (t) { gl.deleteTexture(t.picture); gl.deleteFramebuffer(t.frame); gl.deleteTexture(t.store) }
+    wet = []
     canvas.width = w; canvas.height = h
     main = target(w, h, true)
     shafts = target(Math.max(w >> 1, 1), Math.max(h >> 1, 1))
     halos = Array.from({ length: LEVELS }, (_, i) => target(Math.max(w >> (i + 1), 1), Math.max(h >> (i + 1), 1)))
+  }
+
+  // The liquid, over the finished scene: its sheet, its drops, then one pass that bends the scene behind them.
+  const VIEW = 160, BLOB = 32, drops = buffer(), dropArray = gl.createVertexArray(), surface = gl.createTexture()
+  gl.bindVertexArray(dropArray)
+  for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribDivisor(i, 1) }
+  gl.bindVertexArray(null)
+  let side = 0, dropRoom = 0
+  if (!deep) e.shot_wet_dry(film)
+  function liquid() {
+    const at = need('wet', VIEW)
+    e.shot_wet(film, at, 1)
+    const v = new Float32Array(e.memory.buffer.slice(at, at + VIEW)), [blobs, bubbles, tank, points] = new Uint32Array(v.buffer, 144, 4)
+    if (!deep || (!tank && !blobs)) return main
+    if (!wet.length) wet = [target(main.w, main.h, true), target(main.w, main.h), ...[0, 1].map(() => target(Math.max(Math.round(main.w / Math.max(px, 1)), 1), Math.max(Math.round(main.h / Math.max(px, 1)), 1)))]
+    const [front, out, close, sum] = wet, count = blobs + bubbles
+    const use = (p, to, ...reads) => {
+      gl.useProgram(p.p)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to.frame); gl.viewport(0, 0, to.w, to.h)
+      if (p.at.view) gl.uniformMatrix4fv(p.at.view, false, v, 0, 16)
+      if (p.at.lens) gl.uniformMatrix3fv(p.at.lens, false, v, 16, 9)
+      if (p.at.eye) gl.uniform3fv(p.at.eye, v, 25, 3)
+      gl.uniform4fv(p.at.scale, v, 28, 4)
+      if (p.at.mood) gl.uniform4fv(p.at.mood, v, 32, 4)
+      reads.forEach(([name, texture], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, texture); gl.uniform1i(p.at[name], i) })
+    }
+    if (count) {
+      const from = need('blobs', count * BLOB)
+      e.shot_wet_blobs(film, from, count)
+      gl.bindVertexArray(dropArray); gl.bindBuffer(gl.ARRAY_BUFFER, drops)
+      if (count > dropRoom) gl.bufferData(gl.ARRAY_BUFFER, (dropRoom = Math.max(count, 4096)) * BLOB, gl.DYNAMIC_DRAW)
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(e.memory.buffer, from, count * BLOB))
+    }
+    const splat = (p, first, n, wide) => {
+      gl.uniform1f(p.at.wide, wide)
+      for (const i of [0, 1]) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, BLOB, first * BLOB + i * 16)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n)
+    }
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE)
+    if (bubbles) {
+      use(bubble, main)
+      gl.enable(gl.DEPTH_TEST); gl.depthMask(false); gl.depthFunc(gl.LEQUAL)
+      splat(bubble, blobs, bubbles, 1)
+    }
+    if (tank) {
+      const from = need('surface', points * points * 16)
+      e.shot_wet_surface(film, from, points * points)
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, surface)
+      if (side !== points) {
+        side = points
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, side, side)
+        for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE)
+        for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR)
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, side, side, gl.RGBA, gl.FLOAT, new Float32Array(e.memory.buffer, from, side * side * 4))
+    }
+    use(sheet, front, ['surface', surface], ['depth', main.store])
+    gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL)
+    gl.clearColor(1e4, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    if (tank) { gl.bindVertexArray(none); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, side * 2, side + 3) }
+    gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.bindVertexArray(dropArray)
+    use(nearest, close)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.blendEquation(gl.MIN)
+    if (blobs) splat(nearest, 0, blobs, 2.4)
+    gl.blendEquation(gl.FUNC_ADD)
+    use(drop, sum, ['front', front.picture], ['depth', main.store], ['close', close.picture])
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
+    if (blobs) splat(drop, 0, blobs, 2.4)
+    gl.disable(gl.BLEND); gl.bindVertexArray(none)
+    use(light, out, ['front', front.picture], ['depth', main.store], ['picture', main.picture], ['close', close.picture], ['drops', sum.picture])
+    gl.uniform1i(light.at.tank, tank)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.enable(gl.BLEND)
+    return out
   }
 
   function draw(t, passed) {
@@ -144,6 +221,9 @@ async function start() {
       if (inSpace) drawLines(0, inSpace)
     }
     gl.disable(gl.DEPTH_TEST)
+    const shown = liquid()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shown.frame); gl.viewport(0, 0, main.w, main.h)
+    gl.useProgram(line.p); gl.bindVertexArray(lineArray); gl.bindBuffer(gl.ARRAY_BUFFER, sparks)
     gl.uniform1f(line.at.veil, 1); gl.uniform1f(line.at.near, 0.001); gl.uniform4f(line.at.boost, 0, 0, 1, 0)
     gl.uniformMatrix4fv(line.at.view, false, scene, 16, 16)
     if (onGlass) drawLines(inSpace, onGlass)
@@ -159,7 +239,7 @@ async function start() {
       gl.uniform1i(p.at.picture, 0)
       if (p.at.texel) gl.uniform2f(p.at.texel, 1 / from.w, 1 / from.h)
     }
-    for (let i = 0; i < LEVELS; i++) { pass(shrink, i ? halos[i - 1] : main, halos[i]); gl.drawArrays(gl.TRIANGLES, 0, 3) }
+    for (let i = 0; i < LEVELS; i++) { pass(shrink, i ? halos[i - 1] : shown, halos[i]); gl.drawArrays(gl.TRIANGLES, 0, 3) }
     for (let i = LEVELS - 1; i > 0; i--) { pass(spread, halos[i], halos[i - 1], true); gl.drawArrays(gl.TRIANGLES, 0, 3) }
     gl.disable(gl.BLEND); gl.useProgram(rays.p)
     gl.bindFramebuffer(gl.FRAMEBUFFER, shafts.frame); gl.viewport(0, 0, shafts.w, shafts.h)
@@ -168,7 +248,7 @@ async function start() {
       gl.uniform1i(rays.at.depth, 0); gl.uniform4fv(rays.at.sunlight, sunlight); gl.uniform2f(rays.at.screen, main.w, main.h)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     } else gl.clear(gl.COLOR_BUFFER_BIT)
-    pass(finish, main, null)
+    pass(finish, shown, null)
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, shafts.picture); gl.uniform1i(finish.at.rays, 2)
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, halos[0].picture)
     gl.uniform1i(finish.at.halo, 1); gl.uniform1f(finish.at.time, t)

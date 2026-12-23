@@ -1,0 +1,258 @@
+/// The liquid's GPU programs. The tank's surface is a sheet read from a texture. Drops are soft discs that
+/// add up, so drops that touch have one outline. Then one pass bends, dyes and lights what is behind both.
+namespace shot
+
+/// Rows of the surface, then the four sides of glass below its edge. There are no buffers behind it.
+pub const WET_SHEET_VERTEX: str = """
+    #version 300 es
+    precision highp float;
+    uniform highp sampler2D surface;
+    uniform mat4 view;
+    uniform vec3 eye;
+    uniform vec4 scale, mood;
+    out vec3 spot;
+    flat out vec2 side;
+    out float w, below;
+    void main() {
+      int n = textureSize(surface, 0).x, a = gl_VertexID >> 1, b = gl_VertexID & 1, wall = gl_InstanceID - n + 1;
+      ivec2 c = wall < 0 ? ivec2(a, gl_InstanceID + b) : wall < 2 ? ivec2(wall * (n - 1), a) : ivec2(a, (wall - 2) * (n - 1));
+      side = wall < 0 ? vec2(0.) : wall < 2 ? vec2(float(wall) * 2. - 1., 0.) : vec2(0., float(wall) * 2. - 5.);
+      spot = vec3(vec2(c) / float(n - 1) * 2. - 1., 0.).xzy * mood.z;
+      spot.y = wall >= 0 && b == 1 ? mood.w : texelFetch(surface, c, 0).r;
+      below = wall >= 0 && b == 1 ? texelFetch(surface, c, 0).r - mood.w : 0.;
+      gl_Position = view * vec4(spot, 1.);
+      gl_Position.z = 0.;
+      w = gl_Position.w / scale.x;
+      // Only the panes that face the eye.
+      if (wall >= 0 && dot(side, eye.xz - spot.xz) <= 0.) gl_Position = vec4(2., 2., 2., 1.);
+    }
+    """
+
+pub const WET_SHEET_PIXEL: str = """
+    #version 300 es
+    precision highp float;
+    uniform highp sampler2D surface, depth;
+    uniform vec4 scale, mood;
+    in vec3 spot;
+    flat in vec2 side;
+    in float w, below;
+    out vec4 color;
+    float deep(float w) { return clamp(log2(1. + max(w, 0.) / scale.w) / 46., 0., 1.); }
+    void main() {
+      float d = deep(w);
+      if (d > texelFetch(depth, ivec2(gl_FragCoord.xy), 0).r) discard;
+      gl_FragDepth = d;
+      // Four reads between the points make a cubic blend of sixteen, so the light shows no facets.
+      float n = float(textureSize(surface, 0).x);
+      vec2 p = (spot.xz / mood.z * .5 + .5) * (n - 1.), i = floor(p), f = p - i, g = 1. - f;
+      vec2 w0 = g * g * g / 6., w1 = (4. - 6. * f * f + 3. * f * f * f) / 6., w3 = f * f * f / 6., a = w0 + w1, b = 1. - a;
+      vec2 q0 = (i - .5 + w1 / a) / n, q1 = (i + 1.5 + w3 / b) / n;
+      vec4 s = (texture(surface, q0) * a.x + texture(surface, vec2(q1.x, q0.y)) * b.x) * a.y + (texture(surface, vec2(q0.x, q1.y)) * a.x + texture(surface, q1) * b.x) * b.y;
+      vec3 up = normalize(vec3(-s.y, 1., -s.z));
+      color = side == vec2(0.) ? vec4(w, up.xz, s.a) : vec4(w, side, exp(-below * 480.));
+    }
+    """
+
+pub const WET_DROP_VERTEX: str = """
+    #version 300 es
+    precision highp float;
+    layout(location=0) in vec4 ball;
+    layout(location=1) in vec4 kind;
+    uniform vec4 scale;
+    uniform float wide;
+    out vec2 at;
+    flat out vec4 drop;
+    flat out vec2 way;
+    void main() {
+      at = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
+      float speed = length(kind.xy), reach = 1. + min(speed * .55, 1.1);
+      way = speed > .001 ? kind.xy / speed : vec2(1., 0.);
+      vec2 p = at * vec2(reach, inversesqrt(reach)) * ball.w * wide;
+      p = way * p.x + vec2(-way.y, way.x) * p.y;
+      gl_Position = vec4((ball.xy + p) * scale.yz, 0., ball.z);
+      drop = vec4(ball.z, ball.w, kind.zw);
+    }
+    """
+
+/// How near the nearest drop is. The blend keeps the least; the size is kept as its negative.
+pub const WET_NEAR_PIXEL: str = """
+    #version 300 es
+    precision highp float;
+    in vec2 at;
+    flat in vec4 drop;
+    flat in vec2 way;
+    out vec4 color;
+    void main() {
+      if (dot(at, at) > .3) discard;
+      color = vec4(drop.x, -drop.y, 0., 0.);
+    }
+    """
+
+pub const WET_DROP_PIXEL: str = """
+    #version 300 es
+    precision highp float;
+    uniform highp sampler2D front, depth;
+    uniform sampler2D close;
+    uniform vec4 scale;
+    in vec2 at;
+    flat in vec4 drop;
+    flat in vec2 way;
+    out vec4 color;
+    void main() {
+      float d = 1. - dot(at, at);
+      if (d <= 0.) discard;
+      ivec2 here = ivec2(gl_FragCoord.xy);
+      vec2 uv = gl_FragCoord.xy / vec2(textureSize(close, 0));
+      float w = drop.x - drop.y * d;
+      float solid = (exp2(texelFetch(depth, ivec2(uv * vec2(textureSize(depth, 0))), 0).r * 46.) - 1.) * scale.w;
+      float sheet = texelFetch(front, ivec2(uv * vec2(textureSize(front, 0))), 0).r;
+      if (w > solid) discard;
+      float g = d * d * d * drop.w;
+      g *= 1. - smoothstep(sheet - drop.y * .3, sheet + drop.y * 1.2, w);
+      float first = texelFetch(close, here, 0).r;
+      g *= 1. - smoothstep(1.5, 5., (drop.x - first) / drop.y);
+      vec2 n = way * at.x + vec2(-way.y, way.x) * at.y;
+      color = vec4(n * g, g, drop.z * g);
+    }
+    """
+
+/// Vapour in the liquid: a dark middle, a bright edge and a spark of the lamp.
+pub const WET_BUBBLE_PIXEL: str = """
+    #version 300 es
+    precision highp float;
+    uniform vec4 scale;
+    in vec2 at;
+    flat in vec4 drop;
+    flat in vec2 way;
+    out vec4 color;
+    float deep(float w) { return clamp(log2(1. + max(w, 0.) / scale.w) / 46., 0., 1.); }
+    void main() {
+      float r = length(at);
+      if (r > 1.) discard;
+      gl_FragDepth = deep(drop.x);
+      float edge = smoothstep(.55, .92, r) * (1. - smoothstep(.92, 1., r));
+      float lamp = 1. - smoothstep(.0, .22, length(at - vec2(-.3, .42)));
+      vec3 c = mix(vec3(1., .30, .10), vec3(1., .62, .26), drop.z);
+      color = vec4((c * edge * (.35 + .5 * at.y * at.y) * 1.3 + vec3(1., .9, .75) * lamp * 1.7) * drop.w, 1.);
+    }
+    """
+
+pub const WET_LIGHT: str = """
+    #version 300 es
+    precision highp float;
+    uniform highp sampler2D front, depth;
+    uniform sampler2D picture, close, drops;
+    uniform mat4 view;
+    uniform mat3 lens;
+    uniform vec3 eye;
+    uniform vec4 scale, mood;
+    uniform bool tank;
+    in vec2 uv;
+    out vec4 color;
+    const vec3 CHIP = vec3(0., .015, 0.);
+
+    float box(vec2 p, vec2 m, vec2 h, float soft) {
+      vec2 d = abs(p - m) - h;
+      return (1. - smoothstep(-soft, soft, d.x)) * (1. - smoothstep(-soft, soft, d.y));
+    }
+    // The lamps hang where the camera's own light would: they turn with it, so the rim never goes out.
+    vec3 lamps(vec3 r) {
+      vec3 ahead = normalize(vec3(lens[2].x, 0., lens[2].z)), across = vec3(-ahead.z, 0., ahead.x);
+      vec2 p = vec2(dot(r, across), dot(r, ahead)) / max(r.y, .06);
+      float up = smoothstep(.02, .12, r.y);
+      float tube = 0.;
+      for (int i = 0; i < 3; i++) tube += box(p, vec2(i == 0 ? -1.2 : .8 + float(i) * .22, 1.7), vec2(.03, 1.5), .03);
+      vec3 c = vec3(1., .88, .76) * (tube * 9. + box(p, vec2(.2, 4.6), vec2(3., .3), .5) * 1.1);
+      c += vec3(1., .26, .09) * box(p, vec2(0., -1.4), vec2(1.2, .3), .5) * 1.2;
+      return c * up + vec3(.34, .022, .010) * exp(-r.y * r.y * 14.) + vec3(.010, .0012, .0008);
+    }
+    float metres(vec2 at) { return (exp2(texelFetch(depth, ivec2(clamp(at, 0., .9999) * vec2(textureSize(depth, 0))), 0).r * 46.) - 1.) * scale.w * scale.x; }
+    vec3 ray(vec2 at) { return lens * vec3((at * 2. - 1.) / scale.yz, 1.); }
+    vec2 seen(vec3 p) { vec4 q = view * vec4(p, 1.); return q.xy / q.w * .5 + .5; }
+    // The light a warm point gives to a stretch of the liquid.
+    float warmth(vec3 p, vec3 d, float far, float soft) {
+      vec3 to = CHIP - p;
+      float b = dot(to, d), h = sqrt(max(dot(to, to) - b * b, 0.) + soft * soft);
+      return (atan((far - b) / h) + atan(b / h)) / h * exp(-h * 11.);
+    }
+    vec3 dye(vec3 c, float far) { return c * exp(-far * vec3(2., 9., 13.)) ; }
+
+    vec3 pool(vec4 s, vec3 n) {
+      vec3 v = ray(uv), d = normalize(v), p = eye + v * s.r * scale.x;
+      if (dot(n, d) > -.02) n = normalize(n - d * (dot(n, d) + .02));
+      float facing = clamp(-dot(n, d), 0., 1.), mirror = .028 + .972 * pow(1. - facing, 5.);
+      vec3 t = refract(d, n, .75);
+      vec3 wall = (sign(t) * mood.z - p) / t;
+      float far = max(min(min(wall.x, wall.z), t.y < 0. ? (mood.w - p.y) / t.y : 9.), 0.);
+      // Follow the bent ray until it goes behind something solid. Past a thin edge it goes on.
+      float w = s.r * scale.x, run = 0., last = 0., hit = far;
+      for (int i = 1; i <= 14; i++) {
+        run = far * pow(float(i) / 14., 1.5);
+        vec3 q = p + t * run;
+        float over = dot(q - eye, lens[2]) - metres(seen(q));
+        if (over > 0. && over < .02 + (run - last) * 1.5) {
+          float a = last, b = run;
+          for (int k = 0; k < 5; k++) {
+            float m = (a + b) * .5;
+            q = p + t * m;
+            if (dot(q - eye, lens[2]) > metres(seen(q))) b = m; else a = m;
+          }
+          q = p + t * b;
+          // It only slipped behind an edge if the two are still far apart.
+          if (dot(q - eye, lens[2]) - metres(seen(q)) < .004 + .004 * w) { hit = b; break; }
+        }
+        last = run;
+      }
+      run = hit;
+      vec2 at = seen(p + t * run);
+      if (metres(at) < w) at = uv;
+      // What lies past the edge of the picture is not known, so the bend eases off on the way there.
+      vec2 off = at - uv, room = max(mix(uv, 1. - uv, step(0., off)), .0001);
+      vec3 c = dye(texture(picture, uv + off * pow(1. + pow(abs(off) / room, vec2(3.)), vec2(-.3333))).rgb, run);
+      c += vec3(.036, .0013, .0008) * (1. - exp(-run * 3.5)) * exp(min(p.y + t.y * run * .4 - .1, 0.) * 5.);
+      c += vec3(1., .27, .045) * warmth(p, t, run, .03) * .0065 * mood.y;
+      // Where the liquid climbs the glass it catches the light. On top, heat shows.
+      c += n.y == 0. ? vec3(1., .22, .13) * s.a * .5 : vec3(1., .36, .08) * s.a * s.a * .35;
+      return c * (1. - mirror) + min(lamps(reflect(d, n)) * mirror, vec3(2.6)) * (n.y == 0. ? .25 : 1.);
+    }
+
+    vec3 bead(vec3 behind, vec4 b, vec3 n, float size) {
+      vec3 d = normalize(ray(uv)), e = lens * n;
+      float facing = clamp(-dot(e, d), 0., 1.), rim = 1. - facing;
+      float mirror = .045 + .955 * pow(rim, 4.);
+      vec2 bend = -n.xy * size * scale.yz * 1.3;
+      vec3 c = texture(picture, uv + bend).rgb * .65 + behind * .35;
+      float heat = clamp(b.a / max(b.b, .001), 0., 1.);
+      c = c * vec3(.74, .15, .10) + vec3(.030, .0012, .0007) * (.3 + .7 * facing);
+      // Light that came in at the far side leaves near the edge.
+      c += vec3(.42, .010, .003) * rim * rim * max(.5 - e.y * .8, 0.);
+      c += (vec3(1., .20, .025) * heat * 1.1 + vec3(1., .62, .28) * pow(heat, 4.) * 2.6) * (.15 + .85 * facing * facing);
+      return c + lamps(reflect(d, e)) * mirror * 1.6 + vec3(1., .80, .62) * pow(rim, 6.) * 1.3;
+    }
+
+    void wash() {
+      color = texture(picture, uv);
+      vec4 s = tank ? texelFetch(front, ivec2(gl_FragCoord.xy), 0) : vec4(1e4, 0., 0., 0.);
+      vec4 b = texture(drops, uv);
+      bool wet = s.r < 1e3;
+      if (!wet && b.b < .02) return;
+      vec3 n = vec3(0., 1., 0.);
+      if (wet) {
+        n = vec3(s.g, sqrt(max(1. - dot(s.gb, s.gb), 0.)), s.b);
+        color.rgb = pool(s, n);
+      }
+      const float EDGE = .34;
+      float soft = max(fwidth(b.b), .02), cover = smoothstep(EDGE - soft, EDGE + soft, b.b);
+      if (cover <= 0. || b.b < .02) return;
+      vec2 mean = b.rg / max(b.b, .02);
+      float round_ = sqrt(clamp((1. - pow(min(b.b, 1.), .3333)) / .302, 0., 1.));
+      float lean = min(max(length(mean) * 1.25, round_), .995);
+      vec2 way = mean / max(length(mean), .0001);
+      vec3 facing = vec3(way * lean, -sqrt(1. - lean * lean));
+      color.rgb = mix(color.rgb, bead(color.rgb, b, facing, max(-texture(close, uv).g, .002)), cover);
+    }
+    void main() {
+      wash();
+      color.rgb = mix(texture(picture, uv).rgb, color.rgb, mood.x);
+    }
+    """

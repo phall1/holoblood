@@ -1,0 +1,128 @@
+/// What the liquid promises: it stays in the tank, keeps its volume, and looks the same however a moment is reached.
+namespace shot
+
+priv struct Seen { surface: Vec<[f32; 4]>, blobs: Vec<Blob>, bubbles: u64 }
+
+priv fn wet_seen(f: Film) -> Seen { Seen { surface: [f.wet.surface[i].to_array() for i in 0..f.wet.surface.len()], blobs: f.wet.blobs.clone(), bubbles: f.wet.bubbles.len() } }
+
+/// How many numbers differ between two frames. They have to be the same to the last bit.
+priv fn wet_differ(a: Seen, b: Seen) -> u64 {
+    if a.blobs.len() != b.blobs.len() || a.bubbles != b.bubbles || a.surface.len() != b.surface.len() { return 1_000_000 }
+    let n: u64 = 0
+    for i in 0..a.surface.len() {
+        for k in 0u64..4 { if a.surface[i][k] != b.surface[i][k] { n += 1 } }
+    }
+    for i in 0..a.blobs.len() {
+        for k in 0u64..3 { if a.blobs[i].at[k] != b.blobs[i].at[k] { n += 1 } }
+        if a.blobs[i].radius != b.blobs[i].radius || a.blobs[i].heat != b.blobs[i].heat { n += 1 }
+    }
+    n
+}
+
+priv fn wet_inside(p: simd<f32, 4>) -> bool { p.lane(0).abs() < 0.55 && p.lane(2).abs() < 0.55 && p.lane(1) > -0.001 && p.lane(1) < 0.301 }
+
+/// Particles, spray and surface points that are not finite or not in the tank.
+priv fn wet_astray(f: Film) -> u64 {
+    let n: u64 = 0
+    for i in 0..WET_COUNT {
+        if !wet_inside(f.wet.p[i]) || !(f.wet.v[i].abs().reduce_max() < 10.0) { n += 1 }
+    }
+    for d in f.wet.flecks { if !wet_inside(d.at) || !(d.go.abs().reduce_max() < 10.0) { n += 1 } }
+    for s in f.wet.surface { if !(s.lane(0) > -0.05 && s.lane(0) < 0.3) || !(s.abs().reduce_max() < 50.0) { n += 1 } }
+    for b in f.wet.blobs { if !(b.at[0].abs() < 100.0) || !(b.at[2] > 0.0) || !(b.radius >= 0.0 && b.radius < 0.2) { n += 1 } }
+    n
+}
+
+test "the liquid stays in the tank and playing it shows the same as scrubbing to it" {
+    let f = Film.new()
+    let marks: [u64; 4] = [0, 77, 186, 199]
+    let played: Vec<Seen> = []
+    let (astray, spray): (u64, u64) = (0, 0)
+    for tick in 0u64..200 {
+        f.step(WET_FROM + tick.to_f64() / 60.0 + 0.004, 1.0 / 60.0, 1280.0, 720.0)
+        astray += wet_astray(f)
+        spray = std.num.max(spray, f.wet.flecks.len())
+        for m in marks { if m == tick { played.push(wet_seen(f)) } }
+    }
+    assert astray == 0
+    // The camera's arrival threw up a crown.
+    assert spray > 1000
+    // Backwards, forwards, and from the end of the film.
+    for k in [2u64, 0, 3, 1] {
+        f.step(WET_FROM + marks[k].to_f64() / 60.0 + 0.004, 0.0, 1280.0, 720.0)
+        assert wet_differ(wet_seen(f), played[k]) == 0
+    }
+    // The volume above the board is all still there.
+    let sum: f64 = 0.0
+    for s in f.wet.surface { sum += s.lane(0).to_f64() }
+    assert (sum / f.wet.surface.len().to_f64() - 0.119).abs() < 0.006
+    // A film that has never been here jumps straight in.
+    let fresh = Film.new()
+    fresh.step(WET_FROM + marks[2].to_f64() / 60.0 + 0.004, 0.0, 1280.0, 720.0)
+    assert wet_differ(wet_seen(fresh), played[2]) == 0
+}
+
+test "a hand stirs the tank, and a jump puts it back" {
+    let f = Film.new()
+    let at = WET_FROM + 0.5
+    f.step(at, 0.0, 1280.0, 720.0)
+    let still = wet_seen(f)
+    f.step(at - 0.2, 0.0, 1280.0, 720.0)
+    for i in 1u64..13 {
+        f.turn(30.0, 4.0, true)
+        f.step(at - 0.2 + i.to_f64() / 60.0, 1.0 / 60.0, 1280.0, 720.0)
+        assert wet_astray(f) == 0
+    }
+    assert f.wet.stirred
+    assert wet_differ(wet_seen(f), still) > 1000
+    f.turn(0.0, 0.0, false)
+    f.look = [0.0; 2]
+    f.step(at - 0.4, 0.0, 1280.0, 720.0)
+    f.step(at, 0.0, 1280.0, 720.0)
+    assert !f.wet.stirred
+    assert wet_differ(wet_seen(f), still) == 0
+}
+
+test "outside its window the liquid does nothing, and neither does a dry one" {
+    let f = Film.new()
+    for t in [0.0f64, 56.99, 68.0, 70.0] {
+        f.step(t, 0.0, 1280.0, 720.0)
+        assert !f.wet.ready && f.wet.blobs.is_empty() && f.wet.bubbles.is_empty()
+        assert f.wet_view().tank == 0
+    }
+    f.wet.dry = true
+    f.step(60.0, 0.0, 1280.0, 720.0)
+    assert !f.wet.ready && f.wet_view().tank == 0
+}
+
+test "drops can be added anywhere, for one frame" {
+    let f = Film.new()
+    f.step(10.0, 0.0, 1280.0, 720.0)
+    let ahead = f.eye.add(f.lens.z.mul(f.far))
+    f.blobs([ahead, f.eye.sub(f.lens.z.mul(f.far)), ahead.add(f.lens.x.mul(0.1))], 0.05, 1.7)
+    // The one behind the eye is left out.
+    assert f.wet.blobs.len() == 2
+    assert (f.wet.blobs[0].at[2] - 1.0).abs() < 0.0001 && f.wet.blobs[0].at[0].abs() < 0.0001
+    assert f.wet.blobs[0].heat == 1.0
+    f.step(10.1, 0.1, 1280.0, 720.0)
+    assert f.wet.blobs.is_empty()
+}
+
+test "the whole window holds, and the second splash replays the same" {
+    let f = Film.new()
+    let (astray, full): (u64, u64) = (0, 0)
+    let played: Vec<Seen> = []
+    for tick in 0u64..110 {
+        f.step(WET_FROM + tick.to_f64() * 0.1 + 0.004, 0.1, 1280.0, 720.0)
+        astray += wet_astray(f)
+        full = std.num.max(full, f.wet.first[WET_COUNT].to_u64())
+        if tick == 72 || tick == 109 { played.push(wet_seen(f)) }
+    }
+    assert astray == 0
+    // No neighbour was ever left out for want of room.
+    assert full + 4 < WET_MOST_PAIRS
+    f.step(WET_FROM + 7.204, 0.0, 1280.0, 720.0)
+    assert wet_differ(wet_seen(f), played[0]) == 0
+    f.step(WET_FROM + 10.904, 0.0, 1280.0, 720.0)
+    assert wet_differ(wet_seen(f), played[1]) == 0
+}

@@ -70,8 +70,30 @@ pub fn shot_turn(film: u64, dx: f64, dy: f64, held: u32) { cells.lend<Film, ()>(
 /// Copies out shader number `which` and answers its length.
 @export("shot_shader")
 pub fn shot_shader(which: u32, mut out: [u8]) -> u32 {
-    let text: str = match which { 0 => LINE_VERTEX, 1 => LINE_PIXEL, 2 => FACE_VERTEX, 3 => FACE_PIXEL, 4 => SCREEN_VERTEX, 5 => SHRINK, 6 => SPREAD, 7 => FINISH, _ => RAYS }
+    let text: str = match which { 0 => LINE_VERTEX, 1 => LINE_PIXEL, 2 => FACE_VERTEX, 3 => FACE_PIXEL, 4 => SCREEN_VERTEX, 5 => SHRINK, 6 => SPREAD, 7 => FINISH, 8 => WET_SHEET_VERTEX, 9 => WET_SHEET_PIXEL, 10 => WET_DROP_VERTEX, 11 => WET_NEAR_PIXEL, 12 => WET_DROP_PIXEL, 13 => WET_BUBBLE_PIXEL, 14 => WET_LIGHT, _ => RAYS }
     let bytes: [u8] = text
     let _ = std.slice.copy_from(mut out[..bytes.len()], bytes)
     bytes.len().to_u32()
 }
+
+/// What the liquid needs this frame. Nothing is drawn when it has no tank, drops or bubbles.
+@export("shot_wet")
+pub fn shot_wet(film: u64, mut out: [WetView]) { out[0] = cells.lend<Film, WetView>(film) { f => f.wet_view() } }
+
+/// The frame's drops, then its bubbles.
+@export("shot_wet_blobs")
+pub fn shot_wet_blobs(film: u64, mut out: [Blob]) {
+    cells.lend<Film, ()>(film) { f =>
+        let n = f.wet.blobs.len()
+        let _ = std.slice.copy_from(mut out[..n], f.wet.blobs)
+        let _ = std.slice.copy_from(mut out[n..], f.wet.bubbles)
+    }
+}
+
+/// The tank's surface: a height, two slopes and heat for each of its points.
+@export("shot_wet_surface")
+pub fn shot_wet_surface(film: u64, mut out: [simd<f32, 4>]) { cells.lend<Film, ()>(film) { f => let _ = std.slice.copy_from(mut out[..], f.wet.surface) } }
+
+/// Stops the liquid from being worked out, on a screen that cannot draw it.
+@export("shot_wet_dry")
+pub fn shot_wet_dry(film: u64) { cells.lend<Film, ()>(film) { f => f.wet.dry = true } }

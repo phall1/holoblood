@@ -53,6 +53,11 @@ far and from which angle. See [forge.blood](packages/shot/forge.blood) and
 It remembers nothing from the frame before, except how far you have dragged the view. That is why `?t=`
 works, and why a test can check that the last picture is the first one.
 
+**The liquid is simulated.** The coolant round the chip is 5,476 particles that push each other apart, stepped
+60 times a second, with ripples and spray on top. It does have a past, so a jump replays it from the start of
+the scene or the nearest saved half second. Played or jumped to, a moment looks the same to the last bit,
+unless you stir the tank by dragging. See [liquid.blood](packages/shot/liquid.blood).
+
 **It carries its own shaders.** They are GLSL text inside the Blood program
 ([shaders.blood](packages/shot/shaders.blood)). The page asks for them and WebGL2 compiles them.
 

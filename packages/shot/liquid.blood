@@ -1,0 +1,792 @@
+/// The coolant in the immersion tank: a position-based fluid, its spray, its ripples and its bubbles.
+///
+/// The state at step `n` is a pure replay of `n` fixed steps from `WET_FROM`, whatever order the film is
+/// shown in, and the picture between two steps only depends on `t`. A copy is kept every half second, so
+/// going back costs at most `WET_KEEP - 1` steps, and only the first cold jump into the window replays
+/// it from the start. A hand that stirs the tank leaves that path until the film next jumps.
+namespace shot
+
+/// The film seconds between which there is any liquid.
+pub const WET_FROM: f64 = 57.0
+pub const WET_UNTIL: f64 = 68.0
+/// The camera arrives, and the request leaves.
+pub const WET_ARRIVES: f64 = 60.0
+pub const WET_LEAVES: f64 = 65.3
+
+/// Half the tank's width, its bottom, its rim and how high the liquid stands, in metres.
+pub const WET_HALF: f64 = 0.55
+pub const WET_BOTTOM: f64 = -0.45
+pub const WET_RIM: f64 = 0.30
+pub const WET_STEPS: f64 = 60.0
+
+/// Only the liquid above the board moves enough to simulate: 37 x 37 x 4 particles, a grid of `WET_GAP`.
+priv const WET_ROW: u64 = 37
+priv const WET_LAYERS: u64 = 4
+pub const WET_COUNT: u64 = 5476
+priv const WET_GAP: f64 = 0.0297297
+priv const WET_KEEP: u64 = 30
+/// More steps than this in one frame, 0.2 s, is a jump.
+priv const WET_JUMP: u64 = 12
+priv const WET_DT: f32 = 0.016666667
+/// How far a particle feels others.
+priv const WET_REACH: f32 = 0.049
+priv const WET_ROUNDS: u64 = 2
+/// Rows of cells one reach high and deep, each cut finer along x.
+priv const WET_CELLS: [u64; 3] = [69, 7, 23]
+priv const WET_CELL_COUNT: u64 = 11109
+priv const WET_FINE: f32 = 3.0
+priv const WET_MOST_PAIRS: u64 = 160_000
+
+/// The columns the surface is measured in, with a border, and the finer points it is drawn with.
+priv const WET_COLUMNS: u64 = 33
+priv const WET_COLUMN: f64 = 0.0366667
+pub const WET_SIDE: u64 = 96
+priv const WET_POINTS: u64 = 9216
+priv const WET_MOST_SPRAY: u64 = 3000
+
+/// One drop as the GPU draws it: where it is from the eye and its size, both over the camera's distance.
+@derive(Copy)
+@repr(C)
+pub struct Blob { at: [f32; 3], radius: f32, pull: [f32; 2], heat: f32, fade: f32 }
+
+/// What the liquid's shaders need besides their textures. All of it is in the tank's frame.
+@derive(Copy)
+@repr(C)
+pub struct WetView { view: [f32; 16], lens: [f32; 9], eye: [f32; 3], scale: [f32; 4], mood: [f32; 4], blobs: u32, bubbles: u32, tank: u32, side: u32 }
+
+/// A drop thrown clear of the rest: its radius rides in `at`, its heat in `go`.
+@derive(Copy)
+priv struct Fleck { at: simd<f32, 4>, go: simd<f32, 4> }
+
+priv struct Kept { step: u64, p: Vec<simd<f32, 4>>, v: Vec<simd<f32, 4>>, crowd: Vec<f32>, flecks: Vec<Fleck>, rise: Vec<f32>, speed: Vec<f32> }
+
+pub struct Wet {
+    /// Frames are not drawn, so nothing is worked out either.
+    dry: bool = false
+    ready: bool = false
+    step: u64 = 0
+    stirred: bool = false
+    look: [f64; 2] = [0.0; 2]
+    /// Where each particle is and how fast it goes. The last lane of `v` is heat.
+    p: Vec<simd<f32, 4>> = []
+    v: Vec<simd<f32, 4>> = []
+    was: Vec<simd<f32, 4>> = []
+    p_next: Vec<simd<f32, 4>> = []
+    was_next: Vec<simd<f32, 4>> = []
+    crowd: Vec<f32> = []
+    tug: Vec<f32> = []
+    push: Vec<simd<f32, 4>> = []
+    home: Vec<u32> = []
+    cells: Vec<u32> = []
+    pairs: Vec<u32> = []
+    pull: Vec<simd<f32, 4>> = []
+    /// Where each particle's neighbours begin in `pairs`, and the coordinates apart, to test four at once.
+    first: Vec<u32> = []
+    xs: Vec<f32> = []
+    ys: Vec<f32> = []
+    zs: Vec<f32> = []
+    flecks: Vec<Fleck> = []
+    /// Ripples too fine for the particles: a wave equation on the drawn points.
+    rise: Vec<f32> = []
+    speed: Vec<f32> = []
+    depth: Vec<f32> = []
+    warm: Vec<f32> = []
+    share: Vec<f32> = []
+    level: Vec<f32> = []
+    glow: Vec<f32> = []
+    rows: Vec<f32> = []
+    surface: Vec<simd<f32, 4>> = []
+    kept: Vec<Kept> = []
+    blobs: Vec<Blob> = []
+    bubbles: Vec<Blob> = []
+}
+
+priv fn four(x: f32, y: f32, z: f32, w: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, w]) }
+priv fn wet_all(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+
+// Setting up
+
+priv fn Wet.prepare(mut w: Wet) {
+    if w.ready { return }
+    w.ready = true
+    let zero = wet_all(0.0)
+    w.p = [zero for _ in 0..WET_COUNT]
+    w.v = [zero for _ in 0..WET_COUNT]
+    w.was = [zero for _ in 0..WET_COUNT]
+    w.p_next = [zero for _ in 0..WET_COUNT]
+    w.was_next = [zero for _ in 0..WET_COUNT]
+    w.push = [zero for _ in 0..WET_COUNT]
+    w.crowd = [1.0f32 for _ in 0..WET_COUNT]
+    w.tug = [0.0f32 for _ in 0..WET_COUNT]
+    w.home = [0u32 for _ in 0..WET_COUNT]
+    w.cells = [0u32 for _ in 0..WET_CELL_COUNT + 1]
+    w.first = [0u32 for _ in 0..WET_COUNT + 1]
+    w.xs = [0.0f32 for _ in 0..WET_COUNT + 4]
+    w.ys = [0.0f32 for _ in 0..WET_COUNT + 4]
+    w.zs = [0.0f32 for _ in 0..WET_COUNT + 4]
+    w.pairs = [0u32 for _ in 0..WET_MOST_PAIRS]
+    w.pull = [zero for _ in 0..WET_MOST_PAIRS]
+    w.flecks = Vec.with_capacity(WET_MOST_SPRAY)
+    w.rise = [0.0f32 for _ in 0..WET_POINTS]
+    w.speed = [0.0f32 for _ in 0..WET_POINTS]
+    w.level = [0.0f32 for _ in 0..WET_POINTS]
+    w.glow = [0.0f32 for _ in 0..WET_POINTS]
+    w.surface = [zero for _ in 0..WET_POINTS]
+    w.depth = [0.0f32 for _ in 0..WET_COLUMNS * WET_COLUMNS + 4]
+    w.warm = [0.0f32 for _ in 0..WET_COLUMNS * WET_COLUMNS + 4]
+    w.rows = [0.0f32 for _ in 0..WET_COLUMNS * WET_SIDE * 2]
+    w.share = [wet_share(i) for i in 0..WET_COLUMNS]
+    w.pour()
+    w.keep()
+}
+
+/// A still, level tank that has just been nudged along x.
+priv fn Wet.pour(mut w: Wet) {
+    let gap = WET_GAP
+    for i in 0..WET_COUNT {
+        let (a, b, c) = (i % WET_ROW, i / WET_ROW % WET_ROW, i / (WET_ROW * WET_ROW))
+        let n = i.to_f64()
+        let off = v3(chance(n) - 0.5, chance(n + 0.37) - 0.5, chance(n + 0.71) - 0.5).mul(gap * 0.3)
+        let x = -WET_HALF + (a.to_f64() + 0.5) * gap + off.x
+        let z = -WET_HALF + (b.to_f64() + 0.5) * gap + off.z
+        w.p[i] = four(x.to_f32(), ((c.to_f64() + 0.5) * gap + off.y).to_f32(), z.to_f32(), 0.0)
+        w.v[i] = four((0.16 * std.f64.cos(x * 2.856)).to_f32(), 0.0, (0.07 * std.f64.cos(z * 2.856)).to_f32(), 0.0)
+    }
+    w.step = 0
+}
+
+priv fn Wet.keep(mut w: Wet) {
+    w.kept.push(Kept { step: w.step, p: w.p.clone(), v: w.v.clone(), crowd: w.crowd.clone(), flecks: w.flecks.clone(), rise: w.rise.clone(), speed: w.speed.clone() })
+}
+
+priv fn Wet.restore(mut w: Wet, step: u64) {
+    let from = std.num.min(step / WET_KEEP, w.kept.len() - 1)
+    w.step = w.kept[from].step
+    let _ = std.slice.copy_from(mut w.p[..], w.kept[from].p)
+    let _ = std.slice.copy_from(mut w.v[..], w.kept[from].v)
+    let _ = std.slice.copy_from(mut w.crowd[..], w.kept[from].crowd)
+    let _ = std.slice.copy_from(mut w.rise[..], w.kept[from].rise)
+    let _ = std.slice.copy_from(mut w.speed[..], w.kept[from].speed)
+    w.flecks.clear()
+    for d in w.kept[from].flecks { w.flecks.push(d) }
+    w.stirred = false
+}
+
+/// Brings the tank to step `to`, from the nearest state that is known.
+priv fn Wet.reach_step(mut w: Wet, to: u64, hand: V3) {
+    let jumped = to < w.step || to > w.step + WET_JUMP
+    if jumped && (to < w.step || w.stirred || to / WET_KEEP * WET_KEEP > w.step) { w.restore(to) }
+    while w.step < to {
+        w.advance(hand)
+        if !w.stirred && w.step % WET_KEEP == 0 && w.step / WET_KEEP == w.kept.len() { w.keep() }
+    }
+}
+
+// One step
+
+/// A bump of height 1 round `at`.
+priv fn wet_bump(x: f32, at: f32, wide: f32) -> f32 {
+    let u = (x - at) / wide
+    if u * u >= 1.0 { 0.0 } else { (1.0 - u * u) * (1.0 - u * u) }
+}
+
+/// What pushes on the liquid: weight, the tank's own sway, the plume over the chip and the two splashes.
+priv fn Wet.drive(mut w: Wet, hand: V3) {
+    let t = w.step.to_f64() / WET_STEPS
+    let sway = (0.55 * std.f64.cos(t * 3.0) * std.f64.exp(-0.1 * t)).to_f32()
+    let boil = (7.4 + 2.6 * std.f64.sin(t * 5.3) + 1.6 * std.f64.sin(t * 11.9)).to_f32()
+    let since = [w.step.to_i64() - ((WET_ARRIVES - WET_FROM) * WET_STEPS).to_i64(), w.step.to_i64() - ((WET_LEAVES - WET_FROM) * WET_STEPS).to_i64()]
+    let hit = since[0] >= 0 && since[0] < 5
+    let pouring = [since[0] >= 0 && since[0] < WET_POURS, since[1] >= 0 && since[1] < WET_POURS]
+    let leave = since[1] >= 0 && since[1] < 5
+    let every = four((sway + hand.x.to_f32()) * WET_DT, -9.81 * WET_DT, hand.z.to_f32() * WET_DT, 0.0)
+    let cool = four(1.0, 1.0, 1.0, 0.994)
+    let (lean_x, lean_z) = ((0.012 * std.f64.sin(t * 2.3)).to_f32(), (0.012 * std.f64.cos(t * 1.7)).to_f32())
+    for i in 0..WET_COUNT {
+        w.v[i] = w.v[i].add(every).mul(cool)
+        let (x, z) = (w.p[i].lane(0), w.p[i].lane(2))
+        let far = x * x + z * z
+        // Nothing else reaches further than this from the chip.
+        if far > 0.0576 { continue }
+        let p = w.p[i].to_array()
+        let v = w.v[i].to_array()
+        let r = std.f32.sqrt(far)
+        let out = 1.0 / r.max(0.004)
+        let (ax, ay, az): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        let heat = v[3]
+        if r < 0.2 {
+            let (dx, dz) = (x - lean_x, z - lean_z)
+            let near = std.f32.sqrt(dx * dx + dz * dz)
+            let plume = wet_bump(near, 0.0, 0.085)
+            ay += plume * boil
+            // Drawn in along the bottom, spread at the top.
+            let spread = (p[1] - 0.055) * 26.0 * wet_bump(near, 0.06, 0.07)
+            ax += x * out * spread
+            az += z * out * spread
+            if p[1] < 0.034 { heat += (1.0 - heat) * 0.16 * wet_bump(near, 0.0, 0.075) }
+        }
+        let (vx, vy, vz) = (v[0] + ax * WET_DT, v[1] + ay * WET_DT, v[2] + az * WET_DT)
+        if hit && r < 0.24 {
+            let (down, up) = (wet_bump(r, 0.0, 0.1), wet_bump(r, 0.125, 0.06))
+            vy += 0.34 * up - 0.42 * down
+            let away = 0.22 * wet_bump(r, 0.08, 0.1) * out
+            vx += x * away
+            vz += z * away
+        }
+        if leave && r < 0.24 {
+            let (down, up) = (wet_bump(r, 0.075, 0.06), wet_bump(r, 0.145, 0.055))
+            vy += 0.44 * wet_bump(r, 0.0, 0.055) + 0.3 * up - 0.3 * down
+            let away = 0.16 * wet_bump(r, 0.13, 0.08) * out
+            vx += x * away
+            vz += z * away
+        }
+        w.v[i] = four(vx, vy, vz, heat)
+    }
+    if pouring[0] { w.crown(since[0].to_u64(), false) }
+    if pouring[1] { w.crown(since[1].to_u64(), true) }
+}
+
+/// For how many steps the sheet keeps rising out of the liquid.
+priv const WET_POURS: i64 = 13
+
+/// The thin sheet a splash throws up: rows of fine drops that leave as fingers and tear into beads.
+priv fn Wet.crown(mut w: Wet, tick: u64, leaving: bool) {
+    let fingers: f64 = if leaving { 17.0 } else { 13.0 }
+    let around: u64 = 88
+    for row in 0u64..2 {
+        for k in 0..around {
+            let seed = (tick * 2 + row).to_f64() * 131.0 + k.to_f64() * 1.7 + (if leaving { 5000.0 } else { 0.0 })
+            let a = (k.to_f64() + 0.5 * (row % 2).to_f64() + 0.35 * chance(seed)) / around.to_f64() * TAU
+            let finger = 0.5 + 0.5 * std.f64.cos(a * fingers + 1.3 * std.f64.sin(a * 3.0))
+            let late = (tick * 2 + row).to_f64() / (WET_POURS * 2).to_f64()
+            // The first to leave are the fastest, so the sheet stretches from the liquid to its rim.
+            let up = (1.5 - 1.25 * late) * (0.72 + 0.28 * finger) + 0.05 * (chance(seed + 9.0) - 0.5)
+            let out = (0.50 - 0.22 * late) * (0.86 + 0.2 * finger) + 0.03 * (chance(seed + 3.0) - 0.5)
+            let r = (if leaving { 0.105 } else { 0.095 }) + 0.03 * late
+            let at = polar(r, a, 0.0)
+            let bead = ease(0.86, 1.0, chance(seed + 21.0))
+            let size = 0.0062 + 0.0022 * finger * (1.0 - late) + 0.0025 * bead
+            w.fleck(v3(at.x, 0.116 + up * row.to_f64() / 120.0, at.y), v3(at.x / r * out, up, at.y / r * out), size, 0.03 * (1.0 - late))
+        }
+    }
+    if leaving {
+        for k in 0u64..12 {
+            let seed = tick.to_f64() * 77.0 + k.to_f64()
+            let at = polar(0.011 * chance(seed), TAU * chance(seed + 0.5), 0.0)
+            w.fleck(v3(at.x, 0.13, at.y), v3(at.x * 3.0, 1.8 - 0.11 * tick.to_f64() - 0.12 * chance(seed + 2.0), at.y * 3.0), 0.0045 + 0.004 * chance(seed + 4.0), 0.16)
+        }
+    }
+}
+
+priv fn Wet.fleck(mut w: Wet, at: V3, go: V3, size: f64, heat: f64) {
+    if w.flecks.len() >= WET_MOST_SPRAY { return }
+    w.flecks.push(Fleck { at: four(at.x.to_f32(), at.y.to_f32(), at.z.to_f32(), size.to_f32()), go: four(go.x.to_f32(), go.y.to_f32(), go.z.to_f32(), heat.to_f32()) })
+}
+
+priv fn wet_cell(x: f32, from: f32, most: u64) -> u64 { std.num.min(((x - from) / WET_REACH).to_u64(), most - 1) }
+
+priv fn wet_across(x: f32) -> u64 { std.num.min(((x + WET_HALF.to_f32()) * (WET_FINE / WET_REACH)).to_u64(), WET_CELLS[0] - 1) }
+
+/// Puts particles that are near each other in space near each other in memory.
+priv fn Wet.sort(mut w: Wet) {
+    for i in 0..w.cells.len() { w.cells[i] = 0 }
+    let half = WET_HALF.to_f32()
+    for i in 0..WET_COUNT {
+        let p = w.p[i].to_array()
+        let c = (wet_cell(p[2], -half, WET_CELLS[2]) * WET_CELLS[1] + wet_cell(p[1], 0.0, WET_CELLS[1])) * WET_CELLS[0] + wet_across(p[0])
+        w.home[i] = c.to_u32()
+        w.cells[c] += 1
+    }
+    let sum: u32 = 0
+    for i in 0..w.cells.len() {
+        sum += w.cells[i]
+        w.cells[i] = sum
+    }
+    for k in 0..WET_COUNT {
+        let i = WET_COUNT - 1 - k
+        let c = w.home[i].to_u64()
+        let to = w.cells[c] - 1
+        w.cells[c] = to
+        w.p_next[to.to_u64()] = w.p[i]
+        w.was_next[to.to_u64()] = w.was[i]
+    }
+    std.mem.swap(mut w.p, mut w.p_next)
+    std.mem.swap(mut w.was, mut w.was_next)
+}
+
+/// Lists every particle of `from..to` that is near a place, four at a time.
+@inline
+priv fn wet_near(xs: [f32], ys: [f32], zs: [f32], i: u64, from: u64, to: u64, mut pairs: [u32], count: u64) -> u64 {
+    let n = count
+    let limit = WET_REACH * WET_REACH
+    let (x, y, z) = (wet_all(xs[i]), wet_all(ys[i]), wet_all(zs[i]))
+    let j = from
+    while j < to {
+        let (dx, dy, dz) = (std.simd.f32x4.load_slice(xs, j).sub(x), std.simd.f32x4.load_slice(ys, j).sub(y), std.simd.f32x4.load_slice(zs, j).sub(z))
+        let q = dx.mul(dx).add(dy.mul(dy)).add(dz.mul(dz))
+        if n + 4 > pairs.len() { return n }
+        for k in 0u64..4 {
+            pairs[n] = (j + k).to_u32()
+            n += if q.lane(k) < limit && j + k < to { 1 } else { 0 }
+        }
+        j += 4
+    }
+    n
+}
+
+/// Lists each particle's neighbours that come after it: those of `i` are `first[i]..first[i + 1]`.
+@inline(never)
+priv fn wet_pairs(xs: [f32], ys: [f32], zs: [f32], cells: [u32], mut first: [u32], mut pairs: [u32]) {
+    let (nx, ny, nz) = (WET_CELLS[0], WET_CELLS[1], WET_CELLS[2])
+    let limit = WET_REACH * WET_REACH
+    let n: u64 = 0
+    for z in 0..nz {
+        for y in 0..ny {
+            let row = (z * ny + y) * nx
+            let (low, high, back) = (y.to_f32() * WET_REACH, (y + 1).to_f32() * WET_REACH, (z + 1).to_f32() * WET_REACH - WET_HALF.to_f32())
+            for i in cells[row].to_u64()..cells[row + nx].to_u64() {
+                first[i] = n.to_u32()
+                let x = xs[i]
+                n = wet_near(xs, ys, zs, i, i + 1, cells[row + wet_across(x + WET_REACH) + 1].to_u64(), mut pairs, n)
+                let (down, up, deep) = ((ys[i] - low) * (ys[i] - low), (high - ys[i]) * (high - ys[i]), (back - zs[i]) * (back - zs[i]))
+                // The rows after this one that touch it, and what is left of the reach at their nearest edge.
+                let next = row + ny * nx
+                let others = [(row + nx, limit - up, y + 1 < ny), (next, limit - deep, z + 1 < nz), (next - nx, limit - deep - down, z + 1 < nz && y > 0), (next + nx, limit - deep - up, z + 1 < nz && y + 1 < ny)]
+                for o in others {
+                    if !o.2 || o.1 <= 0.0 { continue }
+                    let wide = std.f32.sqrt(o.1)
+                    n = wet_near(xs, ys, zs, i, cells[o.0 + wet_across(x - wide)].to_u64(), cells[o.0 + wet_across(x + wide) + 1].to_u64(), mut pairs, n)
+                }
+            }
+        }
+    }
+    first[WET_COUNT] = n.to_u32()
+}
+
+/// How crowded a particle is with nobody near, and how that and its slope grow with a neighbour.
+priv const WET_ALONE: f32 = 0.35
+priv const WET_STEEP: f32 = 1332.0
+/// How hard a particle is to move, for the neighbours it has inside the liquid. It grows as they close in.
+priv const WET_EASE: f32 = 1170.0
+
+/// How crowded each particle is, 1 at rest, and how each pair would part. The last lane is how near they are.
+@inline(never)
+priv fn wet_crowd(p: [simd<f32, 4>], first: [u32], pairs: [u32], mut pull: [simd<f32, 4>], mut crowd: [f32]) {
+    let per = 1.0 / (WET_REACH * WET_REACH)
+    // Glass and board count as the liquid's own reflection. Without them it would pile up there.
+    let (half, side, floor, one) = (WET_HALF.to_f32(), four(-1.0, 0.0, -1.0, 0.0), four(0.0, 1.0, 0.0, 0.0), wet_all(1.0))
+    let shell = four(half, 0.0, half, 1.0)
+    for i in 0..WET_COUNT {
+        let away = p[i].abs().mul(side).add(p[i].mul(floor)).add(shell)
+        let near = one.sub(away.mul(away).mul(wet_all(4.0 * per))).max(wet_all(0.0))
+        crowd[i] = WET_ALONE + near.mul(near).mul(near).reduce_add() * 0.45
+    }
+    for i in 0..WET_COUNT {
+        let me = p[i]
+        let sum = crowd[i]
+        for k in first[i].to_u64()..first[i + 1].to_u64() {
+            let j = pairs[k].to_u64()
+            let d = me.sub(p[j])
+            let q = d.mul(d)
+            let left = 1.0 - (q.lane(0) + q.lane(1) + q.lane(2)) * per
+            let near = if left > 0.0 { left } else { 0.0 }
+            // The cube serves as the kernel and, bent a little, as its slope, so nothing takes a root.
+            let cube = near * near * near
+            pull[k] = d.mul(wet_all(cube * (1.0 + cube) * -WET_STEEP)).add(four(0.0, 0.0, 0.0, cube))
+            sum += cube * WET_ALONE
+            crowd[j] += cube * WET_ALONE
+        }
+        crowd[i] = sum
+    }
+}
+
+/// Moves each pair apart until nobody is crowded.
+@inline(never)
+priv fn wet_part(first: [u32], pairs: [u32], pull: [simd<f32, 4>], tug: [f32], mut push: [simd<f32, 4>]) {
+    for i in 0..WET_COUNT { push[i] = wet_all(0.0) }
+    for i in 0..WET_COUNT {
+        let (sum, mine) = (push[i], tug[i])
+        for k in first[i].to_u64()..first[i + 1].to_u64() {
+            let j = pairs[k].to_u64()
+            let d = pull[k].mul(wet_all(mine + tug[j]))
+            sum = sum.add(d)
+            push[j] = push[j].sub(d)
+        }
+        push[i] = sum
+    }
+}
+
+/// Neighbours share momentum and heat, and hold on to each other.
+@inline(never)
+priv fn wet_share_motion(first: [u32], pairs: [u32], pull: [simd<f32, 4>], v: [simd<f32, 4>], mut push: [simd<f32, 4>]) {
+    for i in 0..WET_COUNT { push[i] = wet_all(0.0) }
+    let hold = four(0.00038, 0.00038, 0.00038, 0.0)
+    for i in 0..WET_COUNT {
+        let (sum, mine) = (push[i], v[i])
+        for k in first[i].to_u64()..first[i + 1].to_u64() {
+            let j = pairs[k].to_u64()
+            let g = pull[k]
+            let d = v[j].sub(mine).mul(wet_all(g.lane(3) * 0.08)).add(g.mul(hold))
+            sum = sum.add(d)
+            push[j] = push[j].sub(d)
+        }
+        push[i] = sum
+    }
+}
+
+priv fn Wet.advance(mut w: Wet, hand: V3) {
+    if hand.dot(hand) > 0.0 { w.stirred = true }
+    w.drive(hand)
+    let half = (WET_HALF - WET_GAP * 0.5).to_f32()
+    let (low, high) = (four(-half, (WET_GAP * 0.5).to_f32(), -half, 0.0), four(half, (WET_RIM - WET_GAP * 0.5).to_f32(), half, 0.0))
+    let keep_heat = four(0.0, 0.0, 0.0, 1.0)
+    let place = four(1.0, 1.0, 1.0, 0.0)
+    let go = place.mul(wet_all(WET_DT))
+    for i in 0..WET_COUNT {
+        w.was[i] = w.p[i].mul(place).add(w.v[i].mul(keep_heat))
+        w.p[i] = w.p[i].add(w.v[i].mul(go)).max(low).min(high)
+    }
+    w.sort()
+    for i in 0..WET_COUNT {
+        let p = w.p[i]
+        w.xs[i] = p.lane(0)
+        w.ys[i] = p.lane(1)
+        w.zs[i] = p.lane(2)
+    }
+    wet_pairs(w.xs, w.ys, w.zs, w.cells, mut w.first, mut w.pairs)
+    for _ in 0..WET_ROUNDS {
+        wet_crowd(w.p, w.first, w.pairs, mut w.pull, mut w.crowd)
+        for i in 0..WET_COUNT { w.tug[i] = if w.crowd[i] > 1.0 { (1.0 - w.crowd[i]) / (w.crowd[i] * w.crowd[i] * WET_EASE) } else { 0.0 } }
+        wet_part(w.first, w.pairs, w.pull, w.tug, mut w.push)
+        for i in 0..WET_COUNT { w.p[i] = w.p[i].add(w.push[i].mul(place)).max(low).min(high) }
+    }
+    let rate = place.mul(wet_all(1.0 / WET_DT))
+    let most = four(2.4, 1.85, 2.4, 1.0)
+    for i in 0..WET_COUNT {
+        let heat = w.was[i].mul(keep_heat)
+        w.v[i] = w.p[i].sub(w.was[i]).mul(rate).add(heat).max(most.neg()).min(most)
+    }
+    wet_share_motion(w.first, w.pairs, w.pull, w.v, mut w.push)
+    for i in 0..WET_COUNT { w.v[i] = w.v[i].add(w.push[i]) }
+    w.spray()
+    w.ripple()
+    w.step += 1
+}
+
+// Spray and ripples
+
+/// The drawn point nearest to a place.
+priv fn wet_point(x: f32) -> u64 {
+    let last = WET_SIDE - 1
+    std.num.min(((x / WET_HALF.to_f32() * 0.5 + 0.5) * last.to_f32() + 0.5).to_u64(), last)
+}
+
+/// Knocks the surface down at one place and up round it.
+priv fn Wet.poke(mut w: Wet, x: f32, z: f32, hard: f32) {
+    let (i, k) = (std.num.max(wet_point(x), 2), std.num.max(wet_point(z), 2))
+    if i + 3 > WET_SIDE || k + 3 > WET_SIDE { return }
+    for b in 0u64..5 {
+        for a in 0u64..5 {
+            let (da, db) = (a.to_f32() - 2.0, b.to_f32() - 2.0)
+            let r = da * da + db * db
+            w.speed[(k + b - 2) * WET_SIDE + i + a - 2] -= hard * (1.0 - r * 0.5) * std.f32.exp(-r * 0.5)
+        }
+    }
+}
+
+priv fn Wet.spray(mut w: Wet) {
+    if w.flecks.len() > 0 { w.measure(0.0) }
+    let i: u64 = 0
+    let half = WET_HALF.to_f32() - 0.006
+    while i < w.flecks.len() {
+        let d = w.flecks[i]
+        let go = d.go.to_array()
+        go[1] -= 9.81 * WET_DT
+        let at = d.at.to_array()
+        for k in [0u64, 1, 2] { at[k] += go[k] * WET_DT }
+        for k in [0u64, 2] {
+            if at[k].abs() > half {
+                at[k] = at[k].max(-half).min(half)
+                go[k] *= -0.2
+            }
+        }
+        at[1] = at[1].min(WET_RIM.to_f32() - 0.004)
+        if go[1] < 0.0 && at[1] < w.stands(at[0], at[2]) - at[3] {
+            let size = at[3] / 0.006
+            w.poke(at[0], at[2], 0.03 * size * size * -go[1])
+            let _ = try w.flecks.swap_remove(i)
+            continue
+        }
+        w.flecks[i] = Fleck { at: std.simd.f32x4.from_array(at), go: std.simd.f32x4.from_array(go) }
+        i += 1
+    }
+}
+
+priv fn Wet.ripple(mut w: Wet) {
+    // The boil breaks the surface over the chip all the time.
+    let n = w.step.to_f64()
+    for k in 0u64..3 {
+        let seed = n * 3.0 + k.to_f64()
+        let at = polar(0.07 * std.f64.sqrt(chance(seed)), TAU * chance(seed + 0.3), 0.0)
+        w.poke(at.x.to_f32(), at.y.to_f32(), (0.055 * (chance(seed + 0.6) - 0.35)).to_f32())
+    }
+    // The pumps shake the rest of it a little.
+    for k in 0u64..2 {
+        let seed = n * 2.0 + k.to_f64() + 0.7
+        w.poke((1.1 * chance(seed) - 0.55).to_f32(), (1.1 * chance(seed + 0.3) - 0.55).to_f32(), (0.045 * (chance(seed + 0.6) - 0.4)).to_f32())
+    }
+    let since = w.step.to_i64() - ((WET_ARRIVES - WET_FROM) * WET_STEPS).to_i64()
+    if since >= 0 && since < 4 {
+        for k in 0u64..40 {
+            let at = polar(0.1, k.to_f64() / 40.0 * TAU, 0.0)
+            w.poke(at.x.to_f32(), at.y.to_f32(), 0.05)
+        }
+    }
+    wet_wave(mut w.rise, mut w.speed)
+}
+
+/// One step of the wave equation. The glass sends waves back.
+priv fn wet_wave(mut rise: [f32], mut speed: [f32]) {
+    let side = WET_SIDE
+    let (stiff, calm) = (wet_all(15.5), wet_all(0.984))
+    for k in 0..side {
+        let row = k * side
+        let (up, down) = (if k == 0 { row } else { row - side }, if k + 1 == side { row } else { row + side })
+        for q in 0..side / 4 {
+            let i = q * 4
+            let here = std.simd.f32x4.load_slice(rise, row + i)
+            let left = if i == 0 { four(rise[row], rise[row], rise[row + 1], rise[row + 2]) } else { std.simd.f32x4.load_slice(rise, row + i - 1) }
+            let right = if i + 4 == side { four(rise[row + i + 1], rise[row + i + 2], rise[row + i + 3], rise[row + i + 3]) } else { std.simd.f32x4.load_slice(rise, row + i + 1) }
+            let round = left.add(right).add(std.simd.f32x4.load_slice(rise, up + i)).add(std.simd.f32x4.load_slice(rise, down + i))
+            let v = std.simd.f32x4.load_slice(speed, row + i)
+            v.add(round.sub(here.mul(wet_all(4.0))).mul(stiff)).mul(calm).store_slice(mut speed, row + i)
+        }
+    }
+    let (dt, back) = (wet_all(WET_DT), wet_all(0.997))
+    for q in 0..WET_POINTS / 4 {
+        let v = std.simd.f32x4.load_slice(speed, q * 4)
+        std.simd.f32x4.load_slice(rise, q * 4).mul(back).add(v.mul(dt)).store_slice(mut rise, q * 4)
+    }
+}
+
+// The surface
+
+/// How much of a column's reach lies inside the glass.
+priv fn wet_share(i: u64) -> f32 {
+    let last = WET_COLUMNS - 2
+    if i == 0 || i == last { return 0.16666667 }
+    if i == 1 || i + 1 == last { return 0.8333333 }
+    if i > last { 0.0 } else { 1.0 }
+}
+
+/// The three columns a place falls in, and how much in each.
+priv fn wet_weights(x: f32) -> (u64, [f32; 3]) {
+    let c = (x + WET_HALF.to_f32()) / WET_COLUMN.to_f32() + 0.5
+    let near = std.num.min((c + 0.5).to_u64(), WET_COLUMNS - 2)
+    let base = std.num.max(near, 1) - 1
+    let u = c - base.to_f32()
+    (base, [0.5 * (1.5 - u) * (1.5 - u), 0.75 - (u - 1.0) * (u - 1.0), 0.5 * (u - 0.5) * (u - 0.5)])
+}
+
+/// Works out how deep the liquid is in every column, `late` seconds after the last step. It is the volume
+/// that stands there, so the surface stays as smooth as the liquid is and none of it gets lost.
+priv fn Wet.measure(mut w: Wet, late: f32) {
+    let n = WET_COLUMNS
+    for i in 0..w.depth.len() {
+        w.depth[i] = 0.0
+        w.warm[i] = 0.0
+    }
+    let ahead = wet_all(late)
+    let volume = (WET_GAP * WET_GAP * WET_GAP / (WET_COLUMN * WET_COLUMN)).to_f32()
+    for i in 0..WET_COUNT {
+        let p = w.p[i].add(w.v[i].mul(ahead)).to_array()
+        let heat = w.v[i].lane(3)
+        // What has come loose is drawn as drops instead.
+        let firm = ((w.crowd[i] - 0.38) * 7.0).max(0.0).min(1.0)
+        let part = volume * firm
+        let (a, wa) = wet_weights(p[0])
+        let (b, wb) = wet_weights(p[2])
+        let across = four(wa[0], wa[1], wa[2], 0.0)
+        for k in 0u64..3 {
+            let at = (b + k) * n + a
+            let m = across.mul(wet_all(part * wb[k]))
+            std.simd.f32x4.load_slice(w.depth, at).add(m).store_slice(mut w.depth[..], at)
+            std.simd.f32x4.load_slice(w.warm, at).add(m.mul(wet_all(heat))).store_slice(mut w.warm[..], at)
+        }
+    }
+    for k in 0..n {
+        for i in 0..n {
+            let share = w.share[k] * w.share[i]
+            let m = w.depth[k * n + i]
+            w.warm[k * n + i] = if m > 0.0001 { w.warm[k * n + i] / m } else { 0.0 }
+            w.depth[k * n + i] = if share > 0.0 { m / share } else { 0.0 }
+        }
+    }
+}
+
+/// How high the liquid stands at a place, by the last measure.
+pub fn Wet.stands(w: Wet, x: f32, z: f32) -> f32 {
+    let (a, wa) = wet_weights(x)
+    let (b, wb) = wet_weights(z)
+    let sum: f32 = 0.0
+    for k in 0u64..3 {
+        let row = (b + k) * WET_COLUMNS + a
+        sum += wb[k] * (wa[0] * w.depth[row] + wa[1] * w.depth[row + 1] + wa[2] * w.depth[row + 2])
+    }
+    sum
+}
+
+/// Spreads the columns over the drawn points, adds the ripples and finds which way each bit of it leans.
+priv fn Wet.skin(mut w: Wet, late: f32) {
+    let (n, m) = (WET_COLUMNS, WET_SIDE)
+    let pitch = (WET_HALF * 2.0).to_f32() / (m - 1).to_f32()
+    let half = WET_HALF.to_f32()
+    for i in 0..m {
+        let (a, wa) = wet_weights(-half + i.to_f32() * pitch)
+        for k in 0..n {
+            let from = k * n + a
+            w.rows[k * m + i] = wa[0] * w.depth[from] + wa[1] * w.depth[from + 1] + wa[2] * w.depth[from + 2]
+            w.rows[(n + k) * m + i] = wa[0] * w.warm[from] + wa[1] * w.warm[from + 1] + wa[2] * w.warm[from + 2]
+        }
+    }
+    for k in 0..m {
+        let (b, wb) = wet_weights(-half + k.to_f32() * pitch)
+        for i in 0..m {
+            let (r0, r1, r2) = (b * m + i, (b + 1) * m + i, (b + 2) * m + i)
+            let at = k * m + i
+            let high = wb[0] * w.rows[r0] + wb[1] * w.rows[r1] + wb[2] * w.rows[r2] + w.rise[at] + w.speed[at] * late
+            w.level[at] = high.min(WET_RIM.to_f32() - 0.005)
+            w.glow[at] = wb[0] * w.rows[n * m + r0] + wb[1] * w.rows[n * m + r1] + wb[2] * w.rows[n * m + r2]
+        }
+    }
+    let per = 0.5 / pitch
+    for k in 0..m {
+        let (up, down) = (if k == 0 { 0 } else { k - 1 }, std.num.min(k + 1, m - 1))
+        for i in 0..m {
+            let (left, right) = (if i == 0 { 0 } else { i - 1 }, std.num.min(i + 1, m - 1))
+            let at = k * m + i
+            w.surface[at] = four(w.level[at], (w.level[k * m + right] - w.level[k * m + left]) * per, (w.level[down * m + i] - w.level[up * m + i]) * per, w.glow[at])
+        }
+    }
+}
+
+// The film's side
+
+pub fn wet_active(t: f64) -> bool { t >= WET_FROM && t < WET_UNTIL }
+
+/// Adds liquid drops in space, in metres, for this frame. Drops that touch run together. `heat` goes from 0,
+/// dark blood-red glass, to 1, white-hot.
+pub fn Film.blobs(mut f: Film, points: [V3], radius: f64, heat: f64) {
+    for p in points { f.blob(p, V3 {}, radius, heat, 1.0) }
+}
+
+/// A drop that is stretched along where it goes.
+priv fn Film.blob(mut f: Film, p: V3, go: V3, radius: f64, heat: f64, fade: f64) {
+    let q = f.lens.inside(p)
+    let k = 1.0 / f.far
+    // One that is about to hit the lens would fill the picture.
+    let clear = fade * ease(0.12, 0.3, q.z * k)
+    if clear <= 0.0 || !(q.size() < 1.0e12) { return }
+    f.wet.blobs.push(Blob { at: q.mul(k).narrow(), radius: (radius * k).to_f32(), pull: [go.dot(f.lens.x).to_f32(), go.dot(f.lens.y).to_f32()], heat: unit(heat).to_f32(), fade: clear.to_f32() })
+}
+
+/// Forgets the drops of the frame before. Runs once a frame, before anything adds new ones.
+pub fn Film.liquid_begin(mut f: Film) {
+    f.wet.blobs.clear()
+    f.wet.bubbles.clear()
+}
+
+/// Brings the tank to `f.t` and lays out what is seen of it. Costs one comparison outside the window.
+pub fn Film.liquid(mut f: Film) {
+    if !wet_active(f.t) || f.wet.dry { return }
+    f.wet.prepare()
+    // A hand that turns the camera drags the tank along with it.
+    let at = (f.t - WET_FROM) * WET_STEPS
+    let step = std.f64.floor(at).to_u64()
+    let playing = step >= f.wet.step && step <= f.wet.step + WET_JUMP
+    let hand = if f.held && playing { v3((f.look[0] - f.wet.look[0]) * 60.0, 0.0, (f.look[1] - f.wet.look[1]) * 60.0) } else { V3 {} }
+    f.wet.look = f.look
+    let turned = f.lens.x.mul(hand.x).add(f.lens.z.mul(hand.z))
+    let shove = v3(turned.dot(f.hall.x), 0.0, turned.dot(f.hall.z))
+    let size = shove.size()
+    if size > 5.0 { shove = shove.mul(5.0 / size) }
+    f.wet.reach_step(step, shove)
+    let late = (at - step.to_f64()) / WET_STEPS
+    f.wet.measure(late.to_f32())
+    f.wet.skin(late.to_f32())
+    if f.wet_shown() > 0.0 {
+        f.wet_drops(late)
+        f.wet_bubbles()
+    }
+}
+
+priv fn wet_wide(p: simd<f32, 4>) -> V3 { v3(p.lane(0).to_f64(), p.lane(1).to_f64(), p.lane(2).to_f64()) }
+
+/// Whatever stands clear of the surface.
+priv fn Film.wet_drops(mut f: Film, late: f64) {
+    for i in 0..WET_COUNT {
+        let p = f.wet.p[i]
+        if p.lane(1) < 0.085 { continue }
+        let v = wet_wide(f.wet.v[i])
+        let at = wet_wide(p).add(v.mul(late))
+        let over = at.y - f.wet.stands(at.x.to_f32(), at.z.to_f32()).to_f64()
+        let bare = ease(0.003, 0.034, over)
+        if bare <= 0.0 { continue }
+        f.blob(f.hall.point(at), f.hall.turn(v), WET_GAP * mix(0.24, 0.6, ease(0.45, 0.8, f.wet.crowd[i].to_f64())) * bare, f.wet.v[i].lane(3).to_f64() * 0.3, 1.0)
+    }
+    for i in 0..f.wet.flecks.len() {
+        let d = f.wet.flecks[i]
+        let v = wet_wide(d.go)
+        let at = wet_wide(d.at).add(v.mul(late)).add(v3(0.0, -4.9 * late * late, 0.0))
+        f.blob(f.hall.point(at), f.hall.turn(v), d.at.lane(3).to_f64(), d.go.lane(3).to_f64(), 1.0)
+    }
+}
+
+/// Vapour off the chip. Each bubble's whole life is a function of the time.
+priv fn Film.wet_bubbles(mut f: Film) {
+    for i in 0u64..160 {
+        let n = i.to_f64()
+        let long = 0.5 + 0.7 * chance(n)
+        let at = f.t / long + chance(n + 0.5)
+        let (u, seed) = (fract(at), std.f64.floor(at) * 7.3 + n * 31.0)
+        let born = polar(0.05 * std.f64.sqrt(chance(seed)), TAU * chance(seed + 1.0), 0.0)
+        let wide = 1.0 + 0.9 * u * u
+        let sway = 0.003 * u * std.f64.sin(f.t * 21.0 + n)
+        let (x, z) = (born.x * wide + sway, born.y * wide + 0.003 * u * std.f64.cos(f.t * 17.0 + n * 2.0))
+        let top = f.wet.stands(x.to_f32(), z.to_f32()).to_f64()
+        let y = mix(0.018, top - 0.003, u * (0.45 + 0.55 * u))
+        let size = (0.0011 + 0.0042 * chance(seed + 2.0) * chance(seed + 3.0)) * (0.35 + 0.65 * ease(0.0, 0.7, u))
+        let q = f.lens.inside(f.hall.point(v3(x, y, z)))
+        let k = 1.0 / f.far
+        if q.z * k < 0.1 { continue }
+        f.wet.bubbles.push(Blob { at: q.mul(k).narrow(), radius: (size * k).to_f32(), pull: [0.0; 2], heat: (1.0 - 0.7 * u).to_f32(), fade: (ease(0.0, 0.08, u) * (1.0 - ease(0.97, 1.0, u))).to_f32() })
+    }
+}
+
+/// How much of the liquid there is to see: none from under its surface, where the board lies clear.
+priv fn Film.wet_shown(f: Film) -> f64 {
+    if !wet_active(f.t) { return 1.0 }
+    ease(0.17, 0.26, f.hall.inside(f.eye).y) * during(WET_FROM + 0.1, WET_UNTIL - 0.1, 0.5, f.t)
+}
+
+/// The frame's liquid as the page needs it.
+pub fn Film.wet_view(f: Film) -> WetView {
+    let tank = wet_active(f.t) && f.wet.ready && !f.wet.dry && f.wet_shown() > 0.0
+    let lens: [f32; 9] = [0.0; 9]
+    let axes = [f.lens.x, f.lens.y, f.lens.z]
+    for i in 0u64..3 {
+        let a = [axes[i].dot(f.hall.x), axes[i].dot(f.hall.y), axes[i].dot(f.hall.z)]
+        for k in 0u64..3 { lens[i * 3 + k] = a[k].to_f32() }
+    }
+    WetView {
+        view: f.matrix(f.hall)
+        lens
+        eye: (if tank { f.hall.inside(f.eye) } else { V3 {} }).narrow()
+        scale: [f.far.to_f32(), (f.focal * f.high / f.wide).to_f32(), f.focal.to_f32(), 0.002]
+        mood: [f.wet_shown().to_f32(), (0.85 + 0.15 * std.f64.sin(f.t * 5.3)).to_f32(), WET_HALF.to_f32(), WET_BOTTOM.to_f32()]
+        blobs: f.wet.blobs.len().to_u32()
+        bubbles: f.wet.bubbles.len().to_u32()
+        tank: if tank { 1 } else { 0 }
+        side: WET_SIDE.to_u32()
+    }
+}

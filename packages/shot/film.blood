@@ -34,7 +34,7 @@ priv struct Key { t: f64, on: Spot, far: f64, yaw: f64, pitch: f64 }
 
 /// The camera: what it looks at, from how far, and from where round it. Angles are in the frame of the
 /// thing looked at, so up is up on the ground anywhere.
-priv const KEYS: [Key; 49] = [
+priv const KEYS: [Key; 50] = [
     Key { t: 0.0, on: .Ball, far: 0.033, yaw: 0.62, pitch: 0.3 }
     Key { t: 3.2, on: .Bearing, far: 0.24, yaw: 0.95, pitch: 0.34 }
     Key { t: 6.4, on: .Gears, far: 0.95, yaw: 0.72, pitch: 0.42 }
@@ -54,9 +54,10 @@ priv const KEYS: [Key; 49] = [
     Key { t: 52.4, on: .Lap, far: 1.3e6, yaw: 2.95, pitch: 0.26 }
     Key { t: 54.2, on: .Hall, far: 330.0, yaw: 2.3, pitch: 0.95 }
     Key { t: 56.0, on: .Hall, far: 62.0, yaw: 2.42, pitch: 1.02 }
-    Key { t: 58.0, on: .Hall, far: 6.6, yaw: 2.5, pitch: 0.92 }
-    Key { t: 60.0, on: .Hall, far: 0.78, yaw: 2.6, pitch: 0.98 }
-    Key { t: 62.0, on: .Hall, far: 0.11, yaw: 2.7, pitch: 1.0 }
+    Key { t: 57.8, on: .Hall, far: 6.0, yaw: 2.5, pitch: 0.82 }
+    Key { t: 59.4, on: .Hall, far: 1.0, yaw: 2.62, pitch: 0.95 }
+    Key { t: 61.3, on: .Hall, far: 0.56, yaw: 2.95, pitch: 0.58 }
+    Key { t: 62.5, on: .Hall, far: 0.11, yaw: 2.7, pitch: 1.0 }
     Key { t: 64.0, on: .Packet, far: 0.08, yaw: 2.75, pitch: 0.92 }
     Key { t: 65.2, on: .Packet, far: 0.3, yaw: 2.6, pitch: 0.7 }
     Key { t: 66.2, on: .Packet, far: 2.6, yaw: 2.7, pitch: 0.42 }
@@ -104,6 +105,7 @@ pub struct Film {
     /// Which way the camera flies, and how fast against light.
     course: V3 = V3 { z: 1.0 }
     beta: f64 = 0.0
+    wet: Wet = Wet {}
     hall: Pose = Pose {}
     seabed: Pose = Pose {}
     eye: V3 = V3 {}
@@ -212,7 +214,7 @@ priv fn robot_at(t: f64, k: u64, link: u64, jet: Pose) -> Pose {
 // Camera
 
 priv fn key(i: u64) -> Key { KEYS[i] }
-priv const KEY_COUNT: u64 = 49
+priv const KEY_COUNT: u64 = 50
 
 /// What a key looks at, and which way is up there.
 priv fn Film.spot(f: Film, on: Spot) -> Pose {
@@ -364,7 +366,7 @@ priv fn Film.show(mut f: Film, p: Part, host: Pose, t: f64) {
 }
 
 /// From the inside of a pose to the screen. Depth is left to the shader, which has w in metres.
-priv fn Film.matrix(f: Film, p: Pose) -> [f32; 16] {
+pub fn Film.matrix(f: Film, p: Pose) -> [f32; 16] {
     let (kx, ky) = (f.focal * f.high / f.wide, f.focal)
     let m: [f32; 16] = [0.0; 16]
     let columns = [p.x.mul(p.size), p.y.mul(p.size), p.z.mul(p.size), p.at.sub(f.eye)]
@@ -396,6 +398,7 @@ pub fn Film.step(mut f: Film, t: f64, passed: f64, wide: f64, high: f64) {
     f.draws.clear()
     f.sparks.clear()
     f.glass.clear()
+    f.liquid_begin()
     let twin = f.jet.hold(put(-ENGINE_AT.x, ENGINE_AT.y, ENGINE_AT.z))
     // At the end the Earth is the bearing's ball, and the bearing is as large as that makes it.
     let k = EARTH / BALL
@@ -411,6 +414,8 @@ pub fn Film.step(mut f: Film, t: f64, passed: f64, wide: f64, high: f64) {
     f.effects(twin)
     f.server_effects()
     f.deep_effects()
+    f.liquid()
+    f.oil()
     f.notes()
     f.ruler()
 }

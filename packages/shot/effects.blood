@@ -176,3 +176,31 @@ priv fn Film.crossing(mut f: Film) {
         f.spark(core.add(a.toward(b, p).unit().mul(EARTH * 1.0006)), core.add(a.toward(b, q).unit().mul(EARTH * 1.0006)), 3.2, 4.0 * (1.0 - i.to_f64() / 26.0) * during(80.4, 87.4, 0.8, f.t) * f.outside(), if i < 5 { WHITE } else { AMBER })
     }
 }
+
+/// Oil in the bearing. The balls drag it round at their own pace, it piles up ahead of each and thins
+/// behind, and a little is always being thrown off.
+pub fn Film.oil(mut f: Film) {
+    let on = during(0.8, 6.2, 0.9, f.t)
+    if on <= 0.0 { return }
+    let (drops, beads): (Vec<V3>, Vec<V3>) = ([], [])
+    for i in 0u64..260 {
+        let n = i.to_f64()
+        let a = n / 260.0 * TAU + f.t * 0.9
+        let pile = std.f64.sin(a * BALLS.to_f64() - f.t * 4.0)
+        let r = PITCH + 0.0046 + 0.0007 * std.f64.sin(a * 5.0 + f.t * 2.3)
+        let p = f.engine.point(polar(r, a + 0.09 * pile, 0.0026 * std.f64.sin(a * 9.0 - f.t * 3.1)))
+        if pile * chance(n) > 0.42 { beads.push(p) } else { drops.push(p) }
+    }
+    f.blobs(drops, 0.0006 * on, 0.45)
+    f.blobs(beads, 0.0013 * on, 0.6)
+    let thrown: Vec<V3> = []
+    for i in 0u64..70 {
+        let n = i.to_f64()
+        let life = f.t * 0.8 + chance(n)
+        let (u, seed) = (fract(life), n * 13.0 + std.f64.floor(life) * 5.0)
+        let a = chance(seed) * TAU + f.t * 0.3
+        let r = PITCH + 0.006 + 0.03 * u * (0.4 + chance(seed + 1.0))
+        thrown.push(f.engine.point(polar(r, a + 0.35 * u, (chance(seed + 2.0) - 0.5) * 0.03 * u + 0.008)))
+    }
+    f.blobs(thrown, 0.0006 * on, 0.55)
+}
