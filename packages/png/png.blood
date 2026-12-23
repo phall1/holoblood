@@ -1,0 +1,26 @@
+namespace png
+
+/// The signature and the header chunk, which come before anything about color.
+priv const HEADER_BYTES: u64 = 33
+
+/// A whole sRGB chunk with perceptual intent: length, name, intent and checksum.
+priv const SRGB: [u8; 13] = [0, 0, 0, 1, 's', 'R', 'G', 'B', 0, 0xae, 0xce, 0x1c, 0xe9]
+
+/// Encodes RGBA pixels, marked as sRGB. An image with no transparency is stored as RGB.
+pub fn encode(move pixels: Vec<u8>, width: u32, height: u32) -> Vec<u8> fails { val.Fail } {
+    let plain = try { image.png_encode(image.Image { w: width, h: height, pixels })? } catch { _ => fail val.Fail { message: "encode PNG" } }
+    let out: Vec<u8> = Vec.with_capacity(plain.len() + SRGB.len())
+    out.push_bytes(plain[0..HEADER_BYTES])
+    out.push_bytes(SRGB)
+    out.push_bytes(plain[HEADER_BYTES..plain.len()])
+    out
+}
+
+test "pixels survive and the file says sRGB" {
+    let pixels: Vec<u8> = [(i * 7 % 256).to_u8() for i in 0..5 * 3 * 4u64]
+    let file = encode(pixels.clone(), 5, 3)?
+    assert file[37..41] == ['s', 'R', 'G', 'B'] && file[12..16] == ['I', 'H', 'D', 'R']
+    assert image.decode(file, image.Caps.default())?.pixels == pixels
+    let short = encode([0u8, 0, 0], 5, 3) catch { val.Fail { message } => std.bytes.of_str(message) }
+    assert short == std.bytes.of_str("encode PNG")
+}

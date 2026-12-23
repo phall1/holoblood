@@ -24,10 +24,7 @@ priv fn numbers_in_range(items: Vec<val.Value>, from: u64) -> bool {
 }
 
 /// Nothing but white space, Unicode's included.
-pub fn blank(s: str) -> bool {
-    for c in s.chars() { if !std.text.is_whitespace(c) { return false } }
-    true
-}
+pub fn blank(s: str) -> bool { val.is_blank(s) }
 
 pub fn valid_id(id: str) -> bool {
     if id.len() == 0 || id.len() > 96 { return false }
@@ -155,7 +152,7 @@ pub fn World.validate(w: World) fails { val.Fail } {
     for i in 0..w.entities.len() {
         let id = w.entities.ids[i]
         let e = w.entities.items[i]
-        elements += (try { validate_entity(w, id, e)? } catch { val.Fail { message } => fail val.Fail { message: "entity $id: $message" } }) + e.links.len()
+        elements += (try { validate_entity(w, id, e)? } catch { e => fail e.within("entity $id") }) + e.links.len()
         val.ensure(elements <= MAX_ELEMENTS, "geometry and link limit exceeded")?
         // Entity records dominate the document, so measure them one at a time.
         let out = std.bytes.Bytes.new()

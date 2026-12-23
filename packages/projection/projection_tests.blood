@@ -1,0 +1,85 @@
+namespace projection
+
+priv fn node(properties: str) -> world.Entity fails { val.Fail } {
+    world.Entity { kind: "node", data: val.object([("properties", val.parse(properties)?)]) }
+}
+
+/// Text of the value at a path of object keys.
+priv fn at(v: val.Value, path: [str]) -> str {
+    let here = v.clone()
+    for key in path { here = match here.get(key) { .Some(x) => x.to_owned(), .None => return "nothing at $key" } }
+    here.encode()
+}
+
+priv fn axis(report: val.Value, i: u64, key: str) -> str {
+    match report.list_of("axes") { .Some(a) => at(a[i], [key.clone()]), .None => "no axes" }
+}
+
+priv fn graph(w: world.World, id: str) -> str { match w.entities.get(id) { .Some(e) => at(e.data, ["graph_position"]), .None => "no $id" } }
+
+const EVENTS: str = r##"{"entities":{"deep":{"kind":"node","position":[1,0,0],"links":["far"],"data":{"properties":{"longitude":10,"latitude":-20,"depth_km":600,"hours":-300,"magnitude":7}}},"far":{"kind":"node","data":{"properties":{"longitude":50,"latitude":20,"depth_km":0,"hours":-100,"magnitude":3}}},"mid":{"kind":"node","data":{"properties":{"longitude":30,"latitude":0,"depth_km":150,"hours":-200,"magnitude":5}}}}}"##
+
+test "a section and a timeline share the atlas" {
+    let w = world.World.from_value(val.parse(EVENTS)?)?
+    let original = w.clone()
+    let section = apply(mut w, val.parse("{\"preset\":\"section\"}")?)?
+    assert at(section, ["projected"]) == "3" && axis(section, 1, "range") == "[0.0,600.0]" && axis(section, 1, "unit") == "\"km\""
+    assert graph(w, "deep") == "[-1.0,-1.0,-1.0]" && graph(w, "mid") == "[0.0,0.5,0.0]"
+    w.validate()?
+    let once = w.clone()
+    assert apply(mut w, val.parse("{\"preset\":\"section\"}")?)? == section && w == once
+    let timeline = apply(mut w, val.parse("{\"preset\":\"timeline\"}")?)?
+    assert axis(timeline, 0, "range") == "[-300.0,-100.0]" && axis(timeline, 1, "range") == "[3.0,7.0]" && graph(w, "deep") == "[-1.0,1.0,0.0]"
+    for e in mut w.entities.items { let _ = e.data.remove("graph_position") }
+    assert w == original
+}
+
+test "filters, domains, missing values and a constant axis" {
+    let w = world.World {}
+    for row in [("a", "4"), ("b", "8"), ("c", "\"2\""), ("d", "1"), ("e", "3")] {
+        let e = node("{\"weather\":{\"wind\":${row.1}},\"missing\":${row.0 == "e"}}")?
+        e.hidden = row.0 == "d"
+        e.observed_at = .Some(42.0)
+        w.entities.put(row.0, move e)
+    }
+    let report = apply(mut w, val.parse("{\"filter\":{\"hidden\":false},\"axes\":[\"observed_at\",{\"field\":\"data.properties.weather.wind\",\"label\":\"Wind\",\"unit\":\"m/s\",\"domain\":[0,4],\"reverse\":true}]}")?)?
+    assert at(report, ["projected"]) == "1" && at(report, ["missing"]) == "2" && at(report, ["filtered"]) == "1" && at(report, ["outside_domain"]) == "1"
+    assert axis(report, 1, "range") == "[4.0,4.0]" && axis(report, 1, "unit") == "\"m/s\"" && graph(w, "a") == "[0.0,-1.0,0.0]"
+    for id in ["b", "c", "d", "e"] { assert graph(w, id) == "nothing at graph_position" }
+}
+
+test "a point's height is not depth and clocks never mix" {
+    let w = world.World {}
+    let a = node("{\"mag\":4}")?
+    a.observed_at = .Some(1_700_000_000.0)
+    a.data.set("geometry", val.parse("{\"type\":\"Point\",\"coordinates\":[10,20,5]}")?)
+    w.entities.put("a", move a)
+    w.entities.put("b", node("{\"hours\":3,\"mag\":5}")?)
+    let section = val.parse("{\"preset\":\"section\"}")?
+    let timeline = val.parse("{\"preset\":\"timeline\"}")?
+    let none = apply(mut w, section)?
+    assert at(none, ["missing"]) == "2" && axis(none, 0, "range") == "null"
+    w.entities.items[0].data.set("depth_km", val.uint(9))
+    assert axis(apply(mut w, section)?, 2, "range") == "[20.0,20.0]"
+    let observed = apply(mut w, timeline)?
+    assert axis(observed, 0, "field") == "\"observed_at\"" && at(observed, ["missing"]) == "1"
+    w.entities.items[0].data.set("properties", val.object([]))
+    let relative = apply(mut w, timeline)?
+    assert axis(relative, 0, "field") == "\"hours\"" && at(relative, ["projected"]) == "1"
+}
+
+test "refused requests leave the world alone" {
+    let w = world.World {}
+    for row in [("a", "null"), ("b", "[]")] {
+        w.entities.put(row.0, world.Entity { kind: "node", observed_at: .Some(2.0), confidence: .Some(0.5), data: val.parse(row.1)? })
+    }
+    let original = w.clone()
+    for bad in [
+        "{\"axes\":[\"x\"]}", "{\"axes\":[\"x\",\"data..y\"]}", "{\"axes\":[\"x\",\"properties.v[0]\"]}", "{\"axes\":[\"x\",{\"field\":\"y\",\"domain\":[1,1]}]}",
+        "{\"preset\":\"section\",\"dimensions\":4}", "{\"axes\":[\"observed_at\",\"confidence\"]}",
+    ] {
+        let refused = try { let _ = apply(mut w, val.parse(bad)?)?; false } catch { val.Fail { .. } => true }
+        assert refused && w == original
+    }
+    assert controlled("a\u{85}") && controlled("\u{7f}") && !controlled("a\u{a0}é")
+}

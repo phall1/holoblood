@@ -1,0 +1,320 @@
+/// The passes: particles, then earth, density and geometry with depth and four samples into
+/// linear 16-bit color, an optional bloom pyramid, and a composite to sRGB.
+namespace gpu
+
+const SAMPLES: u64 = 4
+const LEVELS: u64 = 4
+/// The limits the reference renderer asks its device for.
+const MAX_SIDE: u32 = 8192
+const MAX_BUFFER: u64 = 268_435_456
+
+@derive(Copy)
+priv struct Device { gpu: Obj, queue: Obj, library: Obj }
+
+/// The textures of one frame size. Without bloom every `pyramid` slot is `scene`, never sampled.
+@derive(Copy)
+priv struct Frame { width: u32, height: u32, levels: u64, samples: Obj, depth: Obj, scene: Obj, pyramid: [Obj; 4] }
+
+@derive(Copy)
+priv struct Pipelines { opaque: Obj, transparent: Obj, reduce: Obj, composite: Obj, near: Obj, near_only: Obj, smooth: Obj }
+
+/// Finished frames of one size, handed out in turn.
+priv struct Targets { bag: Bag = Bag {}, width: u32 = 0, height: u32 = 0, ring: Vec<Obj> = [], next: u64 = 0 }
+
+/// Draws scenes into textures of its own on the default Metal device, one frame at a time.
+///
+/// To show frames in a `ui.Window`, which samples on the same device:
+///
+///     let slot = ui.ExternalSlot { raw: 1 }                      // once
+///     let painter = gpu.Painter.new()?                           // once
+///     let texture = painter.paint(scene, density, width, height)?    // each frame, size in pixels
+///     sh.bind_external(slot, ui.ExternalSource.MetalTexture, texture, false)
+///     v.image("world", size, ui.ImageId.external(slot))          // in the view
+///
+/// `bind_external` needs `ui.WindowHost` and `ui.MacUnsafeHost`. Bind again after every `paint`:
+/// each frame goes to the next of four textures, because the window may still be sampling the
+/// last three. `paint` returns when the GPU has finished, so the texture is ready to sample.
+/// The window retains what it is given; `clear_external` lets go. Call `close` when done.
+///
+/// Bind before `Scene.step`. If the step is then `Idle`, call `sh.encode(view, .Paint)` and
+/// present `.Paint`: a frame encoded before the binding names the old texture and shows it, or
+/// nothing. `gpu_window` is a whole program that does this.
+///
+/// If binding ever fails, upload pixels instead: `sh.upload_external(slot, pixels, width, height,
+/// ui.PixelOrder.Rgba8)` with what `Headless.render` returns.
+pub struct Painter {
+    priv bag: Bag
+    priv device: Device
+    priv pipelines: Pipelines
+    priv ring: u64
+    priv targets: Targets = Targets {}
+    priv frame_bag: Bag = Bag {}
+    priv frame: Option<Frame> = .None
+    priv vertices: Scratch = Scratch {}
+    priv earth: Option<Earth> = .None
+    priv heat_bag: Bag = Bag {}
+    priv heat: Option<Heat> = .None
+    /// The persisted text of the counts on the GPU.
+    priv heat_sent: str = ""
+    priv simulation: Option<Obj> = .None
+    priv clouds: Scratch = Scratch {}
+    priv particles: Scratch = Scratch {}
+}
+
+pub fn Painter.new() -> Painter needs { Metal } fails { val.Fail } { open_painter(4)? }
+
+priv fn open_painter(ring: u64) -> Painter needs { Metal } fails { val.Fail } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let bag = Bag {}
+    try {
+        let gpu = hold(mut bag, Metal.device(), "device")?
+        let queue = hold(mut bag, Metal.queue(gpu), "command queue")?
+        let device = Device { gpu, queue, library: compile(mut bag, gpu, SHADERS)? }
+        let pipelines = open_pipelines(mut bag, device)?
+        Painter { bag: std.mem.replace(mut bag, Bag {}), device, pipelines, ring }
+    } catch {
+        val.Fail { message } => {
+            drop_all(mut bag)
+            fail val.Fail { message }
+        }
+    }
+}
+
+priv fn open_pipelines(mut bag: Bag, d: Device) -> Pipelines needs { Metal } fails { val.Fail } {
+    let solid = Shape { format: RGBA16F, samples: SAMPLES, depth: true }
+    let smooth = fresh(Metal.sampler_desc(), "sampler descriptor")?
+    Metal.set_min_filter(smooth, 1)
+    Metal.set_mag_filter(smooth, 1)
+    Pipelines {
+        opaque: render_pipeline(mut bag, d.gpu, d.library, "geometry", "ink", solid)?
+        transparent: render_pipeline(mut bag, d.gpu, d.library, "geometry", "ink", Shape { blend: true, ..solid })?
+        reduce: render_pipeline(mut bag, d.gpu, d.library, "screen", "reduce", Shape { format: RGBA16F })?
+        composite: render_pipeline(mut bag, d.gpu, d.library, "screen", "composite", Shape { format: RGBA8_SRGB })?
+        near: depth_test(mut bag, d.gpu, true)?
+        near_only: depth_test(mut bag, d.gpu, false)?
+        smooth: hold(mut bag, Metal.sampler(d.gpu, smooth), "sampler")?
+    }
+}
+
+/// Smaller or equal depth wins: the scene emits z/(1+z), near to far.
+priv fn depth_test(mut bag: Bag, gpu: Obj, write: bool) -> Obj needs { Metal } fails { val.Fail } {
+    let desc = fresh(Metal.depth_desc(), "depth descriptor")?
+    Metal.set_compare(desc, 3)
+    Metal.set_depth_write(desc, write)
+    hold(mut bag, Metal.depth_state(gpu, desc), "depth state")?
+}
+
+priv fn whole(width: u64, height: u64) -> Region {
+    Region { at: Extent { x: 0, y: 0, z: 0 }, size: Extent { x: width, y: height, z: 1 } }
+}
+
+priv fn check_size(s: scene.Scene, width: u32, height: u32) fails { val.Fail } {
+    val.ensure(width > 0 && height > 0, "empty render target")?
+    val.ensure(width <= MAX_SIDE && height <= MAX_SIDE, "render exceeds GPU texture limit")?
+    // Rows padded to 256 bytes, as the reference reads them back.
+    let stride = (width.to_u64() * 4 + 255) / 256 * 256
+    val.ensure(stride * height.to_u64() <= MAX_BUFFER && s.vertices.len() * VERTEX_BYTES <= MAX_BUFFER, "render exceeds GPU buffer limit")?
+}
+
+/// Draws one frame and waits for it. The result is an `id<MTLTexture>` the painter still owns:
+/// 2D, sRGB RGBA8, opaque, top row first, readable by shaders. `density` is the world's layer.
+pub fn Painter.paint(mut p: Painter, s: scene.Scene, density: Option<view world.Density>, width: u32, height: u32) -> u64 needs { Metal, real.Libm } fails { val.Fail } {
+    check_size(s, width, height)?
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let commands = need_object(Metal.commands(p.device.queue), "command buffer")?
+    let target = encode_frame(mut p, commands, s, density, width, height)?
+    finish(commands)?
+    target.raw
+}
+
+priv fn encode_frame(mut p: Painter, commands: Obj, s: scene.Scene, density: Option<view world.Density>, width: u32, height: u32) -> Obj needs { Metal, real.Libm } fails { val.Fail } {
+    let bloom = s.style.bloom.max(0.0)
+    let f = frame_of(mut p, width, height, if bloom > 0.0 { LEVELS } else { 0u64 })?
+    let target = next_target(mut p, width, height)?
+    let particles = simulate(mut p, commands, batch_clouds(s.clouds))?
+    let split = upload_vertices(mut p, s.vertices)?
+    let earth: Option<[[f32; 4]; 4]> = match s.earth {
+        .Some(g) => if g.is_visible() { .Some(g.uniforms(width, height, s.style.paper)) } else { .None }
+        .None => .None
+    }
+    if earth.is_some() && p.earth.is_none() { p.earth = .Some(open_earth(mut p.bag, p.device)?) }
+    let heat = prepare_heat(mut p, s.density, density)?
+
+    let e = scene_pass(commands, f)?
+    if p.earth is .Some(open) { if earth is .Some(rows) { draw_earth(open, e, rows) } }
+    if p.heat is .Some(open) { if heat is .Some(rows) { draw_heat(open, e, rows) } }
+    draw_geometry(p, e, s.vertices.len(), split, particles)
+    Metal.end(e)
+    draw_bloom(p, commands, f)?
+    let back = s.style.background
+    draw_composite(p, commands, f, target, [[back[0], back[1], back[2], bloom]])?
+    target
+}
+
+/// Uploads counts the GPU does not have yet. A scene without the layer frees its texture.
+priv fn prepare_heat(mut p: Painter, layer: Option<scene.Layer>, density: Option<view world.Density>) -> Option<[[f32; 4]; 4]> needs { Metal, real.Libm } fails { val.Fail } {
+    if layer is .Some(l) {
+        if density is .Some(d) {
+            if p.heat.is_none() { p.heat = .Some(open_heat(mut p.heat_bag, p.device)?) }
+            if p.heat_sent != d.grid.encoded {
+                if p.heat is .Some(h) { upload_heat(h, d.grid)? }
+                p.heat_sent = d.grid.encoded.clone()
+            }
+            return .Some(heat_view(l, d.grid.total))
+        }
+    }
+    p.heat = .None
+    p.heat_sent = ""
+    drop_all(mut p.heat_bag)
+    .None
+}
+
+priv fn frame_of(mut p: Painter, width: u32, height: u32, levels: u64) -> Frame needs { Metal } fails { val.Fail } {
+    if p.frame is .Some(f) { if f.width == width && f.height == height && f.levels == levels { return f } }
+    // Free the old size before making the new one.
+    p.frame = .None
+    drop_all(mut p.frame_bag)
+    let (w, h) = (width.to_u64(), height.to_u64())
+    let gpu = p.device.gpu
+    let samples = new_texture(mut p.frame_bag, gpu, Picture { width: w, height: h, format: RGBA16F, usage: USE_TARGET, samples: SAMPLES })?
+    let depth = new_texture(mut p.frame_bag, gpu, Picture { width: w, height: h, format: DEPTH32F, usage: USE_TARGET, samples: SAMPLES })?
+    let flat = new_texture(mut p.frame_bag, gpu, Picture { width: w, height: h, format: RGBA16F, usage: USE_TARGET | USE_READ })?
+    let pyramid: [Obj; 4] = [flat, flat, flat, flat]
+    for i in 0..levels {
+        w = (w + 1) / 2
+        h = (h + 1) / 2
+        pyramid[i] = new_texture(mut p.frame_bag, gpu, Picture { width: w, height: h, format: RGBA16F, usage: USE_TARGET | USE_READ })?
+    }
+    let f = Frame { width, height, levels, samples, depth, scene: flat, pyramid }
+    p.frame = .Some(f)
+    f
+}
+
+priv fn next_target(mut p: Painter, width: u32, height: u32) -> Obj needs { Metal } fails { val.Fail } {
+    if p.targets.width != width || p.targets.height != height {
+        drop_all(mut p.targets.bag)
+        p.targets = Targets { width, height }
+    }
+    let i = p.targets.next % p.ring
+    if i == p.targets.ring.len() {
+        let made = new_texture(mut p.targets.bag, p.device.gpu, Picture {
+            width: width.to_u64(), height: height.to_u64(), format: RGBA8_SRGB, usage: USE_TARGET | USE_READ,
+        })?
+        p.targets.ring.push(made)
+    }
+    p.targets.next += 1
+    p.targets.ring[i]
+}
+
+/// Solid triangles first, so depth hides what they cover; the rest keep the scene's
+/// back-to-front order, including triangles whose opacity varies across the face.
+/// The order only changes when both kinds are present. Returns where the solid ones end.
+priv fn batches(vertices: Vec<scene.Vertex>) -> (Option<Vec<scene.Vertex>>, u64) {
+    let count = vertices.len() / 3
+    let solid: u64 = 0
+    for t in 0..count { if is_solid(vertices, t) { solid += 1 } }
+    if solid == 0 || solid == count { return (.None, solid * 3) }
+    let ordered: Vec<scene.Vertex> = Vec.with_capacity(count * 3)
+    for wanted in [true, false] {
+        for t in 0..count {
+            if is_solid(vertices, t) != wanted { continue }
+            for k in 0..3u64 { ordered.push(vertices[t * 3 + k]) }
+        }
+    }
+    (.Some(ordered), solid * 3)
+}
+
+@inline
+priv fn is_solid(v: Vec<scene.Vertex>, t: u64) -> bool {
+    v[t * 3].color[3] == 1.0 && v[t * 3 + 1].color[3] == 1.0 && v[t * 3 + 2].color[3] == 1.0
+}
+
+priv fn upload_vertices(mut p: Painter, vertices: Vec<scene.Vertex>) -> u64 needs { Metal } fails { val.Fail } {
+    if vertices.is_empty() { return 0 }
+    let bytes = vertices.len() * VERTEX_BYTES
+    let to = memory_of(reserve(mut p.vertices, p.device.gpu, bytes)?)?
+    let (ordered, split) = batches(vertices)
+    let _ = match ordered {
+        .Some(v) => Metal.write_vertices(to, v, v.len() * VERTEX_BYTES)
+        .None => Metal.write_vertices(to, vertices, bytes)
+    }
+    split
+}
+
+/// Four samples and depth, both cleared, resolved into the frame's scene.
+priv fn scene_pass(commands: Obj, f: Frame) -> Obj needs { Metal } fails { val.Fail } {
+    let pass = fresh(Metal.pass_desc(), "pass descriptor")?
+    let color = need_object(Metal.at(need_object(Metal.colors(pass), "color attachments")?, 0), "color attachment")?
+    Metal.set_texture(color, f.samples)
+    Metal.set_resolve(color, f.scene)
+    Metal.set_load(color, 2)
+    Metal.set_store(color, 2)
+    // By value, hence the `move` in its declaration: a borrowed struct goes by address.
+    Metal.set_clear(color, move Clear { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+    let depth = need_object(Metal.depth(pass), "depth attachment")?
+    Metal.set_texture(depth, f.depth)
+    Metal.set_load(depth, 2)
+    Metal.set_store(depth, 0)
+    Metal.set_clear_depth(depth, 1.0)
+    need_object(Metal.render_encoder(commands, pass), "render encoder")?
+}
+
+/// Solid faces write depth; particles and translucent faces only test it.
+priv fn draw_geometry(p: Painter, e: Obj, all: u64, split: u64, particles: u64) needs { Metal } {
+    if split > 0 {
+        Metal.use_pipeline(e, p.pipelines.opaque)
+        Metal.use_depth(e, p.pipelines.near)
+        draw_triangles(e, p.vertices.buffer, 0, split)
+    }
+    Metal.use_pipeline(e, p.pipelines.transparent)
+    Metal.use_depth(e, p.pipelines.near_only)
+    if particles > 0 { draw_triangles(e, p.particles.buffer, 0, particles) }
+    if split < all { draw_triangles(e, p.vertices.buffer, split, all - split) }
+}
+
+priv fn draw_triangles(e: Obj, buffer: Option<Obj>, start: u64, count: u64) needs { Metal } {
+    let .Some(b) = buffer else { return }
+    Metal.use_vertices(e, b, 0, 0)
+    Metal.draw(e, TRIANGLES, start, count)
+}
+
+priv fn draw_bloom(p: Painter, commands: Obj, f: Frame) needs { Metal } fails { val.Fail } {
+    let from = f.scene
+    for i in 0..f.levels {
+        let e = screen_pass(commands, f.pyramid[i])?
+        Metal.use_pipeline(e, p.pipelines.reduce)
+        Metal.use_texture(e, from, 0)
+        Metal.use_sampler(e, p.pipelines.smooth, 0)
+        Metal.draw(e, TRIANGLES, 0, 3)
+        Metal.end(e)
+        from = f.pyramid[i]
+    }
+}
+
+priv fn draw_composite(p: Painter, commands: Obj, f: Frame, target: Obj, style: [[f32; 4]]) needs { Metal } fails { val.Fail } {
+    let e = screen_pass(commands, target)?
+    Metal.use_pipeline(e, p.pipelines.composite)
+    Metal.use_texture(e, f.scene, 0)
+    for i in 0..4u64 { Metal.use_texture(e, f.pyramid[i], i + 1) }
+    Metal.use_sampler(e, p.pipelines.smooth, 0)
+    Metal.use_rows(e, style, 16, 0)
+    Metal.draw(e, TRIANGLES, 0, 3)
+    Metal.end(e)
+}
+
+/// Gives everything back to Metal. Textures a window still holds live until it lets go.
+pub fn Painter.close(move p: Painter) needs { Metal } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    drop_all(mut p.targets.bag)
+    drop_all(mut p.frame_bag)
+    drop_all(mut p.heat_bag)
+    drop_all(mut p.vertices.bag)
+    drop_all(mut p.clouds.bag)
+    drop_all(mut p.particles.bag)
+    // The device goes with everything made from it, last in, first out.
+    p.bag.held.reverse()
+    drop_all(mut p.bag)
+}

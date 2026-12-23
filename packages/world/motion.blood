@@ -62,7 +62,7 @@ priv fn check_track(e: Entity, track: val.Value, allowed: [str]) -> u64 fails { 
                 let time = val.need(frames[i].f64_of("time"), "expected numeric keyframe time")?
                 if !(time.abs() <= 1e13 && time > previous) { fail val.Fail { message: "key $i: times must increase within ±1e13" } }
                 previous = time
-                elements += try { check_frame(e, frames[i], allowed)? } catch { val.Fail { message } => fail val.Fail { message: "key $i: $message" } }
+                elements += try { check_frame(e, frames[i], allowed)? } catch { e => fail e.within("key $i") }
             }
             elements
         }
@@ -77,13 +77,13 @@ pub fn validate_motion(w: World) fails { val.Fail } {
         let id = w.entities.ids[i]
         let e = w.entities.items[i]
         if e.data.get("keyframes") is .Some(track) {
-            elements += try { check_track(e, track, ENTITY_TRACK)? } catch { val.Fail { message } => fail val.Fail { message: "$id.keyframes: $message" } }
+            elements += try { check_track(e, track, ENTITY_TRACK)? } catch { e => fail e.within("$id.keyframes") }
         }
         if e.data.get("camera_keyframes") is .Some(track) {
             if e.kind != "panel" { fail val.Fail { message: "$id: camera_keyframes require a panel" } }
             val.ensure(!directed, "only one panel can have camera_keyframes")?
             directed = true
-            elements += try { check_track(e, track, CAMERA_KEYS)? } catch { val.Fail { message } => fail val.Fail { message: "$id.camera_keyframes: $message" } }
+            elements += try { check_track(e, track, CAMERA_KEYS)? } catch { e => fail e.within("$id.camera_keyframes") }
         }
         val.ensure(elements <= MAX_ELEMENTS, "keyframe and morph vertex limit exceeded")?
     }

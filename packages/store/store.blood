@@ -1,0 +1,256 @@
+/// Sessions as files: `NAME.session.json` holds the current world and the one before it, and
+/// `NAME@KEY.snapshot.json` a saved one. Every access holds one advisory lock, and both generations
+/// publish with a single rename, including during rollback.
+namespace store
+
+pub struct Store { root: str }
+
+priv struct Session { current: world.World, previous: Option<world.World> }
+
+/// Local watch cursor. Atomic replacement changes the file identity even for equal-size commits
+/// within one filesystem timestamp tick.
+pub struct Cursor { stamp: Option<Stamp> = .None }
+
+@derive(Copy, Eq)
+priv struct Stamp { modified: i64, len: u64, inode: u64 }
+
+/// The Rust build's text for a failed file operation.
+pub fn io_text(e: std.sys.IoError) -> str {
+    let code: i32 = match e.kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .UnexpectedEof => return "failed to fill whole buffer"
+        .Other { code } => code
+    }
+    "${e.kind.message()} (os error $code)"
+}
+
+pub fn io_fail(e: std.sys.IoError) -> val.Fail { val.Fail { message: io_text(e) } }
+
+priv fn check_name(name: str) fails { val.Fail } {
+    if !valid_name(name) { fail val.Fail { message: "invalid session or snapshot name: ${val.debug(name)}" } }
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 100 || name.byte(0) == '.' { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let word = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !word && c != '.' && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+pub fn Store.new(root: str) -> Store { Store { root: root.clone() } }
+
+priv fn Store.path(s: Store, name: str) -> str fails { val.Fail } {
+    check_name(name)?
+    std.path.join(s.root, "$name.session.json")
+}
+
+priv fn Store.snapshot_path(s: Store, name: str, key: str) -> str fails { val.Fail } {
+    check_name(name)?
+    check_name(key)?
+    val.ensure(key != "previous", "snapshot 'previous' is automatic")?
+    std.path.join(s.root, "$name@$key.snapshot.json")
+}
+
+/// The lock stays on one stable inode across renames. Closing the descriptor releases it.
+priv fn Store.lock(s: Store) -> std.os.Fd needs { std.sys.Fs } fails { val.Fail } {
+    try {
+        if !s.root.is_empty() { std.sys.Fs.make_dir_all(s.root)? }
+        let fd = std.sys.Fs.open(std.path.join(s.root, ".holorune.lock"), .ReadWriteCreate)?
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        fd
+    } catch { e => fail io_fail(e) }
+}
+
+/// The caller holds the store lock, so a leftover staging file is from a crash.
+priv fn Store.publish(s: Store, path: str, v: val.Value) needs { std.sys.Fs } fails { val.Fail } {
+    let out = std.bytes.Bytes.new()
+    v.write(mut out)
+    let staging = std.path.join(s.root, ".holorune.pending")
+    try {
+        if std.sys.Fs.exists(staging)? { std.sys.Fs.remove(staging)? }
+        write_synced(staging, out.view_range(0, out.len()))?
+        std.sys.Fs.rename(staging, path)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(s.root))?
+    } catch { e => fail io_fail(e) }
+}
+
+/// Writes a new file and waits for the disk. Fails if `path` exists.
+pub fn write_synced(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// Creates a file a command exports, with the usual permissions, and never replaces one. Leaves
+/// nothing behind when it fails.
+pub fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { val.Fail } {
+    let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 438)? } catch { e => fail io_fail(e) }
+    let wrote = try { std.sys.Fs.write_all(fd, bytes)?; std.sys.Fs.sync(fd, .Stable)? }
+    std.sys.Fs.close_quiet(move fd)
+    if wrote is .Err(e) {
+        let _ = try std.sys.Fs.remove(path)
+        fail io_fail(e)
+    }
+}
+
+priv fn read_file(path: str, context: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { val.Fail } {
+    let raw = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut raw)? } catch { e => fail io_fail(e).within(context) }
+    raw
+}
+
+priv fn read_world(move v: val.Value) -> world.World fails { val.Fail } {
+    let w = world.World.take(move v)?
+    w.validate()?
+    w
+}
+
+priv fn Store.session(s: Store, name: str) -> Session needs { std.sys.Fs } fails { val.Fail } {
+    let raw = read_file(s.path(name)?, "cannot read session ${val.debug(name)}")?
+    let doc = val.parse_bytes(raw.view_range(0, raw.len()))?
+    let _ = world.read_fields(doc, "struct Session", ["current", "previous"])?
+    if !doc.has("current") { fail val.Fail { message: "missing field `current`" } }
+    let current = read_world(doc.take("current"))?
+    let older = doc.take("previous")
+    let previous: Option<world.World> = if older.is_null() { .None } else { .Some(read_world(move older)?) }
+    Session { current: move current, previous: move previous }
+}
+
+pub fn Store.load(s: Store, name: str) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    let session = s.session(name)?
+    session.current
+}
+
+pub fn Store.list(s: Store) -> Vec<str> needs { std.sys.Fs } fails { val.Fail } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    let names: Vec<str> = []
+    let found = try { std.sys.Fs.list(s.root)? } catch { e => fail io_fail(e) }
+    let suffix = ".session.json"
+    for entry in found {
+        if !(entry.kind is .File) || !entry.name.ends_with(suffix) { continue }
+        let name: view str = entry.name[..entry.name.len() - suffix.len()]
+        if valid_name(name) { names.push(name.to_owned()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn Store.refuse_existing(s: Store, name: str, path: str) needs { std.sys.Fs } fails { val.Fail } {
+    let taken = try { present(path)? } catch { e => fail io_fail(e) }
+    if taken { fail val.Fail { message: "session ${val.debug(name)} already exists" } }
+}
+
+/// Whether `path` leads to something. A dangling link does not.
+pub fn present(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        true
+    } catch { e => if e.kind is .NotFound { false } else { fail e } }
+}
+
+/// Preflight for dry runs. Creation always checks again under the lock.
+pub fn Store.check_available(s: Store, name: str) needs { std.sys.Fs } fails { val.Fail } {
+    s.refuse_existing(name, s.path(name)?)?
+}
+
+pub fn Store.create(s: Store, name: str, w: world.World) needs { std.sys.Fs } fails { val.Fail } {
+    let path = s.path(name)?
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    s.refuse_existing(name, path)?
+    let first = w.clone()
+    first.revision = 0
+    first.validate()?
+    s.publish(path, pair(first, .None))?
+}
+
+priv fn pair(current: world.World, previous: Option<world.World>) -> val.Value {
+    val.object([
+        ("current", current.to_value(.Stored)),
+        ("previous", match previous { .Some(w) => w.to_value(.Stored), .None => .Null }),
+    ])
+}
+
+/// Publishes `w` if the session is still at `expected`. An unchanged world keeps its revision.
+pub fn Store.commit(s: Store, name: str, expected: u64, w: world.World) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    let session = s.session(name)?
+    let found = session.current.revision
+    if found != expected { fail val.Fail { message: "revision conflict: expected $expected, found $found" } }
+    if session.current == w { return session.current }
+    s.advance(name, session.current, w.clone())?
+}
+
+priv fn Store.advance(s: Store, name: str, move previous: world.World, move current: world.World) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    val.ensure(previous.revision != std.u64.MAX, "revision overflow")?
+    current.revision = previous.revision + 1
+    current.validate()?
+    s.publish(s.path(name)?, pair(current, .Some(move previous)))?
+    current
+}
+
+pub fn Store.snapshot(s: Store, name: str, key: str) needs { std.sys.Fs } fails { val.Fail } {
+    let path = s.snapshot_path(name, key)?
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    let session = s.session(name)?
+    s.publish(path, session.current.to_value(.Stored))?
+}
+
+priv fn Store.saved(s: Store, name: str, key: str, move previous: Option<world.World>) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    if key == "previous" { return val.need(move previous, "no previous revision")? }
+    let raw = read_file(s.snapshot_path(name, key)?, "cannot read snapshot ${val.debug(key)}")?
+    read_world(val.parse_bytes(raw.view_range(0, raw.len()))?)?
+}
+
+pub fn Store.read_snapshot(s: Store, name: str, key: str) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    let (saved, _) = s.comparison(name, key)?
+    saved
+}
+
+/// The saved world and the current one, from one read.
+pub fn Store.comparison(s: Store, name: str, key: str) -> (world.World, world.World) needs { std.sys.Fs } fails { val.Fail } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    let Session { current, previous } = s.session(name)?
+    (s.saved(name, key, move previous)?, move current)
+}
+
+pub fn Store.restore(s: Store, name: str, key: str) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    let Session { current, previous } = s.session(name)?
+    let saved = s.saved(name, key, move previous)?
+    saved.revision = current.revision
+    if saved == current { return saved }
+    s.advance(name, move current, move saved)?
+}
+
+/// The world, when its file changed since the last read.
+pub fn Cursor.read(mut c: Cursor, s: Store, name: str) -> Option<world.World> needs { std.sys.Fs } fails { val.Fail } {
+    let path = s.path(name)?
+    let meta = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch { e => fail io_fail(e) }
+    let stamp = Stamp { modified: meta.modified.ns, len: meta.len, inode: meta.inode }
+    if c.stamp is .Some(last) && last == stamp { return .None }
+    let w = s.load(name)?
+    c.stamp = .Some(stamp)
+    .Some(move w)
+}

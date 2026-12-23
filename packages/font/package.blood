@@ -1,0 +1,5 @@
+/// `font`: Noto Sans Medium, from characters to pixel coverage.
+Package {
+    name: "font"
+    deps: [Dep { name: "math", source: .Blood }]
+}

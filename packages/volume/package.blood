@@ -1,0 +1,11 @@
+/// `volume`: a density snapshot as voxel faces.
+Package {
+    name: "volume"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    ffi: Ffi { symbols: ["__sincos_stret", "__sincosf_stret"] }
+}

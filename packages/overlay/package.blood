@@ -1,0 +1,10 @@
+/// `overlay`: labels and the clock, painted over an exported image.
+Package {
+    name: "overlay"
+    deps: [
+        Dep { name: "font" }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}

@@ -1,0 +1,111 @@
+namespace overlay
+
+priv fn labelled(names: [str]) -> scene.Scene {
+    scene.Scene { labels: [scene.Label { id: n.clone(), text: n.clone(), x: 10.0, y: 16.0 } for n in names] }
+}
+
+priv fn choosing(id: str) -> world.World { world.World { selected: .Some(id.clone()) } }
+
+priv fn filled(width: u64, height: u64, v: u8) -> Vec<u8> { [v for _ in 0..width * height * 4] }
+
+/// Whether anything has the selection's color.
+priv fn has_accent(pixels: Vec<u8>) -> bool {
+    for i in 0..pixels.len() / 4 { if pixels[i * 4] == 255 && pixels[i * 4 + 1] == 153 && pixels[i * 4 + 2] == 85 { return true } }
+    false
+}
+
+priv fn all_are(pixels: [u8], v: u8) -> bool {
+    for p in pixels { if p != v { return false } }
+    true
+}
+
+test "a narrow frame uses the marker's place and keeps alpha" {
+    let name = "A long station name that needs truncation"
+    let s = labelled([name.clone()])
+    s.points.push(scene.Point { id: name.clone(), x: 160.0, y: 100.0 })
+    let pixels = filled(320, 160, 255)
+    paint(mut pixels, 320, 160, choosing(name), s, font.noto())
+    for i in 0..320 * 160u64 { assert pixels[i * 4 + 3] == 255 }
+    assert all_are(pixels[0..320 * 60 * 4], 255) && has_accent(pixels)
+}
+
+test "crowded labels keep plates and leaders apart" {
+    let c = Canvas { w: 640, h: 360, em: 13, ink: WHITE, halo: GRAPHITE, accent: WHITE }
+    let placed: Vec<Callout> = []
+    let cells: Set<(i32, i32)> = []
+    for i in 0..80i32 {
+        let .Some(o) = place(c, placed, cells, Spot { x: 100 + i * 5, y: 180 }, Size { w: 65, h: 18 }, false) else { continue }
+        for other in placed {
+            assert !o.plate.overlaps(other.plate, 0) && !o.plate.overlaps(other.leader, 0)
+            assert !other.plate.overlaps(o.leader, 0) && !other.leader.overlaps(o.leader, 0)
+        }
+        placed.push(o)
+    }
+    assert placed.len() >= 4
+}
+
+test "only the selected label may cover another marker" {
+    let c = Canvas { w: 640, h: 360, em: 13, ink: WHITE, halo: GRAPHITE, accent: WHITE }
+    let cells: Set<(i32, i32)> = []
+    for x in 0..50i32 { for y in 0..28i32 { let _ = cells.insert((x, y)) } }
+    let (at, size) = (Spot { x: 300, y: 180 }, Size { w: 65, h: 18 })
+    assert place(c, [], cells, at, size, false).is_none() && place(c, [], cells, at, size, true).is_some()
+}
+
+test "the selection wins the only slot" {
+    let face = font.noto()
+    let (alone, both) = (filled(80, 32, 0), filled(80, 32, 0))
+    paint(mut alone, 80, 32, choosing("B"), labelled(["B"]), face)
+    paint(mut both, 80, 32, choosing("B"), labelled(["A", "B"]), face)
+    assert has_accent(alone) && alone == both
+}
+
+test "a centered selection can use a level leader" {
+    let s = labelled(["W"])
+    s.labels[0].x = 40.0
+    let pixels = filled(80, 32, 0)
+    paint(mut pixels, 80, 32, choosing("W"), s, font.noto())
+    assert has_accent(pixels)
+}
+
+test "tiny or incomplete frames stay untouched" {
+    let face = font.noto()
+    let pixels: Vec<u8> = [7u8 for _ in 0..64u64]
+    for size in [(0u32, 0u32), (2, 8), (800, 600), (4_294_967_295, 4_294_967_295)] {
+        paint(mut pixels, size.0, size.1, world.World {}, labelled(["A"]), face)
+        assert all_are(pixels, 7)
+    }
+}
+
+test "only stated and valid geography is shown" {
+    assert coordinates(.Null).is_none()
+    assert coordinates(val.parse("{\"latitude\":-12.25,\"longitude\":-100.0}")?) == .Some("12.25\u{b0}S  100.00\u{b0}W")
+    assert coordinates(val.parse("{\"lat\":105,\"lon\":1}")?).is_none()
+}
+
+test "evidence says status, confidence and place" {
+    let e = world.Entity { status: "observed", confidence: .Some(0.875), data: val.parse("{\"lat\":1,\"lon\":2}")? }
+    assert evidence(e) == "observed  \u{b7}  88% confidence  \u{b7}  1.00\u{b0}N  2.00\u{b0}E"
+    assert evidence(world.Entity {}).is_empty()
+}
+
+test "nothing is painted but a clock at the lower right, once time is not 0" {
+    let face = font.noto()
+    let w = world.World {}
+    let pixels = filled(320, 160, 0)
+    paint(mut pixels, 320, 160, w, scene.Scene {}, face)
+    assert all_are(pixels, 0)
+    w.time = -15.25
+    paint(mut pixels, 320, 160, w, scene.Scene {}, face)
+    assert all_are(pixels[0..320 * 120 * 4], 0) && !all_are(pixels, 0)
+}
+
+test "text is proportional, trimmed and cut with an ellipsis" {
+    let face = font.noto()
+    let .Some(narrow) = fit(face, "iii", 16.0, 100) else { assert false; return }
+    let .Some(wide) = fit(face, "WWW", 16.0, 100) else { assert false; return }
+    assert narrow.width < wide.width
+    let .Some(line) = fit(face, " \u{a0}\u{3b1}\u{3b2}\u{3b3}\u{3b4}\u{3b5}\u{3b6}\u{3b7}  ", 16.0, 40) else { assert false; return }
+    assert line.letters[0].glyph == face.glyph(0x3b1) && line.letters[line.letters.len() - 1].glyph == face.glyph(ELLIPSIS)
+    assert line.width <= 40 && fit(face, "WWW", 16.0, 3).is_none() && fit(face, " \t ", 16.0, 100).is_none()
+}

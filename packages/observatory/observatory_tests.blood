@@ -1,0 +1,33 @@
+namespace observatory
+
+test "the page parts match their sources" {
+    provide { std.sys.SystemFs } {
+        let parts: Vec<(str, str)> = [
+            ("page.html", PAGE), ("paths.js", PATHS), ("spatial.js", SPATIAL), ("world.js", WORLD), ("query.js", QUERY), ("map.js", MAP),
+            ("graph.js", GRAPH), ("host.js", HOST), ("coast.json", COAST), ("atlas.json", ATLAS),
+        ]
+        for (name, text) in parts { assert std.sys.Fs.read_text("maritime/$name")? == text }
+    }
+}
+
+test "record text cannot leave its script element" {
+    let html = page("{\"x\":\"</script><b>\"}")
+    assert html.contains("{\"x\":\"\\u003c/script>\\u003cb>\"}</script>") && !html.contains("<!--APP-->") && !html.contains("</script><b>")
+}
+
+test "snapshots name the file that failed" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let said = try { let _ = snapshots("d")?; "" } catch { val.Fail { message } => message }
+        assert said == "reading d/ais.json: d/ais.json: No such file or directory (os error 2)"
+        std.sys.Fs.make_dir_all("d")?
+        std.sys.Fs.write("d/ais.json", std.bytes.of_str("{\"a\":1,\"a\":2}"))?
+        said = try { let _ = snapshots("d")?; "" } catch { val.Fail { message } => message }
+        assert said.starts_with("parsing d/ais.json: duplicate JSON key at line 1")
+    }
+}
+
+test "withheld snapshots are exported as placeholders" {
+    let bundle = val.parse("{\"data\":{\"ais\":1,\"registry\":2},\"query\":0}")?
+    withhold(mut bundle, val.parse("{\"sources\":{\"ais\":{\"withheld\":true},\"registry\":{\"withheld\":false}}}")?)
+    assert bundle.encode() == "{\"data\":{\"ais\":{\"withheld\":true},\"registry\":2},\"query\":0}"
+}

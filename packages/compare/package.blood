@@ -1,0 +1,6 @@
+/// `compare`: checks a registered image pair and packs it into one offline review page.
+Package {
+    name: "compare"
+    deps: [Dep { name: "store", caps: [.Fs] }, Dep { name: "val" }, Dep { name: "world" }]
+    caps: [.Fs]
+}

@@ -1,0 +1,11 @@
+/// `spatial`: nearest and radius search on the sphere.
+Package {
+    name: "spatial"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    ffi: Ffi { symbols: ["atan2", "hypot", "__sincos_stret", "__sincosf_stret"] }
+}

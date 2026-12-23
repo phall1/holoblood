@@ -1,0 +1,80 @@
+/// The protocol: framing, requests and replies. `call` has the tools.
+namespace mcp
+
+const MAX_LINE: u64 = 1_048_576
+
+const PARSE_ERROR: i64 = -32700
+const INVALID_REQUEST: i64 = -32600
+const NO_METHOD: i64 = -32601
+const INVALID_PARAMS: i64 = -32602
+
+pub fn serve(s: store.Store, session: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, real.Libm } fails { val.Fail } {
+    let lines = input.Lines.new()
+    provide { input.FromStdin } {
+        loop {
+            let line = lines.next(MAX_LINE + 1)?
+            if line.is_empty() { return }
+            if line.len() > MAX_LINE {
+                // Discard the entire frame, including any request-shaped suffix.
+                if line[line.len() - 1] != '\n' { lines.skip()? }
+                send(error(.Null, INVALID_REQUEST, "Request exceeds 1 MiB"))?
+            } else if handle(s, session, line) is .Some(reply) {
+                send(reply)?
+            }
+        }
+    }
+}
+
+priv fn send(reply: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
+    let out = std.bytes.Bytes.new()
+    reply.write(mut out)
+    out.push_byte('\n')
+    try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
+}
+
+priv fn error(move id: val.Value, code: i64, message: str) -> val.Value {
+    let what = val.object([("code", val.int(code)), ("message", val.str(message))])
+    val.object([("jsonrpc", val.str("2.0")), ("id", move id), ("error", move what)])
+}
+
+/// The reply to one line, or nothing for a notification.
+priv fn handle(s: store.Store, session: str, line: [u8]) -> Option<val.Value> needs { std.sys.Fs, std.sys.Clock, real.Libm } {
+    let req = try { val.parse_unique(line)? } catch { _ => return .Some(error(.Null, PARSE_ERROR, "Parse error")) }
+    if (req.str_of("jsonrpc") ?? "") != "2.0" { return .Some(error(.Null, INVALID_REQUEST, "Invalid request")) }
+    let .Some(method) = req.str_of("method") else { return .Some(error(.Null, INVALID_REQUEST, "Invalid request")) }
+    // Notifications (including initialized and cancelled) never invoke tools.
+    if !req.has("id") { return .None }
+    let id = member_of(req, "id")
+    if !names_a_request(id) { return .Some(error(.Null, INVALID_REQUEST, "Invalid request id")) }
+    let params = member_of(req, "params")
+    let result = match method {
+        "initialize" => initialize(params.str_of("protocolVersion") ?? "")
+        "ping" => val.object([])
+        "tools/list" => val.object([("tools", tools())])
+        "tools/call" => {
+            let call = try { parse_call(params)? } catch { val.Fail { message } => return .Some(error(id.clone(), INVALID_PARAMS, message)) }
+            try { invoke(s, session, call, id)? } catch { e => refused(e.first()) }
+        }
+        _ => return .Some(error(id.clone(), NO_METHOD, "Method not found"))
+    }
+    .Some(reply_to(id, result))
+}
+
+priv fn reply_to(id: val.Value, result: val.Value) -> val.Value {
+    val.object([("jsonrpc", val.str("2.0")), ("id", id.clone()), ("result", result.clone())])
+}
+
+priv fn names_a_request(id: val.Value) -> bool {
+    match id { .Str(_) | .Uint(_) | .Int(_) | .Float(_) | .Single(_) => true, _ => false }
+}
+
+priv fn initialize(requested: str) -> val.Value {
+    let known = requested == "2024-11-05" || requested == "2025-03-26" || requested == "2025-06-18"
+    val.object([
+        ("protocolVersion", val.str(if known { requested } else { "2025-11-25" })),
+        ("capabilities", val.object([("tools", val.object([]))])),
+        ("serverInfo", val.object([("name", val.str("holorune")), ("version", val.str("0.1.0"))])),
+    ])
+}
+
+priv fn tools() -> val.Value { try { val.parse(TOOLS)? } catch { _ => .Null } }

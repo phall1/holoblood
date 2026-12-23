@@ -1,0 +1,103 @@
+/// Commands that create, copy and change whole sessions.
+namespace holo
+
+priv fn summary(name: str, w: world.World) -> val.Value {
+    let f = val.Fields {}
+    f.push("session", val.str(name))
+    f.push("revision", .Uint(w.revision))
+    f.push("entities", .Uint(w.entities.len()))
+    f.push("time", val.num(w.time))
+    f.push("speed", val.num(w.speed))
+    f.push("view", val.str(w.view))
+    f.push("selected", val.opt_str(w.selected))
+    if w.density is .Some(d) { f.push("density", d.summary()) }
+    .Object(move f)
+}
+
+priv fn open(s: store.Store, name: str) -> val.Value needs { std.sys.Fs } fails { val.Fail } {
+    if !s.list()?.contains(name) { s.create(name, world.World {})? }
+    summary(name, s.load(name)?)
+}
+
+priv fn branch(s: store.Store, name: str, dest: str, from: Option<str>) -> val.Value needs { std.sys.Fs } fails { val.Fail } {
+    let w = match from { .Some(key) => s.read_snapshot(name, key)?, .None => s.load(name)? }
+    s.create(dest, w)?
+    summary(dest, s.load(dest)?)
+}
+
+priv fn import(s: store.Store, name: str, file: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    let data = val.parse(input.read(file)?)?
+    val.ensure((data.str_of("format") ?? "") == api.FORMAT, "unsupported world format")?
+    s.create(name, world.World.from_value(data.get("world") ?? val.Value.Null)?)?
+    summary(name, s.load(name)?)
+}
+
+priv fn ingest(s: store.Store, name: str, batch: val.Value) -> val.Value needs { std.sys.Fs, real.Libm } fails { val.Fail } {
+    let w = s.load(name)?
+    let count = feed.ingest(mut w, batch)?
+    let saved = s.commit(name, w.revision, w)?
+    val.object([("ingested", .Uint(count)), ("revision", .Uint(saved.revision))])
+}
+
+const BATCH_LIMIT: u64 = 8_388_608
+
+priv fn stream(s: store.Store, name: str) needs { std.sys.Fs, std.sys.Stdio, real.Libm } fails { val.Fail } {
+    let lines = input.Lines.new()
+    provide { input.FromStdin } {
+        loop {
+            let line = lines.next(BATCH_LIMIT + 1)?
+            if line.is_empty() { return }
+            let batch = input.utf8(line)?
+            val.ensure(line.len() <= BATCH_LIMIT, "batch exceeds 8 MiB")?
+            emit(ingest(s, name, val.parse(batch)?)?)?
+        }
+    }
+}
+
+const POLL_MS: i64 = 250
+
+priv fn watch(s: store.Store, name: str, once: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { val.Fail } {
+    let cursor = store.Cursor {}
+    loop {
+        if cursor.read(s, name)? is .Some(w) { emit(summary(name, w))? }
+        if once { return }
+        std.sys.Clock.sleep(std.time.millis(POLL_MS))
+    }
+}
+
+priv fn demo(s: store.Store, name: str, nodes: Option<u32>, seed: u32) -> val.Value needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, real.Libm } fails { val.Fail } {
+    let (w, _) = script.execute(world.World {}, ROOM)?
+    let start = std.sys.Clock.now()
+    if nodes is .Some(count) {
+        w.density = .Some(synthetic(count, seed)?)
+        let earth = val.need(w.entities.find("earth"), "missing globe")?
+        w.entities.items[earth].data = val.object([("land", .Bool(false))])
+        w.selected = .None
+    }
+    save_atlas(s, name, w, start)?
+}
+
+/// Stores a new session and reports it, with the time its counting took.
+priv fn save_atlas(s: store.Store, name: str, w: world.World, start: u64) -> val.Value needs { std.sys.Fs, std.sys.Clock } fails { val.Fail } {
+    let elapsed = (std.sys.Clock.now() - start).to_f64() / 1e9
+    s.create(name, w)?
+    let report = summary(name, w)
+    if w.density.is_some() { report.set("aggregation_seconds", val.num(elapsed)) }
+    report
+}
+
+const POINTS_PER_WORKER: u64 = 1_000_000
+const MAX_WORKERS: u64 = 16
+
+/// Counts a synthetic population on as many threads as its size deserves; each holds a whole grid.
+priv fn synthetic(count: u32, seed: u32) -> world.Density needs { std.tasks.Tasks } fails { val.Fail } {
+    let cells = world.land_cells()
+    let wanted = (count.to_u64() + POINTS_PER_WORKER - 1) / POINTS_PER_WORKER
+    let parts = std.num.min(std.num.min(std.tasks.Tasks.width(), MAX_WORKERS), std.num.max(wanted, 1))
+    let ranges: Vec<(u32, u32)> = []
+    for i in 0..parts { ranges.push(((count.to_u64() * i / parts).to_u32(), (count.to_u64() * (i + 1) / parts).to_u32())) }
+    let grids = std.tasks.par_map(ranges, { r => world.count_range(r.0, r.1, seed, cells) })
+    let bins = grids.pop() ?? world.empty_counts()
+    for g in grids.view_of() { for i in 0..bins.len() { bins[i] += g[i] } }
+    world.synthetic_density(count, seed, move bins)?
+}

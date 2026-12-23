@@ -1,0 +1,14 @@
+/// `evidence_case`: claims, hypotheses and reviews kept as graph nodes with durable citations.
+Package {
+    name: "evidence_case"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    test_deps: [Dep { name: "maritime", allow_ffi: true }, Dep { name: "traversal" }]
+    test_caps: [.Fs]
+    /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
+    ffi: Ffi { symbols: ["asin", "__sincos_stret"] }
+}

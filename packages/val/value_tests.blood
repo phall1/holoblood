@@ -55,6 +55,14 @@ test "deep nesting is refused rather than overflowing" {
     assert said == "recursion limit exceeded at line 1 column 128"
 }
 
+test "take moves a member out and leaves null" {
+    let v = parse("{\"a\":[1,2],\"b\":3}")?
+    assert v.take("a").encode() == "[1,2]" && v.encode() == "{\"a\":null,\"b\":3}"
+    assert v.take("missing").is_null()
+    let text = str("x")
+    assert text.take("a").is_null() && text == str("x")
+}
+
 test "a repeated key is refused where a reader would lose it" {
     let bad: Vec<(str, str)> = [
         ("{\"a\":1,\"a\":2}", "duplicate JSON key at line 1 column 10"),
@@ -66,6 +74,16 @@ test "a repeated key is refused where a reader would lose it" {
         assert said == b.1
         assert (try parse(b.0)).ok().is_some() || b.0.contains("\"b\"}")
     }
+}
+
+test "bad text is placed at its first bad byte" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("{\"a\":\"abc")
+    raw.push_byte(0xe2)
+    raw.push_byte(0x82)
+    raw.push_str("\"}")
+    let said = try { let _ = parse_bytes(raw.view_range(0, raw.len()))?; "" } catch { Fail { message } => message }
+    assert said == "invalid unicode code point at line 1 column 10"
 }
 
 test "vast exponents stop at the digit that passes 32 bits" {

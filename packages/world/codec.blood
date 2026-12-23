@@ -59,6 +59,7 @@ priv fn contains(names: [str], want: str) -> bool {
 
 /// serde's wording for a member it does not know.
 pub fn unknown_field(key: str, names: [str]) -> val.Fail {
+    if names.is_empty() { return val.Fail { message: "unknown field `$key`, there are no fields" } }
     let list: str = ""
     for i in 0..names.len() {
         if i > 0 { list.push(if names.len() == 2 { " or " } else { ", " }) }
@@ -75,18 +76,18 @@ pub fn wrong_type(v: val.Value, expected: str) -> val.Fail {
         .Uint(n) => "integer `$n`"
         .Int(n) => "integer `$n`"
         .Float(_) | .Single(_) => "floating point `${v.encode()}`"
-        .Str(s) => "string \"$s\""
+        .Str(s) => "string ${val.debug(s)}"
         .List(_) => "sequence"
         .Object(_) => "map"
     }
     val.Fail { message: "invalid type: $got, expected $expected" }
 }
 
-pub fn read_fields(v: val.Value, what: str, names: [str]) -> val.Fields fails { val.Fail } {
+pub fn read_fields(v: val.Value, what: str, names: [str]) -> view val.Fields from { v } fails { val.Fail } {
     match v {
         .Object(f) => {
             known(f, names)?
-            f.clone()
+            f
         }
         _ => fail wrong_type(v, what)
     }
@@ -167,6 +168,20 @@ pub fn Camera.from_value(v: val.Value, base: Camera = Camera {}) -> Camera fails
 }
 
 pub fn Entity.from_value(v: val.Value) -> Entity fails { val.Fail } {
+    let e = read_entity(v)?
+    if v.get("data") is .Some(d) { e.data = d.to_owned() }
+    e
+}
+
+/// `from_value` that takes `data` out of `v` instead of copying it.
+priv fn take_entity(mut v: val.Value) -> Entity fails { val.Fail } {
+    let e = read_entity(v)?
+    e.data = v.take("data")
+    e
+}
+
+/// Everything but `data`, which is most of a large world.
+priv fn read_entity(v: val.Value) -> Entity fails { val.Fail } {
     let f = read_fields(v, "struct Entity", ENTITY_KEYS)?
     Entity {
         kind: read_str(f, "kind", "")?
@@ -180,26 +195,33 @@ pub fn Entity.from_value(v: val.Value) -> Entity fails { val.Fail } {
         observed_at: if missing(f, "observed_at") { .None } else { .Some(read_f64(f, "observed_at", 0.0)?) }
         status: read_str(f, "status", "")?
         hidden: read_bool(f, "hidden", false)?
-        data: match f.get("data") { .Some(d) => d.to_owned(), .None => .Null }
     }
 }
 
 priv fn missing(f: val.Fields, key: str) -> bool { match f.get(key) { .Some(v) => v.is_null(), .None => true } }
 
-pub fn World.from_value(v: val.Value) -> World fails { val.Fail } {
-    let f = read_fields(v, "struct World", WORLD_KEYS)?
+pub fn World.from_value(v: val.Value) -> World fails { val.Fail } { World.take(v.clone())? }
+
+/// Reads a world out of `v` without copying its data.
+pub fn World.take(move v: val.Value) -> World fails { val.Fail } {
+    let _ = read_fields(v, "struct World", WORLD_KEYS)?
     let entities = Entities {}
-    match f.get("entities") {
-        .Some(e) => match e {
-            .Object(members) => {
-                let items: Vec<Entity> = []
-                for i in 0..members.len() { items.push(Entity.from_value(members.items[i])?) }
-                entities.extend(members.keys.clone(), move items)
-            }
-            _ => fail wrong_type(e, "a map")
-        }
-        .None => ()
-    }
+    if v.has("entities") { entities = take_entities(v.take("entities"))? }
+    read_world(v, move entities)?
+}
+
+priv fn take_entities(move v: val.Value) -> Entities fails { val.Fail } {
+    if !v.is_object() { fail wrong_type(v, "a map") }
+    let .Object(members) = move v else { return Entities {} }
+    let items: Vec<Entity> = Vec.with_capacity(members.len())
+    for i in 0..members.len() { items.push(take_entity(mut members.items[i])?) }
+    let out = Entities {}
+    out.extend(std.mem.take(mut members.keys), move items)
+    out
+}
+
+priv fn read_world(v: val.Value, move entities: Entities) -> World fails { val.Fail } {
+    let f = read_fields(v, "struct World", WORLD_KEYS)?
     World {
         style: match f.get("style") { .Some(s) => Style.from_value(s)?, .None => Style {} }
         density: if missing(f, "density") { .None } else { match f.get("density") { .Some(d) => .Some(Density.from_value(d)?), .None => .None } }

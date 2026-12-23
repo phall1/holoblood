@@ -1,0 +1,85 @@
+namespace store
+
+priv fn refused(r: Result<(), val.Fail>, want: str) -> bool { match r { .Ok(_) => false, .Err(e) => e.message.contains(want) } }
+
+priv fn at(time: f64) -> world.World { world.World { time, ..world.World {} } }
+
+test "rollback is durable and snapshots are named" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("holo-store")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Store.new(dir.path())
+        let first = world.World { revision: 42, ..world.World {} }
+        s.create("z", first)?
+        s.create("a", first)?
+        assert refused(try s.create("z", first), "session \"z\" already exists")
+        assert refused(try { let _ = s.restore("z", "previous")? }, "no previous revision")
+        assert refused(try s.snapshot("z", "previous"), "is automatic")
+        assert refused(try s.snapshot("z", "../escape"), "invalid session or snapshot name: \"../escape\"")
+        assert refused(try s.create("../escape", first), "invalid session or snapshot name")
+        s.snapshot("z", "start")?
+        let changed = s.commit("z", 0, at(3.0))?
+        assert changed.revision == 1
+        let again = Store.new(dir.path())
+        assert again.list()? == ["a", "z"]
+        assert again.load("z")? == changed
+        let restored = again.restore("z", "previous")?
+        assert restored.time == 0.0 && restored.revision == 2
+        assert again.read_snapshot("z", "previous")? == changed
+        assert again.restore("z", "previous")?.time == 3.0
+        assert again.restore("z", "start")?.revision == 4
+        assert again.load("z")?.time == 0.0
+    }
+}
+
+test "invalid worlds on disk are refused" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("holo-store")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Store.new(dir.path())
+        s.create("a", world.World {})?
+        std.sys.Fs.write(dir.join("a@bad.snapshot.json"), b"{\"camera\":{\"distance\":-1}}")?
+        assert refused(try { let _ = s.read_snapshot("a", "bad")? }, "invalid camera distance")
+        assert refused(try { let _ = s.restore("a", "bad")? }, "invalid camera distance")
+        assert s.load("a")?.revision == 0
+        std.sys.Fs.write(dir.join("a.session.json"), b"{\"current\":{\"camera\":{\"distance\":-1}}}")?
+        assert refused(try { let _ = s.load("a")? }, "invalid camera distance")
+        assert refused(try { let _ = s.load("b")? }, "cannot read session \"b\": No such file or directory (os error 2)")
+    }
+}
+
+test "a crash leftover is replaced and the cursor sees each commit once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("holo-store")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Store.new(dir.path())
+        std.sys.Fs.write(dir.join(".holorune.pending"), b"{\"torn\":")?
+        s.create("a", world.World {})?
+        assert !std.sys.Fs.exists(dir.join(".holorune.pending"))?
+        let c = Cursor {}
+        assert c.read(s, "a")?.is_some() && c.read(s, "a")?.is_none()
+        let _ = s.commit("a", 0, at(1.0))?
+        match c.read(s, "a")? { .Some(w) => assert w.revision == 1, .None => assert false }
+    }
+}
+
+priv fn compete(root: str) -> bool needs { std.sys.Fs } {
+    let s = Store.new(root)
+    try {
+        let _ = s.commit("a", 0, at(1.0))?
+        true
+    } catch { val.Fail { .. } => false }
+}
+
+test "competing writers cannot both commit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("holo-store")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Store.new(dir.path())
+        s.create("a", world.World {})?
+        let root = dir.path().clone()
+        let (one, two) = all { compete(root), compete(root) }
+        assert one != two
+        assert s.load("a")?.revision == 1
+    }
+}

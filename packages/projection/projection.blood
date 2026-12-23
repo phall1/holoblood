@@ -1,0 +1,275 @@
+/// Deterministic analytical layouts on the same entities as the atlas.
+namespace projection
+
+pub const GUIDE: str = r#"Project numeric evidence into data.graph_position. Switch to graph to see it.
+  {"preset":"section"}  longitude, depth_km (positive down), latitude
+  {"preset":"timeline","dimensions":2,"filter":{"status":"observed"}}
+  {"axes":["hours","magnitude",{"field":"depth_km","reverse":true}]}
+  {"axes":["observed_at",{"field":"properties.weather.wind","label":"Wind","unit":"m/s","domain":[0,50]}]}
+Presets support dimensions 2 (omit Z) or 3. Timeline uses observed_at seconds
+if present on a filtered magnitude record, otherwise hours; Y magnitude, optional Z
+depth_km. Defaults: section 3D, timeline 2D. Custom axes: 2 or 3 in XYZ order.
+Fields: observed_at, confidence, dotted data.* or properties.* object keys;
+bare names look in data.properties then data. Longitude/latitude also read
+GeoJSON Point coordinates. Depth requires explicit depth_km; magnitude accepts mag.
+Filter uses query syntax. Missing/non-numeric observations and points outside
+inclusive axis domains are skipped. Only projected records are updated; other
+graph positions, atlas, visibility, camera, selection and view are unchanged.
+Each axis maps its domain (default: projected range) to [-1,1]; constants
+center at zero. Returns counts and axes with labels, units, ranges and domains."#
+
+const REQUEST: [str; 4] = ["preset", "dimensions", "axes", "filter"]
+const AXIS: [str; 5] = ["field", "label", "unit", "domain", "reverse"]
+const PRESETS: [str; 2] = ["section", "timeline"]
+
+struct Axis { field: str, label: Option<str> = .None, unit: Option<str> = .None, domain: Option<[f64; 2]> = .None, reverse: bool = false }
+
+struct Request { preset: Option<str> = .None, dimensions: Option<u64> = .None, axes: Option<Vec<Axis>> = .None, filter: Option<val.Value> = .None }
+
+priv fn named(field: str, reverse: bool = false) -> Axis { Axis { field: field.clone(), reverse } }
+
+/// A name, or as serde also allows, an object of the name and null.
+priv fn preset_from(v: val.Value) -> str fails { val.Fail } {
+    let name = match v {
+        .Str(s) => s.clone()
+        .Object(f) => {
+            val.ensure(f.len() == 1, "invalid value: map, expected map with a single key")?
+            f.keys[0].clone()
+        }
+        _ => fail world.wrong_type(v, "string or map")
+    }
+    if name != "section" && name != "timeline" { fail val.Fail { message: "unknown variant `$name`, expected `section` or `timeline`" } }
+    if v is .Object(f) { if !f.items[0].is_null() { fail world.wrong_type(f.items[0], "unit") } }
+    name
+}
+
+priv fn axis_from(v: val.Value) -> Axis fails { val.Fail } {
+    if v is .Str(s) { return named(s) }
+    let a = named("")
+    for i in 0..world.member_count(v, "Axis")? {
+        let key = world.member_key(v, i, AXIS)?
+        let item = world.member(v, i)
+        if key == "field" { a.field = world.str_from(item)? }
+        else if key == "label" { a.label = world.opt_str_from(item)? }
+        else if key == "unit" { a.unit = world.opt_str_from(item)? }
+        else if key == "reverse" { a.reverse = world.bool_from(item)? }
+        else if !item.is_null() {
+            let d = world.f64s_from(item, 2)?
+            a.domain = .Some([d[0], d[1]])
+        }
+    }
+    world.require(v, "Axis", AXIS, ["field"], ["reverse"])?
+    a
+}
+
+priv fn axes_from(v: val.Value) -> Option<Vec<Axis>> fails { val.Fail } {
+    if v.is_null() { return .None }
+    let .Some(items) = v.as_list() else { fail world.wrong_type(v, "a sequence") }
+    let out: Vec<Axis> = []
+    for x in items.view_of() {
+        out.push(try { axis_from(x)? } catch { val.Fail { .. } => fail val.Fail { message: "data did not match any variant of untagged enum Spec" } })
+    }
+    .Some(move out)
+}
+
+priv fn read_request(v: val.Value) -> Request fails { val.Fail } {
+    let r = Request {}
+    for i in 0..world.member_count(v, "Request")? {
+        let key = world.member_key(v, i, REQUEST)?
+        let item = world.member(v, i)
+        if key == "axes" { r.axes = axes_from(item)? }
+        else if key == "dimensions" { r.dimensions = world.opt_count_from(item)? }
+        else if !item.is_null() { if key == "preset" { r.preset = .Some(preset_from(item)?) } else { r.filter = .Some(item.to_owned()) } }
+    }
+    world.require(v, "Request", REQUEST, [], [])?
+    r
+}
+
+priv fn word(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-') { return false }
+    }
+    !s.is_empty()
+}
+
+/// Whether `s` holds a C0 or C1 control or DEL. In UTF-8 the C1 range is `C2 80` to `C2 9F`.
+priv fn controlled(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 32 || c == 127 || (c == 0xc2 && s.byte(i + 1) < 0xa0) { return true }
+    }
+    false
+}
+
+priv fn Axis.check(a: Axis) fails { val.Fail } {
+    let parts: Vec<str> = [p.clone() for p in a.field.split(".")]
+    let fine = a.field.len() <= 128 && parts.len() <= 16
+    for p in parts { if !word(p) { fine = false } }
+    val.ensure(fine, "expected a dotted numeric field path")?
+    if a.label is .Some(text) { val.ensure(text.len() <= 96 && !controlled(text), "invalid axis text")? }
+    if a.unit is .Some(text) { val.ensure(text.len() <= 96 && !controlled(text), "invalid axis text")? }
+    if a.domain is .Some(d) { val.ensure(d[0] < d[1] && (d[1] - d[0]).is_finite(), "expected increasing finite axis domain")? }
+}
+
+/// The value at a dotted path. A bare name looks in the properties, then in the data.
+priv fn property(data: val.Value, path: str) -> Option<val.Value> {
+    let keys: Vec<str> = [p.clone() for p in path.split(".")]
+    let props = match data.get("properties") { .Some(p) => p.to_owned(), .None => val.Value.Null }
+    let here = data.clone()
+    if keys[0] == "properties" {
+        if !data.has("properties") { return .None }
+        here = move props
+    } else if keys[0] != "data" {
+        here = match props.get(keys[0]) { .Some(x) => x.to_owned(), .None => match data.get(keys[0]) { .Some(x) => x.to_owned(), .None => return .None } }
+    }
+    for i in 1..keys.len() { here = match here.get(keys[i]) { .Some(x) => x.to_owned(), .None => return .None } }
+    .Some(move here)
+}
+
+priv fn number(v: Option<val.Value>) -> Option<f64> { match v { .Some(x) => x.as_f64(), .None => .None } }
+
+priv fn coordinate(data: val.Value, key: str, index: u64, limit: f64) -> Option<f64> {
+    let found = property(data, key)
+    if found.is_none() {
+        if data.get("geometry") is .Some(g) {
+            if (g.str_of("type") ?? "") == "Point" {
+                if g.get("coordinates") is .Some(c) { if c.at(index) is .Some(x) { found = .Some(x.to_owned()) } }
+            }
+        }
+    }
+    let .Some(n) = number(found) else { return .None }
+    if n.abs() <= limit { .Some(n) } else { .None }
+}
+
+priv fn Axis.read(a: Axis, e: world.Entity) -> Option<f64> {
+    if a.field == "observed_at" { return e.observed_at }
+    if a.field == "confidence" {
+        // Widen through the stored decimal so inclusive JSON bounds stay inclusive.
+        let .Some(c) = e.confidence else { return .None }
+        return .Some(std.num.parse_f64(val.Value.Single(c).encode()) ?? c.to_f64())
+    }
+    if a.field == "longitude" { return coordinate(e.data, "longitude", 0, 180.0) }
+    if a.field == "latitude" { return coordinate(e.data, "latitude", 1, 90.0) }
+    if a.field == "magnitude" { return number(property(e.data, if property(e.data, "magnitude").is_some() { "magnitude" } else { "mag" })) }
+    number(property(e.data, a.field))
+}
+
+/// The label and unit a field has unless a request names its own.
+priv fn wording(key: str) -> (str, str) {
+    if key == "longitude" { return ("Longitude", "°E") }
+    if key == "latitude" { return ("Latitude", "°N") }
+    if key == "depth_km" { return ("Depth", "km") }
+    if key == "observed_at" { return ("Observation time", "s") }
+    if key == "hours" { return ("Relative time", "h") }
+    if key == "magnitude" || key == "mag" { return ("Magnitude", "M") }
+    if key == "confidence" { return ("Confidence", "fraction") }
+    (key.clone(), "")
+}
+
+priv fn pair(p: Option<[f64; 2]>) -> val.Value { match p { .Some(x) => val.nums(x), .None => .Null } }
+
+priv fn Axis.report(a: Axis, range: Option<[f64; 2]>) -> val.Value {
+    let last = ""
+    for p in a.field.split(".") { last = p.clone() }
+    let (label, unit) = wording(last)
+    val.object([
+        ("field", val.str(a.field)), ("label", val.str(a.label ?? label)), ("unit", val.str(a.unit ?? unit)), ("reverse", .Bool(a.reverse)),
+        ("domain", pair(if a.domain.is_some() { a.domain } else { range })), ("range", pair(range)),
+    ])
+}
+
+/// Observation time when any selected magnitude has one, otherwise relative hours. Never both.
+priv fn timeline(w: world.World, slots: Vec<u64>, dimensions: Option<u64>) -> Vec<Axis> {
+    let magnitude = named("magnitude")
+    let clock = "hours"
+    for i in slots {
+        let e = w.entities.items[i]
+        if e.observed_at.is_some() && scene.available(e) && magnitude.read(e).is_some() {
+            clock = "observed_at"
+            break
+        }
+    }
+    let axes: Vec<Axis> = [named(clock), move magnitude]
+    if dimensions is .Some(3) { axes.push(named("depth_km")) }
+    axes
+}
+
+priv fn plan_axes(w: world.World, r: Request, slots: Vec<u64>) -> Vec<Axis> fails { val.Fail } {
+    val.ensure(r.preset.is_some() != r.axes.is_some(), "supply either preset or axes")?
+    let axes: Vec<Axis> = r.axes.clone() ?? []
+    if r.preset is .Some(p) {
+        axes = if p == "section" { [named("longitude"), named("depth_km", true), named("latitude")] } else { timeline(w, slots, r.dimensions) }
+    } else { val.ensure((r.dimensions ?? axes.len()) == axes.len(), "dimensions must match axes")? }
+    let n = r.dimensions ?? axes.len()
+    val.ensure(n >= 2 && n <= 3 && n <= axes.len(), "expected two or three axes")?
+    axes.truncate(n)
+    for a in axes { a.check()? }
+    axes
+}
+
+priv fn normalize(value: f64, d: [f64; 2], reverse: bool) -> f64 {
+    if d[0] == d[1] { return 0.0 }
+    let n = (value - d[0]) / (d[1] - d[0]) * 2.0 - 1.0
+    if reverse { -n } else { n }
+}
+
+struct Samples { slots: Vec<u64>, rows: Vec<Vec<f64>>, ranges: Vec<Option<[f64; 2]>>, missing: u64, outside: u64 }
+
+/// A record's value on every axis, or nothing when one is absent.
+priv fn values_of(axes: Vec<Axis>, e: world.Entity) -> Option<Vec<f64>> {
+    if !scene.available(e) { return .None }
+    let out: Vec<f64> = []
+    for a in axes { match a.read(e) { .Some(x) => out.push(x), .None => return .None } }
+    .Some(move out)
+}
+
+priv fn beyond(axes: Vec<Axis>, values: Vec<f64>) -> bool {
+    for i in 0..axes.len() { if axes[i].domain is .Some(d) { if values[i] < d[0] || values[i] > d[1] { return true } } }
+    false
+}
+
+priv fn sample(w: world.World, axes: Vec<Axis>, selected: Vec<u64>) -> Samples fails { val.Fail } {
+    let s = Samples { slots: [], rows: [], ranges: Vec.filled(axes.len(), .None), missing: 0, outside: 0 }
+    for slot in selected {
+        let e = w.entities.items[slot]
+        let .Some(values) = values_of(axes, e) else {
+            s.missing += 1
+            continue
+        }
+        if beyond(axes, values) {
+            s.outside += 1
+            continue
+        }
+        if !e.data.is_null() && !e.data.is_object() { fail val.Fail { message: "${w.entities.ids[slot]}: projection needs object data" } }
+        for i in 0..axes.len() {
+            let v = values[i]
+            let r = s.ranges[i] ?? [v, v]
+            s.ranges[i] = .Some([r[0].min(v), r[1].max(v)])
+        }
+        s.slots.push(slot)
+        s.rows.push(move values)
+    }
+    for r in s.ranges { if r is .Some(x) { val.ensure((x[1] - x[0]).is_finite(), "axis range overflow")? } }
+    s
+}
+
+/// Plans every write before making one. Revisions belong to the caller.
+pub fn apply(mut w: world.World, request: val.Value) -> val.Value fails { val.Fail } {
+    let r = read_request(request)?
+    let selected: Vec<u64> = match r.filter { .Some(f) => analysis.matching(w, f)?, .None => [i for i in 0..w.entities.len()] }
+    let axes = plan_axes(w, r, selected)?
+    let s = sample(w, axes, selected)?
+    for k in 0..s.slots.len() {
+        let p: [f64; 3] = [0.0, 0.0, 0.0]
+        for i in 0..axes.len() { p[i] = normalize(s.rows[k][i], axes[i].domain ?? (s.ranges[i] ?? [0.0, 0.0]), axes[i].reverse) }
+        w.entities.items[s.slots[k]].data.set("graph_position", val.nums(p))
+    }
+    let reports: Vec<val.Value> = []
+    for i in 0..axes.len() { reports.push(axes[i].report(s.ranges[i])) }
+    let projected = s.slots.len()
+    val.object([
+        ("projected", .Uint(projected)), ("missing", .Uint(s.missing)), ("outside_domain", .Uint(s.outside)),
+        ("filtered", .Uint(w.entities.len() - projected - s.missing - s.outside)), ("dimensions", .Uint(axes.len())), ("axes", .List(move reports)),
+    ])
+}

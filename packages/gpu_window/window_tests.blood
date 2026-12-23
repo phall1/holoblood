@@ -1,0 +1,35 @@
+namespace gpu_window
+
+test "a window shows exactly the pixels the renderer reads back" {
+    provide { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } {
+        let sh = ui.Window.open(W, H, "", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        assert sh.is_open()
+        let (app, view_of, w) = (Globe {}, ui.Scene.open<Msg>(16, W, H), earth())
+        let painter = gpu.Painter.new()?
+        // More frames than the painter has textures, so each is shown after being reused.
+        for _ in 0..6u64 {
+            w.camera.yaw += 0.2
+            show(mut painter, mut sh, w)?
+            let kind = next_frame(mut view_of, app, mut sh)
+            let _ = sh.present_offscreen(mut view_of, kind, true)
+            let size = sh.pixel_size()
+            assert size.w == 1280 && size.h == 800
+            let shown: Vec<u8> = Vec.filled(size.byte_len(), 0)
+            assert sh.read_pixels(mut shown) == size.byte_len()
+            let drawn = gpu.render(scene.build(w, size.w, size.h), .None, size.w, size.h)?
+            let (worst, lit): (i32, u64) = (0, 0)
+            for i in 0..drawn.len() / 4 {
+                // The window's pixels are BGRA.
+                for (a, b) in [(0u64, 2u64), (1u64, 1u64), (2u64, 0u64)] {
+                    let d = drawn[i * 4 + a].to_i32() - shown[i * 4 + b].to_i32()
+                    if d > worst { worst = d }
+                    if 0 - d > worst { worst = 0 - d }
+                }
+                if drawn[i * 4 + 2] > 60 { lit += 1 }
+            }
+            assert worst <= 1 && lit > 50_000
+        }
+        gpu.Painter.close(move painter)
+        sh.close()
+    }
+}

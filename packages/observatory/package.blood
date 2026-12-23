@@ -1,0 +1,6 @@
+/// `observatory`: the maritime evidence model run in Node.js, and its offline page.
+Package {
+    name: "observatory"
+    deps: [Dep { name: "input", caps: [.Fs, .Stdio] }, Dep { name: "store", caps: [.Fs] }, Dep { name: "val" }]
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

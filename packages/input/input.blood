@@ -1,0 +1,92 @@
+namespace input
+
+/// Where a command's data comes from.
+pub service Feed {
+    /// Appends at most `max` bytes to `into`; 0 at the end.
+    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail }
+}
+
+pub layer FromStdin(): Feed needs { std.sys.Stdio } {
+    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail } {
+        try { std.sys.Stdio.read_in_max(mut into, max)? } catch { e => fail store.io_fail(e) }
+    }
+}
+
+pub layer FromFile(fd: view std.os.Fd): Feed needs { std.sys.Fs } {
+    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail } {
+        try { std.sys.Fs.read_some_max(fd, mut into, max)? } catch { e => fail store.io_fail(e) }
+    }
+}
+
+const INPUT_LIMIT: u64 = 33_554_432
+
+/// All of a file, or of standard input for `-`, as text of at most 32 MiB.
+pub fn read(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    if file == "-" { return provide { FromStdin } { whole()? } }
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { e => fail store.io_fail(e).within(file) }
+    defer std.sys.Fs.close_quiet(move fd)
+    provide { FromFile(fd) } { whole()? }
+}
+
+priv fn whole() -> str needs { Feed } fails { val.Fail } {
+    let raw = std.bytes.Bytes.new()
+    while raw.len() <= INPUT_LIMIT && Feed.more(mut raw, INPUT_LIMIT + 1 - raw.len())? > 0 {}
+    let text = utf8(std.slice.to_vec(raw.view_range(0, raw.len())))?
+    val.ensure(raw.len() <= INPUT_LIMIT, "input exceeds 32 MiB")?
+    text
+}
+
+pub fn utf8(raw: Vec<u8>) -> str fails { val.Fail } {
+    try { std.text.from_utf8(raw)? } catch { _ => fail val.Fail { message: "stream did not contain valid UTF-8" } }
+}
+
+/// Splits a feed into lines without holding more than one line and one block of it.
+pub struct Lines { priv held: std.bytes.Bytes, priv at: u64, priv done: bool }
+
+pub fn Lines.new() -> Lines { Lines { held: std.bytes.Bytes.new(), at: 0, done: false } }
+
+/// Drops the rest of the current line, however long it is.
+pub fn Lines.skip(mut l: Lines) needs { Feed } fails { val.Fail } {
+    loop {
+        let part = l.next(BLOCK)?
+        if part.is_empty() || part[part.len() - 1] == '\n' { return }
+    }
+}
+
+/// The next line with its newline, cut at `max` bytes; empty at the end.
+pub fn Lines.next(mut l: Lines, max: u64) -> Vec<u8> needs { Feed } fails { val.Fail } {
+    let looked = l.at
+    loop {
+        let stop = std.num.min(l.held.len(), l.at + max)
+        while looked < stop {
+            looked += 1
+            if l.held.byte(looked - 1) == '\n' { return l.cut(looked) }
+        }
+        if looked - l.at == max || l.done { return l.cut(looked) }
+        let rest = std.slice.to_vec(l.held.view_range(l.at, l.held.len()))
+        looked -= l.at
+        l.at = 0
+        l.held.clear()
+        l.held.push_bytes(rest)
+        if Feed.more(mut l.held, BLOCK)? == 0 { l.done = true }
+    }
+}
+
+pub const BLOCK: u64 = 1_048_576
+
+priv fn Lines.cut(mut l: Lines, end: u64) -> Vec<u8> {
+    let line = std.slice.to_vec(l.held.view_range(l.at, end))
+    l.at = end
+    line
+}
+
+test "lines keep their newline and stop at the limit" {
+    let l = Lines.new()
+    l.held.push_str("ab\n\nlonger\nend")
+    provide { Nothing } {
+        assert l.next(9)? == b"ab\n" && l.next(9)? == b"\n" && l.next(4)? == b"long" && l.next(9)? == b"er\n"
+        assert l.next(9)? == b"end" && l.next(9)?.is_empty()
+    }
+}
+
+priv layer Nothing(): Feed { fn more(mut _into: std.bytes.Bytes, _max: u64) -> u64 fails { val.Fail } { 0 } }

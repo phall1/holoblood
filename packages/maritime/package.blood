@@ -1,0 +1,13 @@
+/// `maritime`: local public-record snapshots joined into a documentary graph. Reads no files itself.
+Package {
+    name: "maritime"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    test_deps: [Dep { name: "scene" }, Dep { name: "traversal" }]
+    test_caps: [.Fs]
+    /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
+    ffi: Ffi { symbols: ["asin", "__sincos_stret"] }
+}

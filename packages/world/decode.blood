@@ -123,3 +123,32 @@ pub fn check_length(got: u64, n: u64) fails { val.Fail } {
     if got < n { fail val.Fail { message: "invalid length $got, expected an array of length $n" } }
     if got > n { fail too_long(got) }
 }
+
+pub fn i64_from(v: val.Value) -> i64 fails { val.Fail } {
+    match v {
+        .Int(n) => n
+        .Uint(n) => match v.as_i64() { .Some(x) => x, .None => fail val.Fail { message: "invalid value: integer `$n`, expected i64" } }
+        _ => fail wrong_type(v, "i64")
+    }
+}
+
+pub fn strs_from(v: val.Value) -> Vec<str> fails { val.Fail } {
+    match v {
+        .List(items) => {
+            let out: Vec<str> = []
+            for x in items { out.push(str_from(x)?) }
+            out
+        }
+        _ => fail wrong_type(v, "a sequence")
+    }
+}
+
+/// serde's wording for an enum name it does not know.
+pub fn unknown_variant(got: str, names: [str]) -> val.Fail {
+    let list: str = ""
+    for i in 0..names.len() {
+        if i > 0 { list.push(if names.len() == 2 { " or " } else { ", " }) }
+        list.push("`${names[i]}`")
+    }
+    val.Fail { message: if names.len() > 2 { "unknown variant `$got`, expected one of $list" } else { "unknown variant `$got`, expected $list" } }
+}

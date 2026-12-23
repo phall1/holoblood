@@ -1,0 +1,175 @@
+/// What a globe hides, and what must never be drawn.
+namespace scene
+
+priv fn level(entities: str) -> world.World fails { val.Fail } {
+    let w = world.World.from_value(val.parse("{\"camera\":{\"pitch\":0,\"distance\":4},\"entities\":$entities}")?)?
+    w.validate()?
+    w
+}
+
+priv fn draw800(w: world.World) -> Scene needs { real.Libm } { build(w, 800, 600) }
+
+priv fn picked(w: world.World) -> str needs { real.Libm } {
+    let out: str = ""
+    for p in draw800(w).points { out.push("${p.id} ") }
+    out
+}
+
+priv fn set_hidden(mut w: world.World, id: str, hidden: bool) {
+    if w.entities.find(id) is .Some(i) { w.entities.items[i].hidden = hidden }
+}
+
+priv fn position_of(w: world.World, id: str) -> Option<[f32; 3]> {
+    let .Some(i) = w.entities.find(id) else { return .None }
+    observed_position(w, w.entities.items[i])
+}
+
+test "a hidden selection and its links leave no ink, label or pick" {
+    provide { real.Libm } {
+        let w = level("{\"earth\":{\"kind\":\"globe\",\"data\":{\"land\":false}},\"front\":{\"kind\":\"node\",\"position\":[0,0,1],\"label\":\"Here\",\"links\":[\"back\"]},\"back\":{\"kind\":\"node\",\"position\":[0,0,-1],\"label\":\"There\",\"links\":[\"front\"]}}")?
+        w.selected = .Some("back")
+        let s = draw800(w)
+        assert picked(w) == "front " && s.labels.len() == 1 && s.labels[0].text == "Here"
+        set_hidden(mut w, "back", true)
+        assert same_ink(s, draw800(w))
+        set_hidden(mut w, "back", false)
+        w.camera.yaw = PI
+        assert picked(w) == "back "
+        set_hidden(mut w, "earth", true)
+        assert draw800(w).points.len() == 2
+    }
+}
+
+test "a moved globe hides by perspective and spares what rises above its limb" {
+    provide { real.Libm } {
+        let w = level("{\"earth\":{\"kind\":\"globe\",\"position\":[3,1,0],\"size\":2,\"data\":{\"land\":false}},\"behind\":{\"kind\":\"node\",\"position\":[3,1,-2]},\"limb\":{\"kind\":\"node\",\"position\":[5,1,0]},\"sat\":{\"kind\":\"node\",\"position\":[5.6,1,-1]},\"near\":{\"kind\":\"node\",\"position\":[3,1,2.1]}}")?
+        w.camera.target = [3.0, 1.0, 0.0]
+        w.camera.distance = 6.0
+        assert picked(w) == "near sat "
+        for name in ["field", "graph"] {
+            w.view = name.clone()
+            assert draw800(w).points.len() == 4
+        }
+    }
+}
+
+test "density is a unit globe without a shell, and picks its cells" {
+    provide { real.Libm } {
+        let w = level("{\"back\":{\"kind\":\"node\",\"position\":[0,0,-1]}}")?
+        assert picked(w) == "back "
+        let counts = world.empty_counts()
+        world.count_point(mut counts, 0.0, 0.0)?
+        w.density = .Some(world.Density { grid: world.Grid.new(move counts)?, source: "fixture", status: "observed" })
+        let s = build(w, 401, 401)
+        assert s.points.is_empty()
+        let .Some(layer) = s.density else { assert false; return }
+        let .Some(d) = w.density else { assert false; return }
+        assert layer.pick(d, 200.5, 200.5) is .Some(c) && c.count == 1
+        assert layer.pick(d, 0.0, 0.0).is_none()
+    }
+}
+
+test "step tracks hold known fixes, and graph-only nodes have no place in the atlas" {
+    provide { real.Libm } {
+        let w = level("{\"ship\":{\"kind\":\"track\",\"status\":\"observed\",\"source\":\"fixture\",\"position\":[0.25,0,0],\"data\":{\"samples\":[[10,0,0,0],[20,1,0,0]],\"interpolation\":\"step\",\"graph_position\":[0,1,0]}},\"owner\":{\"kind\":\"node\",\"links\":[\"ship\"],\"data\":{\"graph_only\":true,\"graph_position\":[0,-1,0]}}}")?
+        assert position_of(w, "owner").is_none() && position_of(w, "ship").is_none() && draw800(w).vertices.is_empty()
+        w.view = "graph"
+        assert picked(w) == "owner "
+        w.time = 10.0
+        assert picked(w) == "owner ship "
+        w.view = "atlas"
+        let first = draw800(w)
+        assert picked(w) == "ship "
+        w.time = 19.0
+        let held = draw800(w)
+        assert position_of(w, "ship") == .Some([0.25, 0.0, 0.0]) && held.points[0].x == first.points[0].x
+        w.time = 20.0
+        assert position_of(w, "ship") == .Some([1.25, 0.0, 0.0]) && draw800(w).vertices.len() == first.vertices.len()
+        w.time = 100.0
+        assert position_of(w, "ship") == .Some([1.25, 0.0, 0.0])
+    }
+}
+
+test "observed tracks draw no future and keep their visible past" {
+    provide { real.Libm } {
+        let w = level("{\"earth\":{\"kind\":\"globe\",\"data\":{\"land\":false}},\"ship\":{\"kind\":\"track\",\"status\":\"observed\",\"source\":\"fixture\",\"label\":\"ship\",\"data\":{\"samples\":[[10,0,0,1],[11,0.6,0,0.8],[12,0,0,-1]]}}}")?
+        let empty = draw800(w)
+        w.time = 9.0
+        assert same_ink(draw800(w), empty)
+        w.time = 10.0
+        assert picked(w) == "ship "
+        w.time = 10.5
+        assert position_of(w, "ship") == .Some([0.3, 0.0, 0.9])
+        w.time = 12.0
+        let past = draw800(w)
+        assert past.points.is_empty() && past.labels.is_empty() && past.vertices.len() > empty.vertices.len()
+    }
+}
+
+test "missing and invalid observations never get made-up geometry" {
+    provide { real.Libm } {
+        let w = level("{\"known\":{\"kind\":\"node\",\"status\":\"observed\",\"source\":\"fixture\",\"links\":[\"unknown\"]},\"unknown\":{\"kind\":\"node\",\"data\":{\"properties\":{\"missing\":true}}}}")?
+        let s = draw800(w)
+        assert picked(w) == "known "
+        for (kind, data) in [("track", "{\"samples\":[]}"), ("surface", "{\"values\":[[1,2],[null,3]]}"), ("surface", "null"), ("node", "{\"missing\":true}")] {
+            w.entities.put("unknown", world.Entity { kind: kind.clone(), status: "observed", source: "fixture", data: val.parse(data)? })
+            assert same_ink(s, draw800(w))
+        }
+    }
+}
+
+test "an uncertainty ring needs a stated radius and changes no picks" {
+    provide { real.Libm } {
+        let w = level("{\"earth\":{\"kind\":\"globe\",\"data\":{\"land\":false}},\"fix\":{\"kind\":\"node\",\"position\":[0,0,1],\"confidence\":0.01,\"data\":{}}}")?
+        let base = draw800(w)
+        let .Some(fix) = w.entities.find("fix") else { assert false; return }
+        for value in ["null", "0", "-1", "\"10\"", "99999"] {
+            w.entities.items[fix].data = val.parse("{\"uncertainty_km\":$value}")?
+            assert same_ink(base, draw800(w))
+        }
+        w.entities.items[fix].data = val.parse("{\"properties\":{\"uncertainty_km\":1000}}")?
+        let ring = draw800(w)
+        assert ring.points.len() == 1 && ring.points[0].x == base.points[0].x && ring.vertices.len() == base.vertices.len() + 64 * 6
+        w.camera.yaw = PI
+        let back = draw800(w)
+        let _ = w.entities.remove("fix")
+        assert same_ink(back, draw800(w))
+    }
+}
+
+/// Fully opaque red, as a mesh's fill is and its strokes are not.
+priv fn has_fill(s: Scene) -> bool {
+    for v in s.vertices { if v.color[0] > 0.0 && v.color[2] == 0.0 && v.color[3] == 1.0 { return true } }
+    false
+}
+
+test "a globe's grid and large fills do not show through its near side" {
+    provide { real.Libm } {
+        let w = level("{\"earth\":{\"kind\":\"globe\",\"color\":\"#0000ff\",\"data\":{\"land\":false,\"graticule\":true}},\"mesh\":{\"kind\":\"mesh\",\"color\":\"#ff0000\",\"data\":{\"points\":[[-4,-2,-2],[4,-2,-2],[0,3,-2]]}}}")?
+        let s = draw800(w)
+        let blue: u64 = 0
+        for v in s.vertices {
+            if v.color[2] != 1.0 { continue }
+            blue += 1
+            // From four radii the tangent circle lies at z = 1/4, camera depth 3.75.
+            assert v.pos[2] <= 1.0 - 0.001 / 3.75 + 0.000001
+        }
+        assert blue > 0 && !has_fill(s)
+        set_hidden(mut w, "earth", true)
+        assert has_fill(draw800(w))
+    }
+}
+
+test "a path behind the globe is split when both its ends show" {
+    provide { real.Libm } {
+        let w = level("{\"earth\":{\"kind\":\"globe\",\"color\":\"#0000ff\",\"data\":{\"land\":false}},\"route\":{\"kind\":\"path\",\"color\":\"#ff0000\",\"data\":{\"points\":[[-2,0,-1],[2,0,-1]]}}}")?
+        let route: Vec<f32> = []
+        for v in draw800(w).vertices { if v.color[0] == 1.0 && v.color[3] == 0.72 { route.push(v.pos[0]) } }
+        assert route.len() == 12
+        let limb: f32 = 735.0 / 3.8729833 / 400.0
+        for i in 0..4u64 {
+            let (a, b, c) = (route[i * 3], route[i * 3 + 1], route[i * 3 + 2])
+            assert a.min(b).min(c) >= limb - 0.00001 || a.max(b).max(c) <= -limb + 0.00001
+        }
+    }
+}

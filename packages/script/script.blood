@@ -1,3 +1,192 @@
+/// One isolated program over a staged copy of a world. The interpreter has no file, network or
+/// process access; its only door out is the `world` object, whose calls all arrive at `Bridge`.
 namespace script
 
-pub fn placeholder() -> u64 { 0 }
+const MIB: u64 = 1_048_576
+const MAX_STEPS: u64 = 2_000_000
+const MAX_SOURCE: u64 = 262_144
+/// Any value past the interpreter's own callback numbers; `Bridge` goes by the function's name.
+const CALLBACK: u64 = 4096
+const HOST_SYNC: u32 = 0
+/// The global the prologue fetches host functions through, and the interpreter's mark for a
+/// namespace answered by `ps.Host.resolve`.
+const HANDLE: str = "holo_host"
+const BLOOD_NAMESPACE: u64 = 0x5053_424c_4f4f_4400
+const REPLY_WAITING: i64 = -102
+const TYPE_ERROR: i64 = -1
+
+/// Every member of `world`, in the order programs see them, with the arguments each takes.
+const METHODS: [(str, u64); 23] = [
+    ("get", 1), ("put", 2), ("globe", 2), ("graph", 2), ("chart", 2), ("measure", 2), ("patch", 2), ("remove", 1),
+    ("entities", 0), ("inspect", 0), ("cell", 2), ("query", 1), ("path", 1), ("nearby", 1), ("terrain", 1), ("volume", 1),
+    ("style", 1), ("project", 1), ("case", 1), ("select", 1), ("camera", 1), ("timeline", 1), ("view", 1),
+]
+
+/// The interpreter's heap accounting leaves out the staged world, so cumulative writes are limited
+/// even when a program reuses one object for every entity.
+priv struct Transaction { staged: world.World, remaining: u64, reply: std.bytes.Bytes }
+
+/// Runs `code` on a copy of `w`: the staged world and the program's result.
+pub fn execute(w: world.World, code: str) -> (world.World, val.Value) needs { std.sys.Clock, real.Libm } fails { val.Fail } {
+    let tx = std.sync.Shared.new_mutex(Transaction { staged: w.clone(), remaining: 16 * MIB, reply: std.bytes.Bytes.new() })
+    let ran: Result<val.Value, val.Fail> = try { .Ok(evaluate(tx, code)?) } catch { e => .Err(e) }
+    let staged = std.sync.Shared.with_mutex(tx, { t => std.mem.replace(mut t.staged, world.World {}) })
+    std.sync.Shared.release_mutex(move tx)
+    match move ran { .Ok(v) => (move staged, move v), .Err(e) => fail e }
+}
+
+priv fn limits() -> ps.VmLimits {
+    ps.VmLimits {
+        has_timeout_ms: true, timeout_ms: 3000,
+        has_max_steps: true, max_steps: MAX_STEPS,
+        has_max_heap_bytes: true, max_heap_bytes: 64 * MIB,
+        has_max_objects: true, max_objects: 250_000,
+        has_max_strings: true, max_strings: 250_000,
+        has_max_output_bytes: true, max_output_bytes: 65_536,
+        has_max_result_bytes: true, max_result_bytes: 4 * MIB,
+        max_array_length: 500_000,
+        max_value_depth: 48,
+        max_source_bytes: MAX_SOURCE,
+        ..ps.diag_limits_default()
+    }
+}
+
+priv fn evaluate(tx: std.sync.Shared<std.sync.Mutex<Transaction>>, code: str) -> val.Value needs { std.sys.Clock, real.Libm } fails { val.Fail } {
+    let rt = ps.rt_new()
+    let _ = ps.rt_set_limits(mut rt, limits())
+    // The program alone first, so a syntax error reports its own text and place.
+    if code.len() > MAX_SOURCE { fail val.Fail { message: "PsychoScript ParseError: Program is larger than $MAX_SOURCE bytes." } }
+    match ps.rt_compile(mut rt, code) { .Ok(_) => (), .Err(d) => {
+        // Only blank code is refused as empty; code that is all comments does nothing.
+        if d.message == "Code cannot be empty." && !code.trim().is_empty() { return .Null }
+        fail stopped(d, 0)
+    } }
+    let intro = prologue()
+    let roomy = limits()
+    roomy.max_source_bytes = MAX_SOURCE + intro.len()
+    let _ = ps.rt_set_limits(mut rt, roomy)
+    ps.rt_set_bindings_json(mut rt, "{\"world\":{}}")
+    let _ = ps.abi_register_namespace(mut rt, HANDLE, 0, 0, 0, BLOOD_NAMESPACE)
+    for m in METHODS { ps.rt_register_host_fn(mut rt, "world.${m.0}", 0, HOST_SYNC, CALLBACK, 0) }
+    let done = provide { Lookup, ps.InternalSecrets, ps.NoCodeStore, Bridge(tx) } { ps.rt_eval(mut rt, "$intro$code") }
+    if !done.ok {
+        // Returning a function itself reports nothing, as a function inside an object does.
+        if kind_name(done.error) == "InvalidDataValue" && done.error.message.starts_with("A function cannot cross") { return .Null }
+        fail stopped(done.error, intro.len())
+    }
+    val.parse(unshift(done.value_json, intro.len()))?
+}
+
+/// Hangs the host functions on the plain `world` object, on the program's own first line. Each
+/// `HANDLE.name()` answers with the global called `name` (see `Lookup`), so a program that
+/// declares its own `world` still works.
+priv fn prologue() -> str {
+    let sets: str = ""
+    for m in METHODS { sets.push("w.${m.0}=$HANDLE.${m.0}();") }
+    "{const w=$HANDLE.world();$sets}"
+}
+
+/// The program's failure, with first-line columns counted from the program's own start.
+priv fn stopped(d: ps.Diagnostic, shift: u64) -> val.Fail {
+    let kind = kind_name(d)
+    if kind == "StepExceeded" { return val.Fail { message: "PsychoScript StepExceeded: The program ran more than $MAX_STEPS steps." } }
+    let place: str = ""
+    if d.has_loc && d.message != "Code cannot be empty." { place = " at ${d.line}:${if d.line == 1 { d.col.to_u64() - std.num.min(shift, d.col.to_u64() - 1) } else { d.col.to_u64() }}" }
+    val.Fail { message: "PsychoScript $kind$place: ${unshift(d.message, shift)}" }
+}
+
+const KINDS: [str; 9] = ["ParseError", "UnsupportedSyntax", "InvalidDataValue", "TimeoutExceeded", "SliceExceeded", "MemoryLimitExceeded", "StepExceeded", "ExecutionFailure", "Truncated"]
+
+priv fn kind_name(d: ps.Diagnostic) -> str {
+    let k = d.kind.to_u64()
+    if k < 9 { return KINDS[k].clone() }
+    if k == 10 { return "ObjectLimitExceeded" }
+    if k == 11 { return "StringLimitExceeded" }
+    if k == 12 { return "ResultLimitExceeded" }
+    d.host_kind.clone()
+}
+
+/// Rewrites `<program>:1:COL` in a stack, wherever the program passes it: the prologue shares line 1.
+priv fn unshift(text: str, shift: u64) -> str {
+    let mark = "<program>:1:"
+    if shift == 0 || !text.contains(mark) { return text.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        if !(i + mark.len() < text.len() && at_mark(text, i, mark)) {
+            out.push_byte(text.byte(i))
+            i += 1
+            continue
+        }
+        out.push_str(mark)
+        i += mark.len()
+        let n: u64 = 0
+        let first = i
+        while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && i - first < 9 {
+            n = n * 10 + (text.byte(i) - '0').to_u64()
+            i += 1
+        }
+        if i > first { out.push_u64(if n > shift { n - shift } else { n }) }
+    }
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+priv fn at_mark(text: str, at: u64, mark: str) -> bool {
+    for k in 0..mark.len() { if text.byte(at + k) != mark.byte(k) { return false } }
+    true
+}
+
+/// Answers `HANDLE.name()` with the global called `name`, by way of `valueOf`.
+priv layer Lookup(): ps.Host {
+    fn call(_name: str, _args: Vec<ps.Value>) -> ps.Return { ps.Return.Fail { failure: ps.failure("HostFailure", "no host handler") } }
+    fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(_ns: str, path: Vec<str>) -> ps.Resolved {
+        let name = path[0].clone()
+        .Bind { global: if name == "world" { name } else { "world.$name" }, member: "valueOf", leading: [] }
+    }
+    fn module(name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "module '$name' not found") } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Unhandled }
+}
+
+/// The interpreter's way out: named calls with JSON arguments and JSON replies, nothing else.
+priv layer Bridge(tx: view std.sync.Shared<std.sync.Mutex<Transaction>>): ps.OsAbi needs { real.Libm } {
+    fn invoke(_fp: u64, _user: u64, _call: u64, path: [u8], args: [u8], _lent: [u8], _kind: u32, mut out: [u8]) -> i64 {
+        let name = std.text.from_utf8_lossy(path)
+        let failed: str = std.sync.Shared.with_mutex(tx, { t =>
+            try {
+                call(mut t, name, args)?
+                ""
+            } catch { val.Fail { message } => "$name: $message" }
+        })
+        if failed.is_empty() { return REPLY_WAITING }
+        let n = std.num.min(failed.len(), out.len() - 1)
+        for i in 0..n { out[i] = failed.byte(i) }
+        out[n] = 0
+        TYPE_ERROR
+    }
+    fn reply_len() -> i64 { std.sync.Shared.with_mutex(tx, { t => t.reply.len().to_i64() }) }
+    fn take_reply(mut out: [u8]) -> i64 {
+        std.sync.Shared.with_mutex(tx, { t =>
+            let n = std.num.min(out.len(), t.reply.len())
+            for i in 0..n { out[i] = t.reply.view_range(i, i + 1)[0] }
+            t.reply = std.bytes.Bytes.new()
+            n.to_i64()
+        })
+    }
+    fn ns_keys(_f: u64, _u: u64, _p: [u8], mut _o: [u8]) -> i64 { -3 }
+    fn label_decide(_f: u64, _u: u64, _j: [u8], mut _o: [u8]) -> i64 { 0 }
+    fn label_derive(_f: u64, _u: u64, _j: [u8], mut _o: [u8]) -> i64 { 0 }
+    fn fetch_hook(_f: u64, _u: u64, _r: [u8], mut _o: [u8]) -> i64 { -1 }
+    fn module_hook(_f: u64, _u: u64, _n: [u8], mut _o: [u8]) -> i64 { -3 }
+    fn sys_random(mut _o: [u8]) -> i64 { -1 }
+    fn sys_env_get(_n: [u8], mut _o: [u8]) -> i64 { -1 }
+    fn sys_fs_read_bounded(_p: [u8], _m: u64, mut _o: [u8]) -> i64 { -1013 }
+    fn sys_fs_write_atomic(_p: [u8], _d: [u8], _m: i32) -> i64 { 13 }
+    fn sys_fs_stat(_p: [u8], mut _o: [u8]) -> i64 { -1013 }
+    fn sys_fs_list(_p: [u8], mut _o: [u8]) -> i64 { -1013 }
+    fn sys_fs_remove(_p: [u8], _r: i32) -> i64 { -1013 }
+    fn sys_proc_exec(_a: [u8], _ac: u32, _e: [u8], _ec: u32, _c: [u8], _s: [u8], _hs: i32, _t: u64, _cb: u64, _lb: u64, mut _o: [u8]) -> i64 { -1 }
+    fn sys_dns_resolve(_h: [u8], mut _o: [u8]) -> i64 { -1 }
+    fn sys_http_exchange(_i: [u8], _p: u32, _v: i32, _r: [u8], _t: u32, _m: u64, mut _o: [u8]) -> i64 { -1 }
+}

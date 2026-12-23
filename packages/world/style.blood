@@ -46,18 +46,20 @@ const DIGITS: str = "0123456789abcdef"
 /// `0xrrggbb` as `#rrggbb`.
 pub fn hex_text(n: u32) -> str {
     let out = "#"
-    for i in 0..6u32 { out.push_byte(DIGITS.byte(((n >> (20 - i * 4)) & 15).to_u64())) }
+    for i in 0..6u32 { out.push_byte(DIGITS.byte(((n >> (20 - i * 4)) & 15).to_u64()) & 127) }
     out
+}
+
+/// A linear channel as an sRGB byte.
+pub fn srgb(x: f32) -> u8 {
+    let v: f32 = if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 }
+    (v * 255.0).round().to_u8()
 }
 
 /// Linear channels as `#rrggbb`.
 pub fn srgb_text(c: [f32; 3]) -> str {
     let n: u32 = 0
-    for i in 0..3u64 {
-        let x = c[i]
-        let v: f32 = if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 }
-        n = (n << 8) | (v * 255.0).round().to_u8().to_u32()
-    }
+    for x in c { n = (n << 8) | srgb(x).to_u32() }
     hex_text(n)
 }
 
