@@ -53,9 +53,39 @@ test "a caught error leaves staged fields and the revision alone" {
     }
 }
 
+test "reads and whole-world calls see entities put before them" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let (w, v) = execute(world.World {}, """
+            for (let i = 40; i-- > 0;) world.put("n" + i, {kind: "node", label: "first"});
+            world.put("n7", {kind: "node", label: "second"});
+            world.patch("n8", {size: 2});
+            const seen = [world.get("n7").label, world.get("n8").size, world.get("absent"), Object.keys(world.entities()).length];
+            world.put("a", {kind: "node"});
+            world.remove("n9");
+            return [...seen, world.query({kind: "node"}).count];
+            """)?
+        assert v.encode() == "[\"second\",2,null,40,40]" && w.entities.len() == 40
+        for i in 1..w.entities.len() { assert w.entities.ids[i - 1] < w.entities.ids[i] }
+    }
+}
+
+test "the charts demo redraws in place" {
+    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs } {
+        let raw = std.bytes.Bytes.new()
+        std.sys.Fs.read_into("demo/charts.js", mut raw)?
+        let demo = std.text.from_utf8_lossy(raw.view_range(0, raw.len()))
+        let (w, v) = execute(world.World {}, demo)?
+        assert v is .List(rows) && rows.len() == 3 && w.entities.len() == 6
+        w.validate()?
+        let (again, _) = execute(w, demo)?
+        assert again == w
+    }
+}
+
+// `while (true) {}` runs for a billion steps before it is stopped; parity/scripts.py covers it.
 test "programs are confined and bounded" {
     provide { std.sys.Clock.Live, real.Libm } {
-        for code in ["fetch('https://example.invalid')", "require('fs')", "while (true) {}", "return new Array(500001);", "return 'x'.repeat(4 * 1024 * 1024);"] {
+        for code in ["fetch('https://example.invalid')", "require('fs')", "const a = []; while (true) a.push('x'.repeat(100000) + a.length)", "return new Array(500001);", "return 'x'.repeat(4 * 1024 * 1024);"] {
             assert result_of(code).starts_with("PsychoScript ")
         }
     }

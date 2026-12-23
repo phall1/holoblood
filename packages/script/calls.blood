@@ -10,7 +10,7 @@ priv fn call(mut t: Transaction, path: str, args: [u8]) needs { real.Libm } fail
     let cost = 128 + args.len()
     val.ensure(t.remaining >= cost, "world argument budget exceeded (16 MiB)")?
     t.remaining -= cost
-    let reply = dispatch(mut t.staged, name, a)?
+    let reply = dispatch(mut t, name, a)?
     t.reply = std.bytes.Bytes.new()
     reply.write(mut t.reply)
 }
@@ -20,12 +20,37 @@ priv fn arity_of(name: str) -> u64 {
     0
 }
 
-priv fn dispatch(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value needs { real.Libm } fails { val.Fail } {
+priv fn dispatch(mut t: Transaction, name: str, a: Vec<val.Value>) -> val.Value needs { real.Libm } fails { val.Fail } {
     match name {
-        "get" => entity_value(w, id_of(a[0])?)
-        "put" => put(mut w, a, "")?
-        "globe" => put(mut w, a, "globe")?
-        "graph" => put(mut w, a, "node")?
+        "get" => entity_value(t, id_of(a[0])?)
+        "put" => put(mut t, a, "")?
+        "globe" => put(mut t, a, "globe")?
+        "graph" => put(mut t, a, "node")?
+        "patch" => patch(mut t, a)?
+        _ => {
+            settle(mut t)
+            whole(mut t.staged, name, a)?
+        }
+    }
+}
+
+/// Moves the waiting entities into the world.
+priv fn settle(mut t: Transaction) {
+    let few = t.fresh.len() < 16
+    let (ids, items): (Vec<str>, Vec<world.Entity>) = ([], [])
+    while t.fresh.pop_first() is .Some(entry) {
+        let (id, item) = move entry
+        if few { t.staged.entities.put(id, move item) } else {
+            ids.push(move id)
+            items.push(move item)
+        }
+    }
+    if !few { t.staged.entities.extend(move ids, move items) }
+}
+
+/// The calls that work on the whole world.
+priv fn whole(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value needs { real.Libm } fails { val.Fail } {
+    match name {
         "measure" => instruments.measure(w, id_of(a[0])?, id_of(a[1])?)?
         "query" => analysis.query(w, a[0])?
         "path" => traversal.query(w, a[0].clone())?
@@ -34,7 +59,6 @@ priv fn dispatch(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value 
         "terrain" => terrain.apply(mut w, a[0])?
         "volume" => volume.apply(mut w, a[0])?
         "project" => projection.apply(mut w, a[0])?
-        "patch" => patch(mut w, a)?
         "remove" => remove(mut w, id_of(a[0])?)
         "entities" => w.entities.to_value()
         "inspect" => describe_world(w)
@@ -71,16 +95,24 @@ priv fn id_of(v: val.Value) -> str fails { val.Fail } {
     fail val.Fail { message: "expected a nonempty string id" }
 }
 
-priv fn entity_value(w: world.World, id: str) -> val.Value { match w.entities.get(id) { .Some(e) => e.to_value(), .None => .Null } }
+priv fn entity_value(t: Transaction, id: str) -> val.Value {
+    if t.staged.entities.get(id) is .Some(e) { return e.to_value() }
+    match t.fresh.get_view(id) { .Some(e) => e.to_value(), .None => .Null }
+}
 
-priv fn put(mut w: world.World, a: Vec<val.Value>, kind: str) -> val.Value fails { val.Fail } {
+/// Stores an entity: in place when the world has it, otherwise to wait in `fresh`.
+priv fn keep(mut t: Transaction, id: str, move e: world.Entity) {
+    match t.staged.entities.find(id) { .Some(i) => t.staged.entities.items[i] = e, .None => t.fresh.insert(id.clone(), move e) }
+}
+
+priv fn put(mut t: Transaction, a: Vec<val.Value>, kind: str) -> val.Value fails { val.Fail } {
     let id = id_of(a[0])?
     if !a[1].is_object() { fail val.Fail { message: "expected entity fields for ${val.debug(id)}" } }
     let fields = a[1].clone()
     if !kind.is_empty() { fields.set("kind", val.str(kind)) }
     let e = try { world.Entity.from_value(fields)? } catch { e => fail e.within("invalid entity ${val.debug(id)}") }
     let result = e.to_value()
-    w.entities.put(id, move e)
+    keep(mut t, id, move e)
     result
 }
 
@@ -93,12 +125,13 @@ priv fn merged(move current: val.Value, fields: val.Value) -> val.Value fails { 
     current
 }
 
-priv fn patch(mut w: world.World, a: Vec<val.Value>) -> val.Value fails { val.Fail } {
+priv fn patch(mut t: Transaction, a: Vec<val.Value>) -> val.Value fails { val.Fail } {
     let id = id_of(a[0])?
-    let i = val.need(w.entities.find(id), "no entity ${val.debug(id)}")?
-    let next = try { world.Entity.from_value(merged(w.entities.items[i].to_value(), a[1])?)? } catch { e => fail e.within("invalid patch for ${val.debug(id)}") }
+    let now = entity_value(t, id)
+    if now.is_null() { fail val.Fail { message: "no entity ${val.debug(id)}" } }
+    let next = try { world.Entity.from_value(merged(move now, a[1])?)? } catch { e => fail e.within("invalid patch for ${val.debug(id)}") }
     let result = next.to_value()
-    w.entities.items[i] = next
+    keep(mut t, id, move next)
     result
 }
 

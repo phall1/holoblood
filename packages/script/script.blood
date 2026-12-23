@@ -28,14 +28,18 @@ const METHODS: [(str, u64); 23] = [
 ]
 
 /// The interpreter's heap accounting leaves out the staged world, so cumulative writes are limited
-/// even when a program reuses one object for every entity.
-priv struct Transaction { staged: world.World, remaining: u64, reply: std.bytes.Bytes }
+/// even when a program reuses one object for every entity. New entities wait in `fresh` until a call
+/// needs the whole world: inserting each into the sorted table would shift all that follow it.
+priv struct Transaction { staged: world.World, fresh: std.BTreeMap<str, world.Entity>, remaining: u64, reply: std.bytes.Bytes }
 
 /// Runs `code` on a copy of `w`: the staged world and the program's result.
 pub fn execute(w: world.World, code: str) -> (world.World, val.Value) needs { std.sys.Clock, real.Libm } fails { val.Fail } {
-    let tx = std.sync.Shared.new_mutex(Transaction { staged: w.clone(), remaining: 16 * MIB, reply: std.bytes.Bytes.new() })
+    let tx = std.sync.Shared.new_mutex(Transaction { staged: w.clone(), fresh: std.BTreeMap.new(), remaining: 16 * MIB, reply: std.bytes.Bytes.new() })
     let ran: Result<val.Value, val.Fail> = try { .Ok(evaluate(tx, code)?) } catch { e => .Err(e) }
-    let staged = std.sync.Shared.with_mutex(tx, { t => std.mem.replace(mut t.staged, world.World {}) })
+    let staged = std.sync.Shared.with_mutex(tx, { t =>
+        settle(mut t)
+        std.mem.replace(mut t.staged, world.World {})
+    })
     std.sync.Shared.release_mutex(move tx)
     match move ran { .Ok(v) => (move staged, move v), .Err(e) => fail e }
 }

@@ -39,7 +39,8 @@ priv fn error(move id: val.Value, code: i64, message: str) -> val.Value {
 
 /// The reply to one line, or nothing for a notification.
 priv fn handle(s: store.Store, session: str, line: [u8]) -> Option<val.Value> needs { std.sys.Fs, std.sys.Clock, real.Libm } {
-    let req = try { val.parse_unique(line)? } catch { _ => return .Some(error(.Null, PARSE_ERROR, "Parse error")) }
+    // The reason a line is no JSON stays out of the reply, as in the Rust build.
+    let .Ok(req) = (try val.parse_unique(line)) else { return .Some(error(.Null, PARSE_ERROR, "Parse error")) }
     if (req.str_of("jsonrpc") ?? "") != "2.0" { return .Some(error(.Null, INVALID_REQUEST, "Invalid request")) }
     let .Some(method) = req.str_of("method") else { return .Some(error(.Null, INVALID_REQUEST, "Invalid request")) }
     // Notifications (including initialized and cancelled) never invoke tools.
@@ -78,7 +79,7 @@ priv fn initialize(requested: str) -> val.Value {
 }
 
 priv fn tools() -> val.Value {
-    let list = try { val.parse(TOOLS)? } catch { _ => return .Null }
+    let list = val.parse(TOOLS) ?? val.Value.Null
     let rows = list.take_items()
     for i in 0..rows.len() {
         if (rows[i].str_of("name") ?? "") == "run" { rows[i].set("description", val.str(operations.GUIDE)) }
