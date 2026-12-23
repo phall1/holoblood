@@ -1,0 +1,84 @@
+namespace feed
+
+priv fn refused(mut w: world.World, input: str) -> bool needs { real.Libm } fails { val.Fail } {
+    let v = val.parse(input)?
+    try { let _ = ingest(mut w, v)?; false } catch { val.Fail { .. } => true }
+}
+
+priv fn take(mut w: world.World, input: str) -> u64 needs { real.Libm } fails { val.Fail } { ingest(mut w, val.parse(input)?)? }
+
+priv fn entity(w: world.World, id: str) -> world.Entity fails { val.Fail } {
+    match w.entities.get(id) { .Some(e) => e.to_owned(), .None => fail val.Fail { message: "no $id" } }
+}
+
+const EVENT: str = r##"{"type":"FeatureCollection","metadata":{"url":"https://earthquake.usgs.gov/feed"},"features":[{"type":"Feature","id":"us6000m0xl","properties":{"mag":7.5,"place":"Noto","time":1704093009476,"status":"reviewed","url":"https://earthquake.usgs.gov/e/us6000m0xl"},"geometry":{"type":"Point","coordinates":[137.2705,37.4874,10]}}]}"##
+
+test "USGS events are timestamped and replayable" {
+    provide { real.Libm } {
+        let w = world.World {}
+        assert take(mut w, EVENT)? == 1
+        let e = entity(w, "us6000m0xl")?
+        assert e.kind == "node" && e.status == "observed" && e.observed_at == .Some(1704093009.476) && e.label == "Noto"
+        assert e.source == "https://earthquake.usgs.gov/e/us6000m0xl"
+        assert e.position[1] > 0.6 && e.position[2] < 0.0
+        let before = w.clone()
+        assert take(mut w, EVENT)? == 1 && w == before
+        w.validate()?
+    }
+}
+
+const ROUTE: str = "{\"type\":\"FeatureCollection\",\"status\":\"simulated\",\"features\":[{\"type\":\"Feature\",\"id\":4,\"properties\":{\"name\":\"route\",\"observed_at\":42},\"geometry\":{\"type\":\"LineString\",\"coordinates\":LINE}}]}"
+
+test "lines project and keep their properties" {
+    provide { real.Libm } {
+        let w = world.World {}
+        assert take(mut w, ROUTE.replace("LINE", "[[0,0],[90,0,25]]"))? == 1
+        let e = entity(w, "4")?
+        assert e.kind == "path" && e.status == "simulated" && e.label == "route" && e.observed_at == .Some(42.0)
+        assert e.position == [0.0, 0.0, 0.0]
+        assert (e.data.get("points") ?? e.data).encode().starts_with("[[0.0,0.0,1.0],[1.0,0.0,")
+        w.validate()?
+        for bad in ["[[0,0]]", "[[0,0],[181,1]]", "[[0,91],[0,0]]", "[[0,\"0\"],[0,0]]"] { assert refused(mut w, ROUTE.replace("LINE", bad))? }
+    }
+}
+
+test "corrections are ordered and backfill keeps freshness" {
+    provide { real.Libm } {
+        let w = world.World {}
+        assert take(mut w, "{\"source\":\"sensor\",\"samples\":[{\"id\":\"a\",\"time\":5,\"position\":[5,6,7],\"confidence\":0.75,\"label\":\"one\"},{\"id\":\"b\",\"time\":3,\"position\":[0,0,0]},{\"id\":\"a\",\"time\":1,\"position\":[0,0,0],\"source\":\"older\"}]}")? == 3
+        let _ = take(mut w, "{\"source\":\"archive\",\"tracks\":{\"a\":[[2,1,2,3],[1,1,1,1],[2,2,2,2]]}}")?
+        let e = entity(w, "a")?
+        assert e.data.encode() == "{\"samples\":[[1.0,1.0,1.0,1.0],[2.0,2.0,2.0,2.0],[5.0,5.0,6.0,7.0]]}"
+        assert e.source == "sensor" && e.confidence == .Some(0.75) && e.observed_at == .Some(5.0)
+        let _ = take(mut w, "{\"source\":\"fix\",\"tracks\":{\"a\":[[5,9,8,7]]}}")?
+        let fixed = entity(w, "a")?
+        assert fixed.source == "fix" && fixed.label == "one" && w.entities.len() == 2
+        w.validate()?
+    }
+}
+
+test "feature IDs cannot replace tracks or scripted nodes" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let _ = take(mut w, "{\"tracks\":{\"geo:0\":[[1,2,3,4]]}}")?
+        for kind in ["track", "node"] {
+            w.entities.items[0].kind = kind.clone()
+            let before = w.clone()
+            assert refused(mut w, "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"properties\":null,\"geometry\":{\"type\":\"Point\",\"coordinates\":[0,0]}}]}")?
+            assert w == before
+        }
+    }
+}
+
+test "invalid telemetry is refused" {
+    provide { real.Libm } {
+        for bad in [
+            "{\"tracks\":{\"space here\":[[1,2,3,4]]}}", "{\"tracks\":{\"x\":[[1,2,3]]}}", "{\"tracks\":{\"x\":[[1,2,3,4]]},\"status\":\"observed\"}",
+            "{\"tracks\":{\"x\":[[1,2,3,4]]},\"status\":\"bogus\"}", "{\"samples\":[{\"id\":\"x\",\"position\":[1,2,3]}]}",
+            "{\"samples\":[{\"id\":\"x\",\"time\":2,\"position\":[0,0,0]},{\"id\":\"x\",\"time\":1,\"position\":[0,0,0],\"status\":\"bogus\"}]}",
+        ] {
+            let w = world.World {}
+            assert refused(mut w, bad)?
+        }
+    }
+}
