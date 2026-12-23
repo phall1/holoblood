@@ -44,8 +44,6 @@
   --ink: #e7e5e4;
   --bright: #fafaf9;
   --mute: #a8a29e;
-  --dim: #57534e;
-  --label: #79716b;
   --rule: #292524;
   --accent: #fde047;
   --accent-hot: #fac800;
@@ -57,7 +55,7 @@
 }
 
 * { box-sizing: border-box }
-html { scroll-padding-top: 3.5rem }
+html { scroll-padding-top: 0 }
 body {
   margin: 0;
   background: var(--paper);
@@ -117,7 +115,7 @@ a { color: inherit }
   text-decoration: none;
 }
 nav { display: flex; gap: 1.6rem; font: .75rem/1 var(--mono); letter-spacing: .05em; text-transform: uppercase }
-nav a { color: var(--dim); text-decoration: none }
+nav a { color: var(--mute); text-decoration: none }
 nav a:hover { color: var(--accent-hot) }
 
 .opening { background: var(--paper) }
@@ -143,7 +141,7 @@ nav a:hover { color: var(--accent-hot) }
   font: .68rem/1 var(--mono);
   font-style: normal;
   letter-spacing: .18em;
-  color: var(--label);
+  color: var(--mute);
 }
 
 .creed, .rooms, .agent, .colophon { width: min(100% - 3rem, 92rem); margin-inline: auto }
@@ -153,7 +151,7 @@ nav a:hover { color: var(--accent-hot) }
   font: .68rem/1 var(--mono);
   letter-spacing: .2em;
   text-transform: uppercase;
-  color: var(--label);
+  color: var(--mute);
 }
 .kicker span { color: var(--mute); letter-spacing: .14em }
 h1, h2, h3 {
