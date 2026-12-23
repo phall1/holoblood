@@ -10,15 +10,16 @@ priv struct Runtime {
     reply: str = ""
 }
 
+/// `0` when no more can be open at once.
 @export("runtime_open")
-pub fn runtime_open() -> u64 { std.hot.box_new(Runtime {}) }
+pub fn runtime_open() -> u64 { cells.hold(Runtime {}) }
 
 @export("runtime_close")
-pub fn runtime_close(h: u64) { let _ = std.hot.try_box_drop<Runtime>(h) }
+pub fn runtime_close(h: u64) { cells.release<Runtime>(h) }
 
 @export("runtime_load")
 pub fn runtime_load(h: u64, source: [u8]) -> i32 {
-    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+    cells.lend<Runtime, i32>(h) { mut r =>
         let outcome = try {
             let receipt = r.engine.load_str(std.text.from_utf8_lossy(source))?
             r.waiting.clear()
@@ -30,7 +31,7 @@ pub fn runtime_load(h: u64, source: [u8]) -> i32 {
 
 @export("runtime_patch")
 pub fn runtime_patch(h: u64, edit: [u8]) -> i32 {
-    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+    cells.lend<Runtime, i32>(h) { mut r =>
         let outcome = try {
             let receipt = r.engine.patch(val.parse_unique(edit)?)?
             r.waiting.clear()
@@ -42,7 +43,7 @@ pub fn runtime_patch(h: u64, edit: [u8]) -> i32 {
 
 @export("runtime_program")
 pub fn runtime_program(h: u64) -> i32 {
-    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+    cells.lend<Runtime, i32>(h) { mut r =>
         let outcome = try r.engine.export()
         answer(mut r, move outcome)
     }
@@ -50,7 +51,7 @@ pub fn runtime_program(h: u64) -> i32 {
 
 @export("runtime_checkpoint")
 pub fn runtime_checkpoint(h: u64) -> i32 {
-    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+    cells.lend<Runtime, i32>(h) { mut r =>
         let outcome = try r.engine.checkpoint()
         answer(mut r, move outcome)
     }
@@ -58,7 +59,7 @@ pub fn runtime_checkpoint(h: u64) -> i32 {
 
 @export("runtime_inspect")
 pub fn runtime_inspect(h: u64) -> i32 {
-    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+    cells.lend<Runtime, i32>(h) { mut r =>
         let outcome = try { r.engine.inspect()?.encode() }
         answer(mut r, move outcome)
     }
@@ -66,7 +67,7 @@ pub fn runtime_inspect(h: u64) -> i32 {
 
 @export("runtime_sample")
 pub fn runtime_sample(h: u64, time: f64, inputs: [u8], advance: u32) -> i32 {
-    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+    cells.lend<Runtime, i32>(h) { mut r =>
         let outcome = try {
             let named = engine.parse_inputs(std.text.from_utf8_lossy(inputs))?
             provide { engine.Math.Soft } { r.engine.sample(time, named, advance != 0)? }
@@ -80,7 +81,7 @@ pub fn runtime_sample(h: u64, time: f64, inputs: [u8], advance: u32) -> i32 {
 /// Hands over one output of the last sample, once.
 @export("runtime_take")
 pub fn runtime_take(h: u64, name: [u8]) -> i32 {
-    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+    cells.lend<Runtime, i32>(h) { mut r =>
         let wanted = std.text.from_utf8_lossy(name)
         if r.engine.find_output(wanted) is .Some(i) {
             if i < r.waiting.len() && r.waiting[i] {
@@ -96,18 +97,18 @@ pub fn runtime_take(h: u64, name: [u8]) -> i32 {
 /// Copies out what the last call answered.
 @export("runtime_reply")
 pub fn runtime_reply(h: u64, mut out: [u8]) {
-    let r = std.hot.box_take<Runtime>(h)
-    defer { std.hot.box_put<Runtime>(h, move r) }
-    let bytes: [u8] = r.reply
-    let _ = std.slice.copy_from(mut out[..], bytes)
+    cells.lend<Runtime, ()>(h) { r =>
+        let bytes: [u8] = r.reply
+        let _ = std.slice.copy_from(mut out[..], bytes)
+    }
 }
 
 /// Copies out the values the last `take` handed over.
 @export("runtime_values")
 pub fn runtime_values(h: u64, mut out: [f64]) {
-    let r = std.hot.box_take<Runtime>(h)
-    defer { std.hot.box_put<Runtime>(h, move r) }
-    let _ = std.slice.copy_from(mut out[..], r.engine.output_at(r.taken))
+    cells.lend<Runtime, ()>(h) { r =>
+        let _ = std.slice.copy_from(mut out[..], r.engine.output_at(r.taken))
+    }
 }
 
 priv fn answer(mut r: Runtime, move outcome: std.Result<str, val.Fail>) -> i32 {

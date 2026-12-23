@@ -9,6 +9,7 @@ import random
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 
 HOLO, ORACLE = sys.argv[1:3]
 PICTURES = "--pictures" in sys.argv
@@ -345,6 +346,35 @@ for i, lines in enumerate(sessions):
             failures.append(line)
             print(f"DIFFERS live session {i}\n  {line[:600]}\n  blood: {a[:500]!r}\n  rust:  {b[:500]!r}")
             break
+# Wide objects may cost a few times what they cost Rust, whatever order their names come in.
+def wide(count, item):
+    return "{" + ",".join(f'"n{i * 2654435761 % 4294967296}":{item}' for i in range(count)) + "}"
+
+
+LOAD = '{"op":"load","revision":0,"program":{"version":1,"size":4,"nodes":%s,"outputs":%s}}'
+small = LOAD % ('{"a":{"op":"u"}}', '{"x":"a"}')
+for name, lines in {
+    "nodes": [LOAD % (wide(30000, '{"op":"u"}'), '{"x":"a"}')],
+    "outputs": [LOAD % ('{"a":{"op":"u"}}', wide(50000, '"a"'))],
+    "inputs": [small, '{"op":"sample","inputs":%s}' % wide(60000, 1)],
+    "edits": [small, '{"op":"patch","edit":{"expect":%s,"nodes":%s}}' % ((wide(28000, "null"),) * 2)],
+    "new nodes": [small, '{"op":"patch","edit":{"expect":%s,"nodes":%s}}' % (wide(20000, "null"), wide(20000, '{"op":"u"}'))],
+}.items():
+    took, said = [], []
+    for binary in (HOLO, ORACLE):
+        best = None
+        for _ in range(2):
+            start = monotonic()
+            done = subprocess.run([binary, "live"], input="\n".join([*lines, '{"op":"export"}', ""]).encode(), capture_output=True)
+            spent = monotonic() - start
+            best = spent if best is None else min(best, spent)
+        took.append(best)
+        said.append((done.returncode, done.stdout, done.stderr))
+    counts["wide"] = counts.get("wide", 0) + 1
+    print(f"wide {name}: {took[0] * 1000:.0f} ms, Rust {took[1] * 1000:.0f} ms")
+    if said[0] != said[1] or took[0] > 10 * took[1] + 0.2:
+        failures.append(name)
+        print("DIFFERS wide", name, *(s[1][:300] for s in said))
 compare("live", "not UTF-8", ["live"], b'{"op":"guide"}\n"\xff"\n{"op":"guide"}\n')
 compare("live", "no newline", ["live"], b'{"op":"guide"}')
 

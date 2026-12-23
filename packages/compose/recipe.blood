@@ -77,10 +77,8 @@ priv fn read_pair(v: val.Value) -> [str; 2] fails { val.Fail } {
 }
 
 priv fn read_row(v: val.Value) -> engine.Table<val.Value> fails { val.Fail } {
-    let row: engine.Table<val.Value> = engine.Table {}
     let f = engine.read_map(v)?
-    for i in 0..f.len() { let _ = row.put(f.keys[i].clone(), f.items[i].clone()) }
-    row
+    engine.Table.of(f.keys.clone(), f.items.clone())
 }
 
 priv fn read_view(v: val.Value) -> View fails { val.Fail } {

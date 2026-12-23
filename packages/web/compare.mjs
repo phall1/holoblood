@@ -17,7 +17,17 @@ const SORTED = ["inspect", "checkpoint"];
 const sorted = (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
 const settle = (name, reply) => (SORTED.includes(name) && typeof reply === "string" ? JSON.stringify(JSON.parse(reply), sorted) : reply);
 
-let calls = 0, values = 0, differ = 0;
+// It also reads them in order, so of two faults in a file it may name the other. Ours must then say
+// the same of the file with its keys sorted.
+function inOrder(source) {
+  try {
+    return JSON.stringify(JSON.parse(source), sorted);
+  } catch {
+    return source;
+  }
+}
+
+let calls = 0, values = 0, differ = 0, reordered = 0;
 
 function attempt(runtime, [name, ...args]) {
   try {
@@ -47,7 +57,13 @@ function same(a, b, note) {
 function session(note, steps) {
   const [ours, rust] = engines.map((e) => new e.Runtime());
   for (const step of steps) {
-    same(settle(step[0], attempt(ours, step)), settle(step[0], attempt(rust, step)), `${note}: ${step[0]}(${String(step[1] ?? "").slice(0, 80)})`);
+    const [name, source] = step;
+    let [a, b] = [ours, rust].map((runtime) => settle(name, attempt(runtime, step)));
+    if (name === "load" && a.refused && b.refused && a.refused !== b.refused) {
+      reordered++;
+      a = attempt(ours, [name, inOrder(source)]);
+    }
+    same(a, b, `${note}: ${name}(${String(source ?? "").slice(0, 200)})`);
   }
   ours.free();
   rust.free();
@@ -116,7 +132,52 @@ for (const op of ["pow", "atan2", "mod", "min", "max"]) for (const a of edges) f
   session(`${op} ${a} ${b}`, [["load", `{"version":1,"size":1,"nodes":{"a":{"op":"const","value":${a}},"b":{"op":"const","value":${b}},"y":{"op":"${op}","args":["a","b"]}},"outputs":{"y":"y"}}`], ["sample", 0, "{}", false], ["take", "y"]]);
 }
 
-console.log(`${calls} calls, ${values} values compared, ${differ} differ`);
+// Malformed input, in the same words, and an engine that still works after it.
+const good = `{"version":1,"size":2,"nodes":{"a":{"op":"u"},"i":{"op":"input","name":"p"},"s":{"op":"state","name":"q","value":0.5},"b":{"op":"add","args":["a","s"]}},"outputs":{"x":"b"},"next":{"q":"i"}}`;
+const bad = ["", " ", "{", "[]", "null", "1", '"', '"\\ud800"', "{}x", "\ufeff{}", "\ud800", "\0", '{"a":\n1,}', '{"nodes":{}}', '{"nodes":{"a":1}}', '{"nodes":{"a":{}}}', "[".repeat(200), '{"a":'.repeat(200), "1e999", "-", "tru", '{"expect":{},"nodes":{}}', '{"expect":{},"nodes":{"a":null}}', '{"expect":{"a":null},"nodes":{"a":null}}', '{"expect":{"z":null},"nodes":{"z":null}}', '{"expect":{"z":null},"nodes":{"z":{"op":"sin","args":["z"]}}}', '{"p":"1"}', '{"p":1,"p":2}', '{"p":1e400}', `{"p":${"9".repeat(400)}}`];
+session("malformed", [["load", good], ...bad.flatMap((s) => [["load", s], ["patch", s], ["sample", 0, s, false], ["take", s]]), ["sample", 1, '{"p":2}', true], ["take", "x"], ["inspect"]]);
+session("sizes", ["0", "1048577", "4294967295", "4294967296", "18446744073709551616", "-1", "1.0"].map((n) => ["load", good.replace('"size":2', `"size":${n}`)]));
+// A reply that starts with a byte order mark keeps it.
+session("marked", [["load", '{"version":1,"size":1,"nodes":{"\ufeffa":{"op":"data","values":[]}},"outputs":{"x":"\ufeffa"}}'], ["load", '{"version":1,"size":1,"nodes":{"\ufeffa":{"op":"u"}},"outputs":{"\ufeffx":"\ufeffa"}}'], ["program"], ["sample", 0, "{}", false], ["take", "\ufeffx"], ["take", "x"]]);
+for (let i = 0; i < 4000; i++) {
+  const text = [...good];
+  for (let k = 1 + Math.floor(random() * 3); k; k--) text.splice(Math.floor(random() * text.length), Math.floor(random() * 3), '{}[]",:01-.eEu\\\n\ufeffé'[Math.floor(random() * 22)]);
+  session("damaged", [["load", text.join("")], ["program"], ["sample", 1, '{"p":1}', true], ["take", "x"]]);
+}
+
+// Wide objects may cost a few times what they cost Rust, whatever order their names come in.
+const wide = (n, item) => `{${Array.from({ length: n }, (_, i) => `"${((i * 2654435761) % 4294967296).toString(36)}":${item}`).join()}}`;
+const small = '{"version":1,"size":1,"nodes":{"a":{"op":"u"}},"outputs":{"o":"a"}}';
+for (const [name, ...steps] of [
+  ["outputs", ["load", `{"version":1,"size":1,"nodes":{"a":{"op":"u"}},"outputs":${wide(60000, '"a"')}}`]],
+  ["nodes", ["load", `{"version":1,"size":1,"nodes":${wide(45000, '{"op":"u"}')},"outputs":{"o":"a"}}`]],
+  ["edits", ["load", small], ["patch", `{"expect":${wide(80000, "null")},"nodes":${wide(80000, "null")}}`]],
+  ["new nodes", ["load", small], ["patch", `{"expect":${wide(40000, "null")},"nodes":${wide(40000, '{"op":"u"}')}}`]],
+  ["inputs", ["load", small], ["sample", 0, wide(60000, "1"), false]],
+]) {
+  const [ours, rust] = engines.map((e) => {
+    const runtime = new e.Runtime(), start = performance.now();
+    const replies = steps.map((s) => attempt(runtime, s));
+    return { replies, ms: performance.now() - start };
+  });
+  same(ours.replies, rust.replies, `wide ${name}`);
+  console.log(`wide ${name}: ${ours.ms.toFixed(0)} ms, Rust ${rust.ms.toFixed(0)} ms`);
+  if (ours.ms > 10 * rust.ms + 100) { differ++; console.log(`DIFFERS wide ${name}: too slow`); }
+}
+
+// Many engines at once, each with its own program, then more in the places they leave.
+for (let round = 0; round < 2; round++) {
+  const open = engines.map((e) => Array.from({ length: 5000 }, () => new e.Runtime()));
+  const source = (i) => program({ a: { op: "const", value: i } }, 1, { x: "a" });
+  for (const at of [0, 1, 1022, 1023, 1024, 4999]) {
+    const steps = [["load", source(at)], ["program"], ["sample", 0, "{}", false], ["take", "x"]];
+    for (const step of steps) same(...open.map((list) => attempt(list[at], step)), `engine ${at} of 5000: ${step[0]}`);
+  }
+  same(...open.map((list) => attempt(list[1023], ["program"])), "engine 1023 again");
+  for (const runtime of open.flat()) runtime.free();
+}
+
+console.log(`${calls} calls, ${values} values compared, ${differ} differ; ${reordered} files with two faults compared in key order`);
 
 function time(engine, source, inputs, frames) {
   const runtime = new engine.Runtime();

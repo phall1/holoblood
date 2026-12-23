@@ -4,6 +4,48 @@ namespace engine
 @derive(Eq)
 pub struct Table<T> { pub names: Vec<str> = [], pub items: Vec<T> = [] }
 
+/// Every name with the item in the same place, sorted once; the last of a repeated name counts.
+pub fn Table.of<T: std.Storable>(move names: Vec<str>, move items: Vec<T>) -> Table<T> {
+    let sorted = true
+    for i in 1..names.len() { sorted = sorted && names[i - 1] < names[i] }
+    if sorted { return Table { names: move names, items: move items } }
+    let order = by_name(names)
+    let waiting: Vec<Option<T>> = []
+    for item in move items { waiting.push(.Some(move item)) }
+    let t: Table<T> = Table {}
+    for k in 0..order.len() {
+        let i = order[k].to_u64()
+        if k + 1 < order.len() && names[order[k + 1].to_u64()] == names[i] { continue }
+        t.names.push(names[i].clone())
+        if std.mem.take(mut waiting[i]) is .Some(item) { t.items.push(move item) }
+    }
+    t
+}
+
+/// Places in order of name, equal names as they came. A merge sort, a tenth the size of the library's.
+priv fn by_name(names: [str]) -> Vec<u32> {
+    let count = names.len()
+    let from: Vec<u32> = Vec.from_fn(count, { i => i.to_u32() })
+    let to: Vec<u32> = Vec.filled(count, 0)
+    let run: u64 = 1
+    while run < count {
+        let start: u64 = 0
+        while start < count {
+            let (a, b) = (start, std.num.min(start + run, count))
+            let (middle, end) = (b, std.num.min(start + 2 * run, count))
+            for k in start..end {
+                let left = a < middle && (b == end || !(names[from[b].to_u64()] < names[from[a].to_u64()]))
+                to[k] = if left { from[a] } else { from[b] }
+                if left { a += 1 } else { b += 1 }
+            }
+            start = end
+        }
+        std.mem.swap(mut from, mut to)
+        run *= 2
+    }
+    from
+}
+
 pub fn Table.len<T>(t: Table<T>) -> u64 { t.names.len() }
 
 /// Where `name` is, or where it would go.

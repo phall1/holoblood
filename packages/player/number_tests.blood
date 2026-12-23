@@ -39,3 +39,53 @@ test "random numbers round to the nearest double" {
         assert wrong([text.to_str()?]) == ""
     }
 }
+
+/// `whole / 2^halvings` in full, without its scale: `whole * 5^halvings`.
+priv fn halved(whole: u64, halvings: u64) -> str {
+    let digits: Vec<u64> = []
+    let rest = whole
+    while rest > 0 {
+        digits.push(rest % 10)
+        rest /= 10
+    }
+    for _ in 0..halvings {
+        for digit in mut digits {
+            rest += digit * 5
+            digit = rest % 10
+            rest /= 10
+        }
+        if rest > 0 { digits.push(rest) }
+        rest = 0
+    }
+    let text = std.bytes.Bytes.new()
+    for i in 0..digits.len() { text.push_u64(digits[digits.len() - 1 - i]) }
+    text.to_str() ?? ""
+}
+
+test "the middle between two doubles goes to the even one, and a digit far behind decides" {
+    // Around the least double, the least normal one, one, and two ordinary ones.
+    for (odd, halvings) in [(1u64, 1075u64), (3, 1075), (9007199254740991, 1075), (9007199254740993, 1074),
+        (9007199254740993, 53), (18014398509481983, 53), (12345678901234567, 700), (12345678901234569, 90)] {
+        let middle = halved(odd, halvings)
+        let below = middle[0..middle.len() - 1]
+        assert wrong([
+            "${middle}e-$halvings", "${middle}.${"0".repeat(800)}1e-$halvings", "${middle}.0001e-$halvings",
+            "${below}4.${"9".repeat(800)}e-$halvings", "${below}4e-$halvings",
+        ]) == ""
+    }
+}
+
+test "numbers at the edges of what a double holds round to the nearest" {
+    assert wrong([
+        "1e-342", "9999999999999999999e-343", "2.4703282292062327208e-324", "2.4703282292062327209e-324", "1e-1290", "1e308",
+        "1e309", "9.99e307", "0.0000000000000000001e327", "17976931348623158079372897140530341507e271", "1.7976931348623158e308",
+        "100000000000000000000e-343", "1e-9223372036854775807", "12345678901234567890123e286",
+    ]) == ""
+}
+
+test "every power of ten and its neighbours round to the nearest double" {
+    for power in 0..700 {
+        let e = power.to_i64() - 350
+        assert wrong(["1e$e", "9999999999999999999e$e", "18014398509481985e$e", "12345678901234567890123e$e", "7e$e"]) == ""
+    }
+}

@@ -40,6 +40,11 @@ test "parsing round trips and reports where it stopped" {
         ("[1,]", "trailing comma at line 1 column 4"),
         ("{\"a\":1} x", "trailing characters at line 1 column 9"),
         ("[1\n2]", "expected `,` or `]` at line 2 column 1"),
+        // An escape's four digits are taken before any is judged.
+        ("\"\\ux0\"  ", "invalid escape at line 1 column 7"),
+        ("\"\\u12\"", "EOF while parsing a string at line 1 column 6"),
+        ("\"\\ud800\\n\"", "unexpected end of hex escape at line 1 column 9"),
+        ("\"\\ud800", "EOF while parsing a string at line 1 column 7"),
         ("nul", "EOF while parsing a value at line 1 column 3"),
     ]
     for b in bad {

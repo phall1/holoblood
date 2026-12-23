@@ -64,7 +64,7 @@ priv fn Reader.digits(mut r: Reader, mut d: Decimal, after_point: bool) -> bool 
 /// The nearest double, or an infinity. `text` is the number itself, for the rare case that needs
 /// every digit.
 pub fn Decimal.to_f64(d: Decimal, text: [u8]) -> f64 {
-    let size = if d.digits == 0 { 0.0 } else { d.exact() ?? d.near() ?? round_exactly(text, d.scale) }
+    let size = if d.digits == 0 { 0.0 } else { d.exact() ?? d.near() ?? d.far(text) }
     if d.negative { -size } else { size }
 }
 
@@ -82,7 +82,7 @@ priv fn Decimal.exact(d: Decimal) -> Option<f64> {
     .Some(if d.scale < 0 { d.digits.to_f64() / tens } else { d.digits.to_f64() * tens })
 }
 
-/// A 128-bit product with a power of five settles almost every other number a file holds.
+/// A 128-bit product with a power of five settles almost every number a file holds.
 priv fn Decimal.near(d: Decimal) -> Option<f64> {
     if d.scale < LEAST_POWER || d.scale > 22 { return .None }
     let low = product(d.digits, d.scale)?
@@ -116,43 +116,112 @@ priv fn product(w: u64, q: i64) -> Option<u64> {
     .Some(((power - 1).to_u64() << 52) + rounded)
 }
 
-/// Digits past this many only matter by not being zero.
+/// Any other scale. The number lies between two products; when both round alike, that is the answer.
+/// Otherwise they fall either side of the middle between two doubles, and every digit is weighed.
+priv fn Decimal.far(d: Decimal, text: [u8]) -> f64 {
+    // Below half the least double, whatever the digits, and above the greatest.
+    if d.scale < -342 { return 0.0 }
+    if d.scale > 308 { return std.f64.INFINITY }
+    let (least, most) = d.bounds()
+    if least == most { return std.f64.from_bits(least) }
+    std.f64.from_bits(if weigh(text, d.scale, least) { most } else { least })
+}
+
+/// The doubles nearest to a little less and a little more than the number, as bits.
+@overflow(wrap)
+priv fn Decimal.bounds(d: Decimal) -> (u64, u64) {
+    let step = (d.scale - LEAST_STEP * 23).to_u64()
+    // 5^scale = 5^(23 step) * 5^rest, the second exact. The product is less than 4 units short.
+    let at = step / 23 * 2
+    let fine = FIVES[step % 23 * 2 + ONE]
+    let (high, low) = product_of(fine, STEPS[at], STEPS[at + 1])
+    if high >> 63 == 0 {
+        high = high << 1 | low >> 63
+        low <<= 1
+    }
+    let shift = d.digits.leading_zeros()
+    let (a, b) = product_of(d.digits << shift, high, low)
+    let exponent = ((d.scale * 217706) >> 16) + 64 - shift.to_i64()
+    // Digits that were cut are worth less than one more in the last place.
+    let more = if d.cut { high << shift } else { 0 }
+    let spill = if d.cut && shift > 0 { high >> (64 - shift) } else { 0 }
+    let most = b + more
+    let carry: u64 = if most < b { 1 } else { 0 }
+    (rounded(a, b, exponent, false), rounded(a + spill + carry, most, exponent, true))
+}
+
+/// The top 128 bits of `m * high:low`.
+@inline @overflow(wrap)
+priv fn product_of(m: u64, high: u64, low: u64) -> (u64, u64) {
+    let middle = m * high
+    let sum = middle + m.mul_hi(low)
+    (m.mul_hi(high) + (if sum < middle { 1 } else { 0 }), sum)
+}
+
+/// `high:low`, its top bit worth `2^exponent`, or 8 units more, as the bits of the nearest double.
+@inline @overflow(wrap)
+priv fn rounded(high: u64, low: u64, exponent: i64, up: bool) -> u64 {
+    let end = if up { low + 8 } else { low }
+    let top = if up && end < low { high + 1 } else { high }
+    if top >> 63 == 0 { return round(top << 1 | end >> 63, exponent - 1, end << 1 != 0).to_bits() }
+    round(top, exponent, end != 0).to_bits()
+}
+
+/// Digits past this many only matter by not being zero: no middle between two doubles has more.
 priv const MANY: u64 = 780
 
-/// Rounds from every digit, in whole-number arithmetic.
+/// Whether the number in `text` is nearer the double after `bits`. Halves go to the even one.
 @cold
-priv fn round_exactly(text: [u8], scale: i64) -> f64 {
-    let n = Whole {}
+priv fn weigh(text: [u8], scale: i64, bits: u64) -> bool {
+    let number = Whole { limbs: Vec.with_capacity(128) }
     // `scale` belongs to the last of the first 19 significant digits.
-    let power = scale
+    let power = scale - number.read(text)
+    let subnormal = bits >> 52 == 0
+    // The middle is `odd * 2^two`.
+    let odd = ((bits & 0xf_ffff_ffff_ffff) | (if subnormal { 0 } else { 1u64 << 52 })) * 2 + 1
+    let two = (if subnormal { 1 } else { (bits >> 52).to_i64() }) - 1076
+    let middle = Whole { limbs: [odd.to_u32()] }
+    if odd >> 32 != 0 { middle.limbs.push((odd >> 32).to_u32()) }
+    // Ten is five times two: fives go to whichever side keeps them whole, twos likewise.
+    if power < 0 { middle.scale_by_five((-power).to_u64()) } else { number.scale_by_five(power.to_u64()) }
+    let twos = two - power
+    if twos < 0 { number.shift((-twos).to_u64()) } else { middle.shift(twos.to_u64()) }
+    match number.cmp(middle) {
+        .Less => false
+        .Greater => true
+        .Equal => number.sticky || bits & 1 == 1
+    }
+}
+
+/// A whole number in base 2^32, lowest digit first, its highest not zero.
+priv struct Whole {
+    limbs: Vec<u32> = []
+    /// Whether something smaller than one was dropped.
+    sticky: bool = false
+}
+
+/// Takes the digits of `text`, `MANY` at most, and answers how many came after the first 19.
+priv fn Whole.read(mut n: Whole, text: [u8]) -> i64 {
     let taken: u64 = 0
+    let (nine, waiting): (u64, u64) = (0, 0)
     for b in text {
         if b == 'e' || b == 'E' { break }
         if b < '0' || b > '9' || (taken == 0 && b == '0') { continue }
-        taken += 1
-        if taken > MANY {
+        if taken == MANY {
             n.sticky = n.sticky || b != '0'
             continue
         }
-        n.multiply(10, (b - '0').to_u64())
-        if taken > 19 { power -= 1 }
+        taken += 1
+        nine = nine * 10 + (b - '0').to_u64()
+        waiting += 1
+        if waiting == 9 {
+            n.multiply(1_000_000_000, nine)
+            nine = 0
+            waiting = 0
+        }
     }
-    if power > 400 { return std.f64.INFINITY }
-    if power < -1300 { return 0.0 }
-    if power < 0 { n.divide_by_ten_to((-power).to_u64()) }
-    while power > 0 {
-        n.multiply(10, 0)
-        power -= 1
-    }
-    n.to_f64()
-}
-
-/// A whole number in base 2^32, lowest digit first, over `2^(32 * below)`.
-priv struct Whole {
-    limbs: Vec<u32> = []
-    below: i64 = 0
-    /// Whether something smaller was dropped.
-    sticky: bool = false
+    n.multiply(TENS[waiting].to_u64(), nine)
+    std.num.max(taken, 19).to_i64() - 19
 }
 
 @overflow(wrap)
@@ -166,52 +235,34 @@ priv fn Whole.multiply(mut n: Whole, by: u64, add: u64) {
     if carry != 0 { n.limbs.push(carry.to_u32()) }
 }
 
-/// Makes room below for a quotient of at least 64 bits, then divides.
-priv fn Whole.divide_by_ten_to(mut n: Whole, power: u64) {
-    let room = power / 9 + 3
-    let wide: Vec<u32> = Vec.filled(room, 0)
-    for limb in n.limbs { wide.push(limb) }
-    n.limbs = move wide
-    n.below = room.to_i64()
+/// Multiplies by `5^power`, thirteen at a time: the most that fit in a limb.
+priv fn Whole.scale_by_five(mut n: Whole, power: u64) {
     let left = power
-    while left > 0 {
-        let by: u64 = if left >= 9 { 1_000_000_000 } else { TENS[left].to_u64() }
-        n.divide(by)
-        left -= std.num.min(left, 9)
+    while left >= 13 {
+        n.multiply(1_220_703_125, 0)
+        left -= 13
     }
+    let rest: u64 = 1
+    for _ in 0..left { rest *= 5 }
+    n.multiply(rest, 0)
 }
 
-@overflow(wrap)
-priv fn Whole.divide(mut n: Whole, by: u64) {
-    let rest: u64 = 0
-    let i = n.limbs.len()
+/// Multiplies by `2^by`.
+priv fn Whole.shift(mut n: Whole, by: u64) {
+    n.multiply(1 << (by % 32), 0)
+    let wide: Vec<u32> = Vec.filled(by / 32, 0)
+    for limb in n.limbs { wide.push(limb) }
+    n.limbs = wide
+}
+
+priv fn Whole.cmp(a: Whole, b: Whole) -> std.Ordering {
+    if a.limbs.len() != b.limbs.len() { return a.limbs.len().cmp(b.limbs.len()) }
+    let i = a.limbs.len()
     while i > 0 {
         i -= 1
-        let whole = (rest << 32) | n.limbs[i].to_u64()
-        n.limbs[i] = (whole / by).to_u32()
-        rest = whole % by
+        if a.limbs[i] != b.limbs[i] { return a.limbs[i].cmp(b.limbs[i]) }
     }
-    n.sticky = n.sticky || rest != 0
-}
-
-@overflow(wrap)
-priv fn Whole.to_f64(n: Whole) -> f64 {
-    let sticky = n.sticky
-    let end = n.limbs.len()
-    while end > 0 && n.limbs[end - 1] == 0 { end -= 1 }
-    // The top 64 bits, their highest set, and how far the lowest of them is from 2^0.
-    let shift = n.limbs[end - 1].leading_zeros().to_u64()
-    let bits: u64 = 0
-    for k in 0..3 {
-        let limb: u64 = if end > k { n.limbs[end - 1 - k].to_u64() } else { 0 }
-        if k < 2 { bits |= limb << (32 - 32 * k + shift) } else if shift > 0 {
-            bits |= limb >> (32 - shift)
-            sticky = sticky || limb << (32 + shift) != 0
-        } else { sticky = sticky || limb != 0 }
-    }
-    for k in 3..end { sticky = sticky || n.limbs[end - 1 - k] != 0 }
-    let exponent = (end.to_i64() - n.below) * 32 - shift.to_i64() - 1
-    round(bits, exponent, sticky)
+    .Equal
 }
 
 /// `bits` with its highest bit worth `2^exponent`, as the nearest double.
@@ -253,4 +304,27 @@ priv const FIVES: [u64; 118] = [
     0xe35fa931a0000000, 0x0000000000000000, 0x8e1bc9bf04000000, 0x0000000000000000, 0xb1a2bc2ec5000000, 0x0000000000000000,
     0xde0b6b3a76400000, 0x0000000000000000, 0x8ac7230489e80000, 0x0000000000000000, 0xad78ebc5ac620000, 0x0000000000000000,
     0xd8d726b7177a8000, 0x0000000000000000, 0x878678326eac9000, 0x0000000000000000,
+]
+/// Where `5^0` is in `FIVES`; from there to `5^22` its high halves are exact.
+priv const ONE: u64 = 72
+
+/// `STEPS` covers every scale a double can have, 23 powers of five at a time from this many.
+priv const LEAST_STEP: i64 = -15
+/// The top 128 bits of `5^(23 k)` for `k` from -15 to 13, high half first, rounded down.
+priv const STEPS: [u64; 58] = [
+    0xf4b0769e47eb5a78, 0xe6a797b752909ef9, 0xa1ebfb4219491a1f, 0x1014ebe6c5f90bf8,
+    0xd64d3d9db981787d, 0x092cbbccdad5b108, 0x8dd01fad907ffc3b, 0xae3da7d97f6792e3,
+    0xbbb01b9283253ca2, 0x9eb1aaedfb016f16, 0xf867241c8cc6d4c0, 0xc30163d203c94b62,
+    0xa46116538d0deb78, 0x52d9be85f074e608, 0xd98ddaee19068c76, 0x3badd624dd9b0957,
+    0x8ff71a0fe2c2e6dc, 0x47f0e785eaba72ab, 0xbe89523386091465, 0xf6bbb397f1135823,
+    0xfc2c3f3841f17c67, 0xbbac2078d443ace2, 0xa6dfbd9fb8e5b88e, 0xcb4ccd500f6bb952,
+    0xdcdb1b2798182244, 0xf8e431456cf88e65, 0x9226712162ab070d, 0xcab3961304ca70e8,
+    0xc16d9a0095928a27, 0x75b7053c0f178293, 0x8000000000000000, 0x0000000000000000,
+    0xa968163f0a57b400, 0x0000000000000000, 0xe0352f62a19e306e, 0xd50b2037ad200000,
+    0x945e455f24fb1cf8, 0x8fe8caa93e74ef6a, 0xc45d1df942711d9a, 0x3ba5d0bd324f8394,
+    0x81f14fae158c5f6e, 0x4fcb7e8f3f60c07e, 0xabfa45da0edbde69, 0x0487db9d17636892,
+    0xe39c49765fdf9d94, 0xed5a7e85fda0b80b, 0x969eb7c47859e743, 0x9f644ae5a4b1b325,
+    0xc75809c42c684dd1, 0x52c07b78a3e60868, 0x83ea2b892091e44d, 0x934aed0aab460432,
+    0xae9672aba3d0c320, 0xa184ac2473b529b1, 0xe7109bfba19c0c9d, 0x0cc512670a783ad4,
+    0x98e7e9cccfbd7dbd, 0x8038d51cb897789c,
 ]

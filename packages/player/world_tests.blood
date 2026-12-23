@@ -126,3 +126,17 @@ test "shape and motion have a limit each" {
     assert says(moving(500_001, ""), "points and links")
     assert says(moving(499_998, "{\"time\":-9,\"size\":1},{\"time\":-8,\"size\":1},"), "morph points")
 }
+
+test "ids are told apart whatever they share, and a repeat keeps its place" {
+    let ids = ["b", "", "a", "ab", "a\0", "a\0\0", "abc", "é", "e", "b\0", "aa"]
+    let entities: Vec<Entity> = []
+    let known = Ids {}
+    for _ in 0..2 {
+        for i in 0..ids.len() {
+            assert known.has(entities, ids[i]) == (entities.len() == ids.len() || entities.len() > i)
+            assert known.place(entities, ids[i]) == i
+            if entities.len() == i { entities.push(Entity { id: ids[i].clone() }) }
+        }
+    }
+    assert !known.has(entities, "abcd") && !known.has(entities, "c")
+}

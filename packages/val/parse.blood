@@ -264,11 +264,11 @@ priv fn Reader.escape(mut r: Reader, src: [u8], mut out: std.bytes.Bytes) fails 
 }
 
 priv fn Reader.hex4(mut r: Reader, src: [u8]) -> u32 fails { Fail } {
+    if src.len() - r.at < 4 { fail stopped(src, "EOF while parsing a string", src.len()) }
+    // All four are taken before any is judged.
+    r.at += 4
     let n: u32 = 0
-    for _ in 0..4u64 {
-        if r.at >= src.len() { fail stopped(src, "EOF while parsing a string", r.at) }
-        let c = src[r.at]
-        r.at += 1
+    for c in src[r.at - 4..r.at] {
         let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
         if d == 255 { fail stopped(src, "invalid escape", r.at) }
         n = n * 16 + d.to_u32()
@@ -280,8 +280,11 @@ priv fn Reader.code_point(mut r: Reader, src: [u8]) -> u32 fails { Fail } {
     let n = r.hex4(src)?
     if n >= 0xdc00 && n <= 0xdfff { fail stopped(src, "lone leading surrogate in hex escape", r.at) }
     if n < 0xd800 || n > 0xdbff { return n }
-    if r.at + 1 >= src.len() || src[r.at] != '\\' || src[r.at + 1] != 'u' { fail stopped(src, "unexpected end of hex escape", r.at + 1) }
-    r.at += 2
+    for want in b"\\u" {
+        if r.at >= src.len() { fail stopped(src, "EOF while parsing a string", r.at) }
+        r.at += 1
+        if src[r.at - 1] != want { fail stopped(src, "unexpected end of hex escape", r.at) }
+    }
     let low = r.hex4(src)?
     if low < 0xdc00 || low > 0xdfff { fail stopped(src, "lone leading surrogate in hex escape", r.at) }
     0x10000 + (n - 0xd800) * 1024 + (low - 0xdc00)

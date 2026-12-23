@@ -70,8 +70,8 @@ pub fn read_f64s(v: val.Value) -> Vec<f64> fails { val.Fail } {
 
 
 pub fn read_inputs(v: val.Value) -> Table<f64> fails { val.Fail } {
-    let inputs: Table<f64> = Table {}
     let f = read_map(v)?
-    for i in 0..f.len() { let _ = inputs.put(f.keys[i].clone(), read_f64(f.items[i])?) }
-    inputs
+    let inputs: Vec<f64> = []
+    for item in f.items { inputs.push(read_f64(item)?) }
+    Table.of(f.keys.clone(), move inputs)
 }

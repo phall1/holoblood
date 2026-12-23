@@ -1,0 +1,76 @@
+/// Which entity has an id: a tree that forks at the first bit where ids differ. A look-up costs no
+/// more than the id is long, so no choice of ids makes a file slow, and the ids stay where they are.
+namespace player
+
+pub struct Ids {
+    forks: Vec<Fork> = []
+    root: u32 = 0
+}
+
+/// Ids part at bit `mask` of byte `at`. A side is an entity's place times two, or a fork's and one.
+/// `below` is one of the entities on either side.
+@derive(Copy)
+priv struct Fork { at: u32, mask: u32, clear: u32, set: u32, below: u32 }
+
+/// Byte `i` of an id, above 255 so that an end differs from a zero byte.
+@inline
+priv fn byte_of(id: [u8], i: u64) -> u32 { if i < id.len() { 256 | id[i].to_u32() } else { 0 } }
+
+@inline
+priv fn Fork.side(f: Fork, id: [u8]) -> u32 { if byte_of(id, f.at.to_u64()) & f.mask == 0 { f.clear } else { f.set } }
+
+/// The one entity that can have `id`; there must be at least one.
+@inline
+priv fn Ids.nearest(t: Ids, id: [u8]) -> u64 {
+    let side = t.root
+    while side & 1 == 1 {
+        let f = t.forks[(side >> 1).to_u64()]
+        // All below here are longer than `id`, so any will do.
+        if f.at.to_u64() > id.len() { return f.below.to_u64() }
+        side = f.side(id)
+    }
+    (side >> 1).to_u64()
+}
+
+/// Whether one of `entities` has `id`.
+pub fn Ids.has(t: Ids, entities: [Entity], id: str) -> bool {
+    entities.len() > 0 && entities[t.nearest(id)].id == id
+}
+
+/// The place of `id` among `entities`, or their count when it is new; it is then the next one's.
+pub fn Ids.place(mut t: Ids, entities: [Entity], id: str) -> u64 {
+    let count = entities.len()
+    if count == 0 { return 0 }
+    let near = t.nearest(id)
+    let old: [u8] = entities[near].id
+    let new: [u8] = id
+    let at: u64 = 0
+    while at < old.len() && at < new.len() && old[at] == new[at] { at += 1 }
+    let differ = byte_of(old, at) ^ byte_of(new, at)
+    if differ == 0 { return near }
+    let mask: u32 = 1 << (31 - differ.leading_zeros())
+    t.fork(new, at.to_u32(), mask, count.to_u32())
+    count
+}
+
+/// Adds a fork above everything that parts later, with entity `below` on the side `id` takes.
+priv fn Ids.fork(mut t: Ids, id: [u8], at: u32, mask: u32, below: u32) {
+    let made = t.forks.len().to_u32() * 2 + 1
+    let above: Option<u64> = .None
+    let side = t.root
+    while side & 1 == 1 {
+        let f = t.forks[(side >> 1).to_u64()]
+        if f.at > at || (f.at == at && f.mask < mask) { break }
+        above = .Some((side >> 1).to_u64())
+        side = f.side(id)
+    }
+    let set = byte_of(id, at.to_u64()) & mask != 0
+    let (clear, set) = if set { (side, below * 2) } else { (below * 2, side) }
+    t.forks.push(Fork { at, mask, clear, set, below })
+    let .Some(i) = above else {
+        t.root = made
+        return
+    }
+    let f = t.forks[i]
+    if byte_of(id, f.at.to_u64()) & f.mask == 0 { t.forks[i].clear = made } else { t.forks[i].set = made }
+}

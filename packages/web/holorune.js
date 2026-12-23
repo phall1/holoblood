@@ -38,6 +38,7 @@ function copyOut(size, fill, read) {
 export class Runtime {
   #handle = wasm.runtime_open();
   constructor() {
+    if (!this.#handle) throw new Error("Too many runtimes are open at once");
     released.register(this, this.#handle, this);
   }
   free() {
@@ -52,7 +53,7 @@ export class Runtime {
     const text = copyOut(
       size,
       (at) => wasm.runtime_reply(this.#handle, at, size),
-      (memory, at) => new TextDecoder().decode(new Uint8Array(memory, at, size)),
+      (memory, at) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(memory, at, size)),
     );
     if (answer < 0) throw text;
     return text;

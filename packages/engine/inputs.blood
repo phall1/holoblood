@@ -5,17 +5,17 @@ pub fn parse_inputs(src: str) -> Table<f64> fails { val.Fail } {
     let v = val.parse_unique(src)?
     let walk = Walk { at: 0 }
     let f = match v { .Object(f) => f, _ => fail walk.stopped(src, misfit(v, "a map")) }
-    let inputs: Table<f64> = Table {}
+    let inputs: Vec<f64> = []
     walk.enter(src)
     for i in 0..f.len() {
         walk.key(src)
         match f.items[i].as_f64() {
-            .Some(x) => { let _ = inputs.put(f.keys[i].clone(), x) }
+            .Some(x) => inputs.push(x)
             .None => fail walk.stopped(src, misfit(f.items[i], "f64"))
         }
         walk.value(src)
     }
-    inputs
+    Table.of(f.keys.clone(), move inputs)
 }
 
 /// `f` with the position serde gives the value of the first member (`{`) or element (`[`) called `key`.

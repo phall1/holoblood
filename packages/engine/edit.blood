@@ -10,24 +10,43 @@ pub fn Engine.patch(mut e: Engine, edit: val.Value) -> Receipt fails { val.Fail 
     if members != 2 || changes.len() == 0 { fail val.Fail { message: "patch needs only expect and nonempty nodes" } }
     e.check_addresses(expected)?
     let nodes = match program.remove("nodes") { .Some(v) => v.take_fields() ?? val.Fields {}, .None => val.Fields {} }
-    for i in 0..changes.len() {
-        let name = changes.keys[i].clone()
-        if !expected.find(name).is_some() { fail val.Fail { message: "missing expected address for $name" } }
-        if changes.items[i].is_null() {
-            // The last node takes the gap, which decides which of two bad nodes is reported.
-            let _ = nodes.swap_remove(name)
-        } else { nodes.set(name, changes.items[i].clone()) }
+    let allowed = Table.of(expected.keys.clone(), [ () for _ in expected.keys ])
+    for name in changes.keys {
+        if !allowed.has(name) { fail val.Fail { message: "missing expected address for $name" } }
     }
+    apply(mut nodes, changes)
     program.set("nodes", .Object(move nodes))
     e.load_str(program.encode())?
 }
 
-priv fn Engine.check_addresses(e: Engine, expected: val.Fields) fails { val.Fail } {
-    for i in 0..expected.len() {
-        let current = ""
-        for o in e.plan.order {
-            if o.id == expected.keys[i] { current = e.plan.slots[o.slot].address.hex() }
+/// Sets each changed node, or takes it out when the change is null. `nodes` start sorted.
+priv fn apply(mut nodes: val.Fields, changes: val.Fields) {
+    // Where the nodes that were there from the start are. A change never names another's new node.
+    let places = Table.of(nodes.keys.clone(), Vec.from_fn(nodes.len(), { i => i }))
+    for i in 0..changes.len() {
+        let name = changes.keys[i].clone()
+        let gone = changes.items[i].is_null()
+        let .Some(known) = places.find(name) else {
+            if !gone { nodes.push(name, changes.items[i].clone()) }
+            continue
         }
+        let at = places.items[known]
+        if !gone {
+            nodes.items[at] = changes.items[i].clone()
+            continue
+        }
+        // The last node takes the gap, which decides which of two bad nodes is reported.
+        let _ = nodes.keys.swap_remove(at) ?? ""
+        let _ = nodes.items.swap_remove(at) ?? val.Value.Null
+        let _ = places.take(name)
+        if at < nodes.len() && places.find(nodes.keys[at]) is .Some(moved) { places.items[moved] = at }
+    }
+}
+
+priv fn Engine.check_addresses(e: Engine, expected: val.Fields) fails { val.Fail } {
+    let slots = Table.of([ o.id.clone() for o in e.plan.order ], [ o.slot for o in e.plan.order ])
+    for i in 0..expected.len() {
+        let current = if slots.get(expected.keys[i]) is .Some(s) { e.plan.slots[s.to_owned()].address.hex() } else { "" }
         let same = match expected.items[i] { .Null => current.is_empty(), .Str(s) => !s.is_empty() && s == current, _ => false }
         if !same { fail val.Fail { message: "conflict at ${expected.keys[i]}" } }
     }

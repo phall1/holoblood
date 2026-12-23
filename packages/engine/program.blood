@@ -2,6 +2,8 @@
 namespace engine
 
 const LIMIT: u64 = 1_048_576
+/// `std.os.target_os()` in a browser, where Rust's `usize` has 32 bits.
+priv const WEB: u8 = 3
 const MAX_ELEMENTS: u64 = 8_388_608
 
 @derive(Eq)
@@ -45,7 +47,7 @@ priv fn read_program(raw: val.Value) -> Program fails { val.Fail } {
         let v = f.items[i]
         match f.keys[i] {
             "version" => { p.version = read_whole(v, "u32", 4_294_967_295)? }
-            "size" => { p.size = read_whole(v, "usize", 18_446_744_073_709_551_615)? }
+            "size" => { p.size = read_whole(v, "usize", if std.os.target_os() == WEB { 0xffff_ffff } else { std.u64.MAX })? }
             "nodes" => { p.nodes = read_nodes(v)? }
             "outputs" => { p.outputs = read_bindings(v)? }
             "next" => { p.next = read_bindings(v)? }
@@ -59,17 +61,17 @@ priv fn read_program(raw: val.Value) -> Program fails { val.Fail } {
 }
 
 priv fn read_nodes(v: val.Value) -> Table<Node> fails { val.Fail } {
-    let nodes: Table<Node> = Table {}
     let f = read_map(v)?
-    for i in 0..f.len() { let _ = nodes.put(f.keys[i].clone(), read_node(f.items[i])?) }
-    nodes
+    let nodes: Vec<Node> = []
+    for item in f.items { nodes.push(read_node(item)?) }
+    Table.of(f.keys.clone(), move nodes)
 }
 
 priv fn read_bindings(v: val.Value) -> Table<str> fails { val.Fail } {
-    let names: Table<str> = Table {}
     let f = read_map(v)?
-    for i in 0..f.len() { let _ = names.put(f.keys[i].clone(), read_str(f.items[i])?) }
-    names
+    let ids: Vec<str> = []
+    for item in f.items { ids.push(read_str(item)?) }
+    Table.of(f.keys.clone(), move ids)
 }
 
 priv fn read_node(v: val.Value) -> Node fails { val.Fail } {

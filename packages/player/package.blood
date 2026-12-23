@@ -2,6 +2,6 @@
 /// No host imports. `ffi` names the exports, and the allocator that JavaScript's buffers come from.
 Package {
     name: "player"
-    deps: [Dep { name: "engine", allow_ffi: true }]
+    deps: [Dep { name: "cells" }, Dep { name: "engine", allow_ffi: true }]
     ffi: Ffi { symbols: ["holo_*", "blood_alloc", "blood_free"] }
 }
