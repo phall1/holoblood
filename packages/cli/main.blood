@@ -51,32 +51,50 @@ priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std
         .Density { file, source, status, binary } => load_density(s, name, file, source, status, binary)?
         .Cell { lon, lat } => s.load(name)?.cell(lon, lat)?
         .Locate { id } => match s.load(name)?.density { .Some(d) => d.locate(id)?, .None => fail val.Fail { message: "no density layer" } }
-        .Export => val.object([("format", val.str(FORMAT)), ("world", s.load(name)?.to_value(.Wide))])
+        .Export => val.object([("format", val.str(api.FORMAT)), ("world", s.load(name)?.to_value(.Wide))])
+        .Inspect { frame } => {
+            let w = frame_world(s, name, frame)?
+            analysis.inspect(w, scene.build(w, frame.width, frame.height), frame.width, frame.height)
+        }
+        .Query { filter } => {
+            let w = s.load(name)?
+            analysis.query(w, val.parse(filter)?)?
+        }
+        .Measure { a, b } => instruments.measure(s.load(name)?, a, b)?
+        .Diff { key } => {
+            let (before, current) = s.comparison(name, key)?
+            analysis.diff(before, current)
+        }
         _ => edit(s, name, command)?
     }
+}
+
+/// The session at the time and size a frame asks for.
+priv fn frame_world(s: store.Store, name: str, f: Frame) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    api.check_size(f.width, f.height)?
+    let w = s.load(name)?
+    w.time = f.time ?? w.time
+    w.validate()?
+    w
 }
 
 /// The commands that load the session, change it and commit it.
 priv fn edit(s: store.Store, name: str, command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
     let w = s.load(name)?
     match command {
-        .Script { file, dry_run } => return apply(s, name, input(file)?, dry_run)?
+        .Script { file, dry_run } => return api.apply(s, name, input(file)?, dry_run)?
         .Ingest { file } => return ingest(s, name, val.parse(input(file)?)?)?
         .Timeline { time, speed } => {
             w.time = time ?? w.time
             w.speed = speed ?? w.speed
         }
+        .Layout { planar, steps } => {
+            if planar { analysis.planar(mut w, steps)? } else { analysis.layout(mut w, steps)? }
+            w.view = "graph"
+        }
+        .Slice { axis, min, max } => { let _ = instruments.slice(mut w, axis, min, max)? }
+        .Explode { factor } => { let _ = instruments.explode(mut w, factor)? }
         _ => fail val.Fail { message: "not available yet" }
     }
     summary(name, s.commit(name, w.revision, w)?)
-}
-
-priv fn apply(s: store.Store, name: str, code: str, dry_run: bool) -> val.Value needs { std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
-    let before = s.load(name)?
-    let (after, result) = script.execute(before, code)?
-    after.revision = before.revision
-    after.validate()?
-    let changed = !(after == before)
-    if changed && !dry_run { after = s.commit(name, before.revision, after)? }
-    val.object([("revision", .Uint(after.revision)), ("changed", .Bool(changed)), ("committed", .Bool(changed && !dry_run)), ("result", move result)])
 }

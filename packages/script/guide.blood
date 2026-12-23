@@ -1,0 +1,42 @@
+/// The help text for programs.
+namespace script
+
+pub const GUIDE: str = r##"PsychoScript (JavaScript syntax, no file, network or process access)
+Use top-level return for a JSON result. Changes are staged together. Reads
+return copies; use put or patch to persist edits.
+
+world.put(id, entity)      create or replace an entity
+world.globe(id, fields)    put with kind "globe"
+world.graph(id, fields)    put one graph node (kind "node", links: [otherId,...])
+world.chart(id, spec)      sparkline, bars or vectors; see holo describe charts
+world.measure(a, b)        distance and great-circle metrics between entity IDs
+world.patch(id, fields)    replace specified fields on an existing entity (shallow)
+world.remove(id)           remove entity, inbound links and its selection
+world.get(id)              entity or null
+world.entities()           object keyed by id
+world.query(filterObject)  CLI filters, e.g. {kind:"node"}; returns {count, ids, entities}
+world.path(request)        evidence paths and neighborhoods; see holo describe path
+world.nearby(request)      one or more spherical searches; see holo describe nearby
+world.terrain(tile)         import a height grid; see holo describe terrain
+world.volume(request)      derive voxel mesh and provenance; see holo describe volume
+world.style(request)       set preset or patch palette; see holo describe style
+world.project(request)     map evidence onto analytical axes; see holo describe project
+world.case(request)        cite, review and report evidence; see holo describe case
+world.inspect()            staged world including density metadata
+world.cell(lon,lat)        exact aggregate count and bounds, degrees
+world.select(id)           select by id; pass null to clear
+world.camera(fields)       update yaw, pitch (radians), distance, target [x,y,z]
+world.timeline(fields)     update time (seconds), speed, or both
+world.view(name)           "atlas", "graph" or "field"
+
+Entity fields: kind, label, position [x,y,z], color "#rrggbb", size, links,
+source, confidence, observed_at, status, hidden, data (custom JSON).
+Kinds: globe, node, ring, particles, surface, path, mesh, panel, track, grid.
+Paths and triangle meshes use data.points [[x,y,z],...]; tracks use
+data.samples [[time,x,y,z],...].
+
+world.globe("earth", {size: 1});
+world.graph("station", {position: [1.2,0,0], links: ["earth"]});
+world.select("station");
+return world.get("station");
+"##

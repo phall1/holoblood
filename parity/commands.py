@@ -4,10 +4,14 @@ compares output, errors, exit codes and the session files they leave.
 
     parity/commands.py REFERENCE CANDIDATE [GROUP..]
 """
-import json, os, pathlib, re, struct, subprocess, sys, tempfile
+import base64, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 TIMED = re.compile(r'"aggregation_seconds":[0-9.e-]+')
+
+
+# A step that gives both builds the reference build's demo, whose own maths differ in last digits.
+SEED = object()
 
 
 def step(*args, stdin=b""):
@@ -54,6 +58,17 @@ def groups():
             step("-s", "d", "density", "--source", " ", stdin="0,0"), step("-s", "d", "density", "--source", "t", "--status", "maybe", stdin="0,0"),
             step("-s", "d", "density", "nofile", "--source", "t"), step("list"),
         ],
+        "analysis": [
+            SEED, step("inspect"), step("inspect", "--width", "320", "--height", "200", "--time", "3.5"), step("inspect", "--width", "0"),
+            step("inspect", "--width", "8192", "--height", "8192"), step("inspect", "--time=-2"), step("query"), step("query", '{"kind":"node"}'), step("query", '{"status":"observed","limit":3}'),
+            step("query", "{"), step("query", '{"radius":1}'), step("query", "[]"), step("measure", "city.sfo", "city.nyc"), step("measure", "city.sfo", "nope"),
+            step("diff"), step("timeline", "--time", "9"), step("diff"), step("diff", "nope"), step("snapshot", "k"),
+            step("script", stdin="world.remove('earth'); world.patch('city.sfo',{label:'x'}); return world.measure('city.sfo','city.nyc')"), step("diff", "k"),
+            step("script", stdin="return [world.query({kind:'node'}).count, world.path({from:'city.sfo'})]"), step("script", stdin="world.path({from:'nope'})"),
+            step("script", stdin="world.query({nope:1})"), step("script", stdin="world.measure('city.sfo','')"),
+            step("explode", "1.5"), step("slice", "x", "-0.5", "0.5"), step("slice", "q", "0", "1"), step("slice", "x", "1", "0"), step("explode", "nan"),
+            step("layout"), step("export"), step("layout", "--planar", "--steps", "12"), step("export"), step("layout", "--steps", "0"), step("layout", "--steps", "100000"),
+        ],
         "usage": [
             step(), step("bogus"), step("cell", "1"), step("layout", "--steps", "x"), step("cell", "a", "b"), step("--bogus"), step("demo", "--seed", "3"),
             step("run", "a", "--stream"), step("slice", "x", "-1", "2", "3"), step("render"), step("layout", "--steps"), step("-V"), step("--version"),
@@ -61,17 +76,32 @@ def groups():
     }
 
 
+def plain_grid(text):
+    """Deflate output may differ between compressors; the counts it holds may not."""
+    def swap(m):
+        try:
+            return b'"grid":"' + zlib.decompress(base64.b64decode(m[1])).hex().encode()[:64] + str(hash(zlib.decompress(base64.b64decode(m[1])))).encode() + b'"'
+        except (ValueError, zlib.error):
+            return m[0]
+    return re.sub(rb'"grid":"([A-Za-z0-9+/=]{100,})"', swap, text)
+
+
 def files(root):
     out = {}
     for path in sorted(pathlib.Path(root).rglob("*")):
         if path.is_file():
-            out[str(path.relative_to(root))] = path.read_bytes()
+            out[str(path.relative_to(root))] = plain_grid(path.read_bytes())
     return out
 
 
 def run(binary, cwd, args, stdin):
     p = subprocess.run([binary, *args], input=stdin, capture_output=True, cwd=cwd, timeout=120)
-    return p.returncode, TIMED.sub('"aggregation_seconds":0', p.stdout.decode("utf8", "replace")), p.stderr.decode("utf8", "replace")
+    return p.returncode, TIMED.sub('"aggregation_seconds":0', plain_grid(p.stdout).decode("utf8", "replace")), p.stderr.decode("utf8", "replace")
+
+
+def seed(reference, left, right):
+    subprocess.run([reference, "demo"], check=True, capture_output=True, cwd=left)
+    shutil.copytree(f"{left}/.holorune", f"{right}/.holorune")
 
 
 def clip(text, other):
@@ -87,7 +117,11 @@ def main():
         if chosen and name not in chosen:
             continue
         with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
-            for args, stdin in steps:
+            for one in steps:
+                if one is SEED:
+                    seed(reference, left, right)
+                    continue
+                args, stdin = one
                 total += 1
                 want, got = run(reference, left, args, stdin), run(candidate, right, args, stdin)
                 # Usage text is each parser's own; the exit code and the stream it goes to are not.

@@ -1,8 +1,6 @@
 /// Commands that create, copy and change whole sessions.
 namespace holo
 
-const FORMAT: str = "holorune.world/1"
-
 priv fn summary(name: str, w: world.World) -> val.Value {
     let f = val.Fields {}
     f.push("session", val.str(name))
@@ -29,7 +27,7 @@ priv fn branch(s: store.Store, name: str, dest: str, from: Option<str>) -> val.V
 
 priv fn import(s: store.Store, name: str, file: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
     let data = val.parse(input(file)?)?
-    val.ensure((data.str_of("format") ?? "") == FORMAT, "unsupported world format")?
+    val.ensure((data.str_of("format") ?? "") == api.FORMAT, "unsupported world format")?
     s.create(name, world.World.from_value(data.get("world") ?? val.Value.Null)?)?
     summary(name, s.load(name)?)
 }
