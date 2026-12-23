@@ -1,0 +1,270 @@
+Free memory only between the outermost loop's instructions, and keep every constant.
+Two ways a collection threw away values still in use, whose ids then named the next value made:
+- it could run inside an instruction or a native (`+`, `==`, reduce, concat, JSON.parse, spread, await),
+  whose operands and results were only in locals. There the heap is now measured and nothing is freed;
+  a callback that makes over 2 GiB of temporary values stops with a memory error.
+- text literals with a character outside ASCII are not interned, and their pools were not roots.
+parity/temporaries.py runs programs over every built-in; with a collection after each instruction
+(`FUEL_CHECK_INTERVAL` 1, `gc_meter_charge` and `gc_meter_wants_collect` always true) they still agree.
+
+diff -ru a/src/hostile_tests.blood b/src/hostile_tests.blood
+--- a/src/hostile_tests.blood
++++ b/src/hostile_tests.blood
+@@ -431,7 +431,8 @@
+         }
+         let lim_str: VmLimits = diag_limits_default()
+         lim_str.has_max_strings = true
+-        lim_str.max_strings = vm_live_strs(base_vm) + 500u64
++        // Garbage counts until the collector runs between instructions, at most one batch later.
++        lim_str.max_strings = vm_live_strs(base_vm) + 5_000u64
+         lim_str.has_max_steps = true
+         lim_str.max_steps = 2_000_000u64
+         let o_gc4: OutcomeData = thost_run(lim_str, "
+diff -ru a/src/vm/gc.blood b/src/vm/gc.blood
+--- a/src/vm/gc.blood
++++ b/src/vm/gc.blood
+@@ -111,8 +111,16 @@
+     measures: u64
+     heap_len: u64
+     str_len: u64
++    /// Bytes charged and arena slots counted since the last collection. A measurement frees
++    /// nothing, so it resets `spent` and leaves these alone.
++    unfreed: u64
++    units: u64
+ }
+ 
++/// The most a run may charge without a collection. Only a native that calls back for a very long
++/// time gets here: the collector waits for it to return.
++priv const GC_MAX_UNFREED: u64 = 2_147_483_648u64
++
+ /// A fresh collector: empty mark sets, no collections yet, and the first trigger.
+ priv fn gc_new() -> GcState {
+     let colors: Vec<u8> = []
+@@ -247,6 +255,8 @@
+         measures: 0u64
+         heap_len: 0u64
+         str_len: 0u64
++        unfreed: 0u64
++        units: 0u64
+     }
+ }
+ 
+@@ -255,6 +265,7 @@
+ @inline
+ priv fn gc_meter_charge(mut m: HeapMeter, bytes: u64) -> bool {
+     m.spent = gc_add_saturating(m.spent, bytes)
++    m.unfreed = gc_add_saturating(m.unfreed, bytes)
+     m.spent >= gc_meter_slack(m)
+ }
+ 
+@@ -263,11 +274,27 @@
+ priv fn gc_meter_needs_measure(m: HeapMeter, heap_len: u64, str_len: u64) -> bool {
+     let units: u64 = gc_add_saturating(heap_len, str_len)
+     let seen: u64 = gc_add_saturating(m.heap_len, m.str_len)
++    gc_meter_grew(m, units, seen) || m.spent >= gc_meter_slack(m)
++}
++
++/// Whether the arenas grew from `seen` to `units` slots by enough to be worth walking again.
++priv fn gc_meter_grew(m: HeapMeter, units: u64, seen: u64) -> bool {
+     let grew: u64 = if units > seen { units - seen } else { 0u64 }
+     let half: u64 = seen / 2u64
+     let step_floor: u64 = if m.has_limit { GC_METER_MIN_GROWTH } else { GC_UNBOUNDED_GROWTH }
+     let step: u64 = if half > step_floor { half } else { step_floor }
+-    grew >= step || m.spent >= gc_meter_slack(m)
++    grew >= step
++}
++
++/// Whether enough was allocated since the last collection, measured meanwhile or not, to collect.
++priv fn gc_meter_wants_collect(m: HeapMeter, heap_len: u64, str_len: u64) -> bool {
++    m.unfreed >= gc_meter_slack(m) || gc_meter_grew(m, gc_add_saturating(heap_len, str_len), m.units)
++}
++
++/// Note that a collection just ran.
++priv fn gc_meter_collected(mut m: HeapMeter, heap_len: u64, str_len: u64) {
++    m.unfreed = 0u64
++    m.units = gc_add_saturating(heap_len, str_len)
+ }
+ 
+ /// Store one measurement and reset the charge. Returns true when the measured heap exceeds the
+diff -ru a/src/vm.blood b/src/vm.blood
+--- a/src/vm.blood
++++ b/src/vm.blood
+@@ -231,6 +231,9 @@
+     program_rejected: bool
+     metadata_json: str
+     native_depth: u32
++    /// How many dispatch loops are running, one inside another. Above one, something in between
++    /// holds values in its own locals, which no root names.
++    loops: u32
+     pending_new_target: Slot
+     session_exports: Slot
+     has_running_job: bool
+@@ -530,6 +533,7 @@
+         program_rejected: false
+         metadata_json: ""
+         native_depth: 0u32
++        loops: 0u32
+         pending_new_target: SLOT_UNDEF
+         session_exports: SLOT_UNDEF
+         has_running_job: false
+@@ -2017,7 +2021,9 @@
+     // The leaf executor runs the whole callback for the shapes it knows, and the dispatch loop
+     // takes the frame over from the very instruction it stopped on for every other shape.
+     if !vm_exec_fast_cb(mut vm, stop, at, mark) {
++        vm.loops += 1u32
+         vm_exec_loop(mut vm, stop)
++        vm.loops -= 1u32
+     }
+     // The leaf executor charges its own instructions without a batch boundary, and a walk calls it
+     // once per element: a whole interval of steps can pass with no budget check at all. Once that
+@@ -3679,6 +3685,13 @@
+         roots.push(vm.program.consts[i])
+         i += 1u64
+     }
++    // Text the lexer kept as UTF-16, which is any literal with a character outside ASCII, is never
++    // interned: these pools are all that holds it.
++    for id in vm.program.const_strs { roots.push(val_str(id)) }
++    for site in vm.program.templates {
++        for id in site.raw { roots.push(val_str(id)) }
++        for id in site.cooked { if id >= 0i32 { roots.push(val_str(id.to_u32())) } }
++    }
+     let mc_vals: Vec<Slot> = vm.module_cache.values()
+     i = 0u64
+     n = mc_vals.len()
+@@ -3720,7 +3733,8 @@
+     if total > free { total - free } else { 0u64 }
+ }
+ 
+-/// Forces one full mark-sweep collection, recalibrating pending promises and namespace cache.
++/// Forces one full mark-sweep collection, recalibrating pending promises and namespace cache. Only
++/// for a VM that is not running: `vm_gc_between_instructions` says why.
+ priv fn vm_gc_force(mut vm: Vm) {
+     let roots: Vec<Slot> = vm_collect_roots(vm)
+     let _ = gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, vm.cells, roots)
+@@ -3760,7 +3774,7 @@
+     vm.fatal = diag_new(kind, msg)
+ }
+ 
+-/// Checks `Limits.max_objects` before allocating a program object; collects once before stopping
++/// Checks `Limits.max_objects` before allocating a program object; stops
+ /// with a located `ObjectLimitExceeded` diagnostic.
+ @inline
+ priv fn vm_check_obj_limit(mut vm: Vm) -> bool {
+@@ -3771,7 +3785,6 @@
+ }
+ 
+ priv fn vm_check_obj_limit_slow(mut vm: Vm) -> bool {
+-    vm_gc_force(mut vm)
+     let live: u64 = vm_live_objs(vm)
+     if live < vm.limits.max_objects { return true }
+     let setting: str = diag_limit_name_or(vm.limits.names.max_objects, "Limits::max_objects")
+@@ -3786,7 +3799,6 @@
+     if !vm.limits.has_max_objects { return true }
+     if vm.has_fatal { return false }
+     if vm_live_objs(vm) < vm.limits.max_objects { return true }
+-    vm_gc_force(mut vm)
+     let live: u64 = vm_live_objs(vm)
+     if live < vm.limits.max_objects { return true }
+     let setting: str = diag_limit_name_or(vm.limits.names.max_objects, "Limits::max_objects")
+@@ -3795,8 +3807,8 @@
+     false
+ }
+ 
+-/// Checks `Limits.max_strings` before allocating a new program string; collects once before
+-/// stopping with a located `StringLimitExceeded` diagnostic.
++/// Checks `Limits.max_strings` before allocating a new program string; stops
++/// with a located `StringLimitExceeded` diagnostic.
+ @inline
+ priv fn vm_check_str_limit(mut vm: Vm) -> bool {
+     if !vm.limits.has_max_strings { return true }
+@@ -3806,7 +3818,6 @@
+ }
+ 
+ priv fn vm_check_str_limit_slow(mut vm: Vm) -> bool {
+-    vm_gc_force(mut vm)
+     let live: u64 = vm_live_strs(vm)
+     if live < vm.limits.max_strings { return true }
+     let setting: str = diag_limit_name_or(vm.limits.names.max_strings, "Limits::max_strings")
+@@ -3920,12 +3931,17 @@
+ }
+ 
+ /// Collects when the meter says the heap grew enough to be worth a walk.
+-priv fn vm_gc_if_needed(mut vm: Vm) {
+-    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
++priv fn vm_gc_between_instructions(mut vm: Vm) {
++    if vm.loops > 1u32 {
++        vm_gc_if_needed(mut vm)
+         return
+     }
++    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) && !gc_meter_wants_collect(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
++        return
++    }
+     let roots: Vec<Slot> = vm_collect_roots(vm)
+     gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, vm.cells, roots)
++    gc_meter_collected(mut vm.meter, vm.heap.objs.len(), vm.strs.entries.len())
+     vm.ns_last_oid = 0xffff_ffffu32
+     bi_re_cache_clear(mut vm)
+     // A pending promise the collector just freed would otherwise leave the incremental counter
+@@ -3950,6 +3966,15 @@
+     }
+ }
+ 
++/// Measures the heap once enough was charged, and frees nothing. This is the check for the middle
++/// of an instruction or a native, whose operands and results may live only in locals: a collection
++/// there would hand their ids to the next value allocated.
++priv fn vm_gc_if_needed(mut vm: Vm) {
++    if !vm.limits.has_max_heap_bytes { return }
++    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) { return }
++    let _: bool = vm_check_heap_limit(mut vm)
++}
++
+ /// Bytes the microtask queue still holds. A job is `JOB_SIZE` bytes of native queue, counted as
+ /// part of the heap so an unbounded queue trips `max_heap_bytes` instead of growing forever.
+ @overflow(wrap)
+@@ -4005,6 +4030,10 @@
+         vm_set_heap_fatal(mut vm)
+         return false
+     }
++    if vm.meter.unfreed > GC_MAX_UNFREED {
++        vm_set_located_fatal(mut vm, DIAG_MEMORY_LIMIT_EXCEEDED, "One callback or async call created more than ${GC_MAX_UNFREED} bytes of temporary values; run that loop at the top level of the program.")
++        return false
++    }
+     true
+ }
+ 
+@@ -4628,7 +4657,9 @@
+     if n > 0u64 {
+         stop = n - 1u64
+     }
++    vm.loops += 1u32
+     vm_exec_loop(mut vm, stop)
++    vm.loops -= 1u32
+ }
+ 
+ /// A closure object for prototype `proto_id`, resolving its capture list against frame `fi`.
+@@ -5012,7 +5043,7 @@
+                 fuel = fuel_batch
+                 break
+             }
+-            vm_gc_if_needed(mut vm)
++            vm_gc_between_instructions(mut vm)
+             if vm.has_fatal {
+                 fuel = fuel_batch
+                 break
+@@ -8160,10 +8191,15 @@
+         // A new session call or a restored snapshot reset the counter: the watermark resets with it.
+         vm.last_limit_steps = vm.steps
+     }
++    // A program of short async steps leaves the outermost loop before any batch ends, and natives
++    // keep moving the watermark below, so what they allocated is looked at on every way out.
++    if vm.loops <= 1u32 && !vm.has_fatal && gc_meter_wants_collect(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
++        vm_gc_between_instructions(mut vm)
++    }
+     if vm.steps - vm.last_limit_steps >= FUEL_CHECK_INTERVAL {
+         let _: bool = vm_check_limits(mut vm, 0u64)
+         if !vm.has_fatal {
+-            vm_gc_if_needed(mut vm)
++            vm_gc_between_instructions(mut vm)
+         }
+         if !vm.has_fatal && (vm.steps >> 16u64) != heap_round {
+             let _: bool = vm_check_heap_limit(mut vm)
