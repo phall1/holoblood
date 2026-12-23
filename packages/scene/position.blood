@@ -55,8 +55,8 @@ pub fn track_at(e: world.Entity, time: f64) -> Option<math.Vec3> {
     let .Some(next) = sample_time(samples[i]) else { return .None }
     if next - t <= 0.0 { return .Some(start) }
     let .Some(end) = xyz(samples[i], 1) else { return .None }
-    let part = ((time - t) / (next - t)).max(0.0).min(1.0).to_f32()
-    .Some(start.lerp(end, part))
+    let part = clamp64((time - t) / (next - t), 0.0, 1.0).to_f32()
+    .Some(mix(start, end, part))
 }
 
 /// False for observations marked missing and for surfaces without a full measured grid.
