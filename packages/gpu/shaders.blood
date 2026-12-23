@@ -1,0 +1,298 @@
+/// Every shader, compiled as one library when a painter opens.
+namespace gpu
+
+const SHADERS: str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+// ---- Geometry: scene.Vertex, seven packed floats.
+
+struct Vertex {
+    packed_float3 pos;
+    packed_float4 color;
+};
+
+struct Ink {
+    float4 position [[position]];
+    float4 color;
+};
+
+vertex Ink geometry(uint i [[vertex_id]], device const Vertex *vertices [[buffer(0)]]) {
+    return { float4(float3(vertices[i].pos), 1.), float4(vertices[i].color) };
+}
+
+fragment float4 ink(Ink v [[stage_in]]) {
+    return v.color;
+}
+
+// ---- Full-screen passes.
+
+struct Screen {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex Screen screen(uint i [[vertex_id]]) {
+    float2 uv = float2(float((i << 1) & 2), float(i & 2));
+    return { float4(uv * float2(2., -2.) + float2(-1., 1.), 0., 1.), uv };
+}
+
+// A normalized tent with bilinear taps. Keep dim edges in the pyramid so
+// moving hairlines don't flicker across a hard bloom threshold.
+fragment float4 reduce(Screen v [[stage_in]], texture2d<float> source [[texture(0)]], sampler smooth [[sampler(0)]]) {
+    float2 d = 1. / float2(source.get_width(), source.get_height());
+    float2 e = d * float2(1., -1.);
+    float3 c = source.sample(smooth, v.uv).rgb;
+    float3 corners = source.sample(smooth, v.uv + d).rgb
+                   + source.sample(smooth, v.uv - d).rgb
+                   + source.sample(smooth, v.uv + e).rgb
+                   + source.sample(smooth, v.uv - e).rgb;
+    return float4(c * .5 + corners * .125, 1.);
+}
+
+// The target is sRGB: the hardware encodes what this returns.
+// `style` is the linear background RGB, then the bloom strength.
+fragment float4 composite(Screen v [[stage_in]],
+                          texture2d<float> source [[texture(0)]],
+                          texture2d<float> fine [[texture(1)]],
+                          texture2d<float> mid [[texture(2)]],
+                          texture2d<float> wide [[texture(3)]],
+                          texture2d<float> veil [[texture(4)]],
+                          sampler smooth [[sampler(0)]],
+                          constant float4 &style [[buffer(0)]]) {
+    float4 base = source.sample(smooth, v.uv);
+    float3 light = base.rgb + (1. - base.a) * style.rgb;
+    if (style.w == 0.) {
+        return float4(saturate(light), 1.);
+    }
+    float3 glow = .14 * fine.sample(smooth, v.uv).rgb
+                + .17 * mid.sample(smooth, v.uv).rgb
+                + .23 * wide.sample(smooth, v.uv).rgb
+                + .32 * veil.sample(smooth, v.uv).rgb;
+    // At unit strength use the legacy bloom weights and highlight roll-off.
+    float3 mapped = 1. - exp(-1.42 * max(light + glow, float3(0.)));
+    return float4(mix(saturate(light), mapped, min(style.w, 1.)), 1.);
+}
+
+// ---- Earth.
+
+struct Camera {
+    packed_float3 eye; float land;
+    packed_float3 forward; float focal;
+    packed_float3 right; float paper;
+    float2 half_size; float2 unused;
+};
+
+// Bilinear filtering between sRGB views averages in linear light.
+fragment float4 shrink(Screen v [[stage_in]], texture2d<float> atlas [[texture(0)]], sampler trilinear [[sampler(0)]]) {
+    return atlas.sample(trilinear, v.uv, level(0.));
+}
+
+static float2 wrapped(float2 d) {
+    return float2(d.x - rint(d.x), d.y);
+}
+
+fragment float4 earth(Screen v [[stage_in]],
+                      texture2d<float> atlas [[texture(0)]],
+                      sampler trilinear [[sampler(0)]],
+                      constant Camera &camera [[buffer(0)]]) {
+    float3 forward = camera.forward;
+    float3 right = camera.right;
+    float3 eye = camera.eye;
+    float3 up = cross(right, forward);
+    float2 p = (v.position.xy - camera.half_size) * float2(1., -1.);
+    float3 ray = normalize(forward * camera.focal + right * p.x + up * p.y);
+
+    // Closest point on the ray to the center. Working perpendicular to the
+    // ray avoids subtracting two squared orbital distances at the limb.
+    float3 closest = cross(ray, cross(eye, ray));
+    float h2 = 1. - dot(closest, closest);
+    float coverage = saturate(.5 + h2 / max(fwidth(h2), 1e-7));
+    float h = sqrt(max(0., h2));
+    float3 n = normalize(closest - h * ray);
+
+    // East is +X, Greenwich +Z, north +Y. Wrap derivatives independently
+    // of the coordinate so the date line does not select the coarsest mip.
+    float lon = atan2(n.x, dot(n.xz, n.xz) == 0. ? 1. : n.z);
+    float lat = atan2(n.y, length(n.xz));
+    float2 uv = float2(.5) + float2(lon, -lat) * float2(.15915494309, .31830988618);
+    float2 dx = wrapped(dfdx(uv));
+    float2 dy = wrapped(dfdy(uv));
+    if (coverage <= 0. || dot(eye, ray) >= 0.) {
+        return float4(0.);
+    }
+
+    float3 surface = float3(.024, .065, .108);
+    if (camera.land > 0.) {
+        float3 rgb = atlas.sample(trilinear, uv, gradient2d(dx, dy)).rgb;
+        float gray = dot(rgb, float3(.2126, .7152, .0722));
+        surface = mix(float3(gray), rgb, .72) + float3(.009, .023, .038);
+    }
+    // A view-relative soft key leaves coastlines legible on the shadow side.
+    float3 key = normalize(-forward - .52 * right + .42 * up);
+    float diffuse = .34 + .84 * smoothstep(-.32, 1., dot(n, key));
+    float shade = diffuse * (.65 + .35 * sqrt(h));
+    float3 color = surface * shade + camera.paper * float3(.055, .064, .066);
+    return float4(saturate(color) * coverage, coverage);
+}
+
+// ---- Density map.
+
+struct View {
+    packed_float3 eye; float total;
+    packed_float3 right; float half_width;
+    packed_float3 up; float half_height;
+    packed_float3 forward; float focal;
+};
+
+constant float PI = 3.14159265359;
+
+// Each texel is a sum. The fraction of the sphere in its latitude band
+// is sin(colatitude at center) * sin(half the band's angular height).
+static float density(float2 uv, int level, constant View &camera, texture2d<uint> counts) {
+    float2 size = float2(counts.get_width(level), counts.get_height(level));
+    float2 cell = min(floor(uv * size), size - 1.);
+    float count = float(counts.read(uint2(cell), level).x);
+    float step_angle = PI / size.y;
+    float band = sin((cell.y + .5) * step_angle) * sin(.5 * step_angle);
+    float expected = camera.total * band / size.x;
+    return count / max(expected, 1e-10);
+}
+
+fragment float4 heat(float4 pixel [[position]],
+                     texture2d<uint> counts [[texture(0)]],
+                     constant View &camera [[buffer(0)]]) {
+    float3 forward = camera.forward;
+    float3 eye = camera.eye;
+    float dx = pixel.x - camera.half_width;
+    float dy = camera.half_height - pixel.y;
+    float3 ray = normalize(forward * camera.focal + float3(camera.right) * dx + float3(camera.up) * dy);
+    float along = -dot(eye, ray);
+    float3 closest = eye + ray * along;
+    float chord2 = 1. - dot(closest, closest);
+    if (chord2 < 0.) { discard_fragment(); }
+    float chord = sqrt(chord2);
+    // Match Layer.pick: only the near, front-facing intersection is selectable.
+    float distance_to_hit = along - chord;
+    if (distance_to_hit <= 0.) { discard_fragment(); }
+    float3 n = closest - ray * chord;
+    float radius = length(n.xz);
+    float longitude = 0.;
+    if (radius > 0.) { longitude = atan2(n.x, n.z); }
+    float2 uv = saturate(float2(.5 + longitude / (2. * PI), atan2(radius, n.y) / PI));
+
+    // A pixel subtends cos(view angle)^3 / focal^2 steradians. Convert to
+    // surface area, then base cells, without derivatives across the dateline.
+    float cosine = dot(ray, forward);
+    float2 size = float2(counts.get_width(), counts.get_height());
+    float scale = distance_to_hit * cosine * size.y / (camera.focal * PI);
+    float footprint = scale * sqrt(cosine / max(chord * radius, .00001));
+    int last = int(counts.get_num_mip_levels()) - 1;
+    float lod = clamp(log2(max(footprint, 1.)), 0., float(last));
+    int level = int(lod);
+    float ratio = mix(density(uv, level, camera, counts), density(uv, min(level + 1, last), camera, counts), fract(lod));
+
+    float intensity = log2(1. + ratio);
+    float hot = smoothstep(3., 7., intensity);
+    float3 tint = mix(float3(.015, .69, 1.), float3(1.65, .52, .055), hot);
+    float opacity = .012 + .85 * (1. - exp(-.62 * intensity));
+
+    // Anchor sparkle to occupied cells so highlights rotate with the map.
+    float2 cells = uv * size;
+    float2 seed = floor(min(cells, size - 1.) / exp2(float(level)));
+    float noise = fract(52.9829189 * fract(dot(seed, float2(.06711056, .00583715))));
+    float2 local = abs(fract(cells) - .5);
+    float pixel_size = max(footprint, .0001);
+    float detail = 1. - smoothstep(.12, .4, footprint);
+    float node = 1. - smoothstep(.25, 1.25, length(local) / pixel_size);
+    float spark = mix(smoothstep(.965, 1., noise), node, detail);
+    float edge = (.5 - max(local.x, local.y)) / pixel_size;
+    float grid = detail * (1. - smoothstep(.0, .85, edge));
+    float3 light = tint * (.095 + .066 * min(intensity, 10.)) * (1. - .55 * grid);
+    float3 glitter = (tint + .4) * spark * saturate(intensity) * .95;
+    return float4(light + glitter, opacity);
+}
+
+// ---- Particles: one invocation writes one triangle.
+
+// scene.Cloud, eight 16-byte rows.
+struct Cloud {
+    uint start, end, seed, mode;
+    float4 center_scale, color_phase;
+    float4 right_focal, up_pixels, forward, half_size;
+    float4 morph;
+};
+
+constant float NEAR = 0.001; // scene's near plane
+constant float2 CORNERS[3] = { float2(-.866, -.5), float2(.866, -.5), float2(0., 1.) };
+
+static float random(uint n) {
+    uint state = n * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737u;
+    return float(((word >> 22) ^ word) >> 8) / 16777216.;
+}
+
+static float3 orbit(Cloud c, uint i, uint mode) {
+    float t = c.color_phase.w;
+    float u = random(i);
+    float v = random(i + 1) - .5;
+    float w = random(i + 2) - .5;
+    if (mode == 4) {
+        float3 q = rint(float3(u - .5, v, w) * 12.) / 8.;
+        return float3(q.x * cos(t) - q.z * sin(t), q.y, q.x * sin(t) + q.z * cos(t));
+    }
+    if (mode == 3) {
+        float a = t + 12.56637 * u + ((i & 4) != 0 ? 3.14159 : 0.);
+        float r = .54 + v * .08;
+        return float3(r * cos(a), 2.1 * (u - .5) + w * .04, r * sin(a));
+    }
+    if (mode == 2) {
+        float a = 6.2831853 * u + t;
+        float y = 2. * v;
+        float r = sqrt(max(0., 1. - y * y));
+        return float3(r * cos(a), y, r * sin(a)) * (1. + .025 * w);
+    }
+    if (mode == 1) {
+        float a = 6.2831853 * u + t;
+        float tube = .09 + .18 * abs(sin(2. * a + t));
+        return float3(sin(a), .52 * sin(2. * a) + tube * v, .44 * cos(a) + tube * w);
+    }
+    // Three spiral arms with a warped disk and a dense, faster core.
+    float r = .06 + .94 * u;
+    float a = 2.0943951 * float(i % 3) + 7.5 * r + t + v * (.25 + r)
+            + .55 * (1. - r) * sin(t + 4. * r);
+    float h = .12 * r * sin(2. * a - t) + w * (.21 - .14 * r);
+    return float3(r * cos(a), h, r * sin(a));
+}
+
+kernel void simulate(uint n [[thread_position_in_grid]],
+                     device const Cloud *clouds [[buffer(0)]],
+                     device Vertex *vertices [[buffer(1)]],
+                     constant uint &count [[buffer(2)]]) {
+    uint lo = 0;
+    uint hi = count;
+    if (n >= clouds[hi - 1].end) { return; }
+    while (lo < hi) {
+        uint mid = (lo + hi) / 2;
+        if (n < clouds[mid].end) { hi = mid; } else { lo = mid + 1; }
+    }
+    Cloud c = clouds[lo];
+    uint i = (n - c.start) * 4 + c.seed;
+    float3 at = orbit(c, i, c.mode);
+    if (c.morph.y > 0.) {
+        at = mix(at, orbit(c, i, uint(c.morph.x)), c.morph.y);
+    }
+    float3 p = c.center_scale.xyz + at * c.center_scale.w;
+    float z = dot(p, c.forward.xyz);
+    float2 xy = float2(dot(p, c.right_focal.xyz), dot(p, c.up_pixels.xyz)) * (c.right_focal.w / max(z, NEAR));
+    float intensity = random(i + 3);
+    float radius = c.up_pixels.w * (.65 + .7 * intensity);
+    for (uint j = 0; j < 3; j++) {
+        float2 ndc = (xy + radius * CORNERS[j]) / c.half_size.xy;
+        Vertex out = { packed_float3(ndc.x, ndc.y, 1. - NEAR / max(z, NEAR)), packed_float4(c.color_phase.xyz, .18 + .7 * intensity) };
+        // Overwrite stale triangles when the camera crosses the near plane.
+        if (z < NEAR) { out = Vertex {}; }
+        vertices[3 * n + j] = out;
+    }
+}
+"#

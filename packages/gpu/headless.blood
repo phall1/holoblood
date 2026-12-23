@@ -1,0 +1,45 @@
+/// Frames as pixels, without a window.
+namespace gpu
+
+/// Renders one frame on a device of its own. For a sequence, reuse a `Headless`.
+pub fn render(s: scene.Scene, density: Option<view world.Density>, width: u32, height: u32) -> Vec<u8> needs { Metal, real.Libm } fails { val.Fail } {
+    check_size(s, width, height)?
+    let h = Headless.new()?
+    defer Headless.close(move h)
+    h.render(s, density, width, height)?
+}
+
+/// A synchronous renderer that keeps one frame size and no pixels. End it with `Headless.close`;
+/// the compiler refuses a program that forgets.
+pub linear struct Headless { priv painter: Painter, priv readback: Scratch = Scratch {} }
+
+pub fn Headless.new() -> Headless needs { Metal } fails { val.Fail } { Headless { painter: open_painter(1)? } }
+
+/// Opaque, tightly packed, top-down sRGB RGBA8. `density` is the world's layer, which
+/// `s.density` only says how to look at. After a failure the renderer is still good.
+pub fn Headless.render(mut h: Headless, s: scene.Scene, density: Option<view world.Density>, width: u32, height: u32) -> Vec<u8> needs { Metal, real.Libm } fails { val.Fail } {
+    check_size(s, width, height)?
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let row = width.to_u64() * 4
+    let bytes = row * height.to_u64()
+    let buffer = reserve(mut h.readback, h.painter.device.gpu, bytes)?
+    let commands = need_object(Metal.commands(h.painter.device.queue), "command buffer")?
+    let target = encode_frame(mut h.painter, commands, s, density, width, height)?
+    let e = need_object(Metal.blit_encoder(commands), "blit encoder")?
+    Metal.copy_out(e, target, 0, 0, Extent { x: 0, y: 0, z: 0 }, Extent { x: width.to_u64(), y: height.to_u64(), z: 1 }, buffer, 0, row, bytes)
+    Metal.end(e)
+    finish(commands)?
+    let out: Vec<u8> = Vec.filled(bytes, 0)
+    let _ = Metal.read_bytes(mut out, memory_of(buffer)?, bytes)
+    out
+}
+
+/// Bytes Metal has allocated on this device, the whole process's.
+pub fn Headless.allocated(h: Headless) -> u64 needs { Metal } { Metal.allocated(h.painter.device.gpu) }
+
+pub fn Headless.close(move h: Headless) needs { Metal } {
+    let Headless { painter, readback } = h
+    drop_all(mut readback.bag)
+    Painter.close(move painter)
+}
