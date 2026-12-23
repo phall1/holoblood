@@ -1,5 +1,11 @@
 namespace real
 
+@derive(Copy) @repr(C)
+pub struct SinCos { sin: f64, cos: f64 }
+
+@derive(Copy) @repr(C)
+pub struct SinCos32 { sin: f32, cos: f32 }
+
 pub extern service Libm {
     fn sin(x: f64) -> f64 = "sin";
     fn cos(x: f64) -> f64 = "cos";
@@ -16,6 +22,8 @@ pub extern service Libm {
     fn exp32(x: f32) -> f32 = "expf";
     fn atan2_32(y: f32, x: f32) -> f32 = "atan2f";
     fn hypot32(x: f32, y: f32) -> f32 = "hypotf";
+    fn both(x: f64) -> SinCos = "__sincos_stret";
+    fn both32(x: f32) -> SinCos32 = "__sincosf_stret";
     fn asin32(x: f32) -> f32 = "asinf";
 }
 
@@ -39,6 +47,18 @@ pub fn asin32(x: f32) -> f32 needs { Libm } { Libm.asin32(x) }
 
 const PER_DEGREE: f64 = 3.14159265358979323846264338327950288 / 180.0
 const PER_RADIAN: f64 = 180.0 / 3.14159265358979323846264338327950288
+
+/// Sine then cosine of one angle. The Rust build merges the two calls into this one wherever it
+/// takes both, and its sine sometimes differs from `sin` in the last bit.
+pub fn sin_cos(x: f64) -> (f64, f64) needs { Libm } {
+    let r = Libm.both(x)
+    (r.sin, r.cos)
+}
+
+pub fn sin_cos32(x: f32) -> (f32, f32) needs { Libm } {
+    let r = Libm.both32(x)
+    (r.sin, r.cos)
+}
 
 pub fn radians(degrees: f64) -> f64 { degrees * PER_DEGREE }
 pub fn degrees(radians: f64) -> f64 { radians * PER_RADIAN }

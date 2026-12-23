@@ -77,8 +77,8 @@ priv fn project(coord: val.Value) -> [f32; 3] needs { real.Libm } fails { val.Fa
     let lon = val.need(c[0].as_f64(), "invalid longitude")?
     let lat = val.need(c[1].as_f64(), "invalid latitude")?
     val.ensure(lon.abs() <= 180.0 && lat.abs() <= 90.0, "point outside geographic bounds")?
-    let (x, z) = (real.sin(real.radians(lon)), real.cos(real.radians(lon)))
-    let (y, r) = (real.sin(real.radians(lat)), real.cos(real.radians(lat)))
+    let (x, z) = real.sin_cos(real.radians(lon))
+    let (y, r) = real.sin_cos(real.radians(lat))
     [(r * x).to_f32(), y.to_f32(), (r * z).to_f32()]
 }
 
