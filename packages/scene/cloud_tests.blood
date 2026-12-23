@@ -1,0 +1,44 @@
+namespace scene
+
+priv fn swarm(count: u32) -> world.Entity {
+    world.Entity { kind: "particles", data: val.object([("compute", .Bool(true)), ("count", .Uint(count.to_u64()))]) }
+}
+
+test "clouds share one budget, the selected first, then by ID" {
+    provide { real.Libm } {
+        let w = world.World {}
+        for i in 0..100u64 { w.entities.put(if i < 10 { "p0$i" } else { "p$i" }, swarm(1)) }
+        assert build(w, 1, 1).clouds.len() == MAX_CLOUDS
+        w.entities.put("p01", swarm(4_294_967_295))
+        let batch = build(w, 1, 1).clouds
+        assert batch.len() == 2 && batch[1].count() == MAX_PARTICLES - 1 && batch[0].seed != batch[1].seed
+        w.selected = .Some("p01")
+        let chosen = build(w, 1, 1).clouds
+        assert chosen.len() == 1 && chosen[0].count() == MAX_PARTICLES
+    }
+}
+
+test "clouds are opt-in and only in the atlas" {
+    provide { real.Libm } {
+        let w = world.World {}
+        w.entities.put("hidden", world.Entity { hidden: true, ..swarm(1) })
+        w.entities.put("cpu", world.Entity { kind: "particles", data: val.parse("{\"compute\":\"true\",\"count\":2}")? })
+        w.entities.put("gpu", swarm(3))
+        w.style.ink = [0.25, 0.4, 0.1]
+        let batch = build(w, 640, 480).clouds
+        assert batch.len() == 1 && batch[0].count() == 3
+        assert batch[0].color_phase[0] == 0.25 && batch[0].color_phase[1] == 0.4 && batch[0].color_phase[2] == 0.1
+        assert build(w, 0, 480).clouds.is_empty()
+        for name in ["graph", "field"] {
+            w.view = name.clone()
+            assert build(w, 640, 480).clouds.is_empty()
+        }
+    }
+}
+
+test "a pingpong morph turns back" {
+    let d = val.parse("{\"morph_to\":\"shell\",\"start\":1,\"duration\":2,\"pingpong\":true}")?
+    assert morph(d, 0.0) == [2.0, 0.0, 0.0, 0.0] && morph(d, 2.0)[1] == 0.5 && morph(d, 3.0)[1] == 1.0
+    assert morph(d, 4.0)[1] == 0.5 && morph(d, 5.0)[1] == 0.0
+    assert morph(.Null, 3.0) == [0.0, 0.0, 0.0, 0.0]
+}

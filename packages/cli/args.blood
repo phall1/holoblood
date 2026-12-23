@@ -10,6 +10,14 @@ pub struct Args {
     command: Cmd
 }
 
+/// The viewport of `inspect` and `render`.
+@derive(cli.Command)
+pub struct Frame {
+    width: u32 = 1600
+    height: u32 = 900
+    time: Option<f64> = .None
+}
+
 @derive(cli.Command)
 pub enum Cmd {
     @cli.Command(help: "Package a registered image pair and its analysis into an offline review")
@@ -23,21 +31,143 @@ pub enum Cmd {
     }
     @cli.Command(help: "Execute a native analysis and editing plan atomically. See `holo describe run`")
     Run {
-        @cli.Command(positional: true, help: "JSON plan or - for standard input", default: "-") file: Option<str>
+        @cli.Command(positional: true, help: "JSON plan or - for standard input", conflicts: "stream") file: str = "-"
         @cli.Command(help: "Refresh from four local snapshots before the plan's steps") maritime: Option<str> = .None
         @cli.Command(help: "Read one atomic plan per line from stdin. Stops on the first error") stream: bool
+    }
+    @cli.Command(help: "Validate maritime evidence, trace a path, or export the interactive observatory")
+    Observe {
+        @cli.Command(help: "Directory containing ais, ports, registry and sanctions JSON snapshots") data: str = "maritime/data"
+        @cli.Command(short: "o", help: "Create a self-contained HTML workspace") out: Option<str> = .None
+        @cli.Command(help: "Entity ID to inspect, e.g. imo: followed by seven digits") from: Option<str> = .None
+        @cli.Command(help: "Find the shortest documentary path to this entity", require: "from") to: Option<str> = .None
+        @cli.Command(help: "Restrict path evidence to effective time (Unix seconds)") at: Option<i64> = .None
+        @cli.Command(help: "Require evidence fetched by this time (Unix seconds)") known_at: Option<i64> = .None
+        @cli.Command(help: "Omit these sources from traversal", delimiter: ",") exclude: Vec<Source>
+        @cli.Command(help: "Allow paths through shared sanctions regimes") include_regimes: bool
+        @cli.Command(help: "Add derived links to the nearest port within 25 km of each last AIS fix") proximity: bool
+        @cli.Command(help: "Freeze a prefiltered export; never subscribe to a local feed", require: "out") offline: bool
+    }
+    @cli.Command(help: "Compile data and linked .holo views into one offline interactive page")
+    Compose {
+        @cli.Command(positional: true, help: "JSON recipe or - for stdin") file: str
+        @cli.Command(help: "Separate JSON array of records (instead of inline rows)") data: Option<str> = .None
+        @cli.Command(short: "o", help: "Create this offline HTML file. Omit to validate and inspect only") out: Option<str> = .None
+    }
+    @cli.Command(help: "Evaluate a portable .holo program without creating a session")
+    Eval {
+        @cli.Command(positional: true) file: str = "-"
+        time: f64 = 0.0
+        @cli.Command(help: "JSON object of named scalar values") inputs: str = "{}"
+        png: Option<str> = .None
+        wav: Option<str> = .None
+        @cli.Command(help: "Include structural addresses, clock and state in the receipt") inspect: bool
+    }
+    @cli.Command(help: "Stateful .holo runtime: one JSON request per line over stdio")
+    Live
+    @cli.Command(help: "Play an x/y/z program in Rune and hot-reload saved edits")
+    Play {
+        @cli.Command(positional: true) file: str
+        inputs: str = "{}"
     }
     @cli.Command(help: "Create an empty session or resume it without resetting")
     Open
     List
-    Export
+    @cli.Command(help: "Create the Situation Room demo in a fresh session")
+    Demo {
+        nodes: Option<u32> = .None
+        @cli.Command(require: "nodes") seed: u32 = 42
+    }
+    Snapshot { @cli.Command(positional: true) key: str }
+    Restore { @cli.Command(positional: true) key: str = "previous" }
+    @cli.Command(help: "Copy current or saved state to a new independent session")
+    Branch {
+        @cli.Command(positional: true) name: str
+        from: Option<str> = .None
+    }
+    @cli.Command(help: "Create a session from a holorune.world/1 JSON file")
+    Import { @cli.Command(positional: true) file: str }
     @cli.Command(help: "Run Psychoscript from a file or stdin (-)")
     Script {
         @cli.Command(positional: true) file: str = "-"
         dry_run: bool
     }
+    @cli.Command(help: "Import a GeoJSON or telemetry batch")
+    Ingest { @cli.Command(positional: true) file: str = "-" }
+    @cli.Command(help: "Read evaluated geometry from a local Baku session")
+    Baku {
+        @cli.Command(positional: true) source: str
+        stream: bool
+    }
+    Layout {
+        planar: bool
+        steps: u32 = 48
+    }
     Timeline {
         @cli.Command(allow_hyphen_values: true) time: Option<f64> = .None
         @cli.Command(allow_hyphen_values: true) speed: Option<f64> = .None
     }
+    Slice {
+        @cli.Command(positional: true) axis: str
+        @cli.Command(positional: true, allow_non_letter_hyphens: true) min: f32
+        @cli.Command(positional: true, allow_non_letter_hyphens: true) max: f32
+    }
+    Explode { @cli.Command(positional: true) factor: f32 }
+    @cli.Command(help: "Read one full-resolution cell in degrees")
+    Cell {
+        @cli.Command(positional: true, allow_non_letter_hyphens: true) lon: f64
+        @cli.Command(positional: true, allow_non_letter_hyphens: true) lat: f64
+    }
+    @cli.Command(help: "Reconstruct a simulated node by zero-based ID")
+    Locate { @cli.Command(positional: true) id: u32 }
+    @cli.Command(help: "Render timestamped PNGs from one session revision on one GPU device")
+    Frames {
+        @cli.Command(positional: true, help: "Must not exist. The manifest is written last") directory: str
+        @cli.Command(help: "Comma-separated times in seconds, in output order", delimiter: ",", allow_hyphen_values: true) times: Vec<f64>
+        width: u32 = 1600
+        height: u32 = 900
+        clean: bool
+    }
+    Guide
+    Search { @cli.Command(positional: true) term: str }
+    Describe { @cli.Command(positional: true) topic: str }
+    Inspect { frame: Frame }
+    Query { @cli.Command(positional: true) filter: str = "{}" }
+    Measure {
+        @cli.Command(positional: true) a: str
+        @cli.Command(positional: true) b: str
+    }
+    Diff { @cli.Command(positional: true) key: str = "previous" }
+    @cli.Command(help: "Print portable world JSON to stdout")
+    Export
+    @cli.Command(help: "Save a GPU-rendered PNG")
+    Render {
+        @cli.Command(help: "Omit the screen-space labels and header") clean: bool
+        @cli.Command(positional: true) file: str
+        frame: Frame
+    }
+    @cli.Command(help: "Count lon,lat CSV or little-endian f32 pairs into a fresh atlas")
+    Density {
+        @cli.Command(positional: true) file: str = "-"
+        source: str
+        status: str = "observed"
+        binary: bool
+    }
+    @cli.Command(help: "Run the live native Rune viewer")
+    Show { @cli.Command(help: "Link the atlas and relationship graph side by side") linked: bool }
+    @cli.Command(help: "Capture the full Rune application including the inspector")
+    Capture {
+        @cli.Command(positional: true) file: str
+        @cli.Command(help: "Capture linked atlas and graph panes") linked: bool
+    }
+    @cli.Command(help: "Serve a session over MCP stdio")
+    Mcp
+    @cli.Command(help: "Ingest one JSON batch per line from stdin; emit a receipt per commit")
+    Stream
+    @cli.Command(help: "Emit an NDJSON summary when the session revision changes")
+    Watch { once: bool }
 }
+
+/// The evidence sources `observe --exclude` takes.
+@derive(cli.Value, std.Eq, std.Show)
+pub enum Source { Registry, Sanctions }

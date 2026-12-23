@@ -190,6 +190,20 @@ test "particle triangles follow the timeline and vanish behind the camera" {
     }
 }
 
+test "a morph is the same however its time is reached" {
+    provide { Metal, real.Libm } {
+        let w = world.World {}
+        let data = val.parse("{\"compute\":true,\"mode\":\"shell\",\"morph_to\":\"helix\",\"count\":100000,\"seed\":5,\"pixels\":0.64,\"speed\":0,\"start\":1,\"duration\":5,\"pingpong\":true}")?
+        w.entities.put("assembly", world.Entity { kind: "particles", size: 1.04, data })
+        let frames: Vec<Vec<u8>> = []
+        for time in [1.0f64, 3.5, 6.0, 11.0] {
+            w.time = time
+            frames.push(draw_world(w)?)
+        }
+        assert frames[0] != frames[1] && frames[1] != frames[2] && frames[0] == frames[3]
+    }
+}
+
 test "clouds are laid end to end and capped" {
     let w = world.World {}
     w.entities.put("a", particles(100_000))

@@ -7,6 +7,10 @@ priv fn single(kind: str, data: str) -> world.World fails { val.Fail } {
     w
 }
 
+priv fn crowd(mut w: world.World, one: world.Entity) {
+    w.entities.extend(["n$i" for i in 0..MAX_POINTS], [one.clone() for _ in 0..MAX_POINTS])
+}
+
 test "every kind emits finite triangles, farthest first" {
     provide { real.Libm } {
         for kind in world.KINDS {
@@ -35,4 +39,142 @@ priv fn sorted_and_finite(vertices: Vec<Vertex>) -> bool {
         }
     }
     true
+}
+
+test "a sloping face's depth matches perspective" {
+    provide { real.Libm } {
+        let f = Frame.new(world.Camera {}, 800, 600, 0.0)
+        let near = f.eye.add(f.forward).sub(f.right.scale(0.25))
+        let far = f.eye.add(f.forward.scale(4.0)).add(f.right)
+        // These ends project symmetrically: the ray through the middle meets the edge a fifth along.
+        let .Some(mid) = f.project(mix(near, far, 0.2)) else { assert false; return }
+        let .Some(a) = f.project(near) else { assert false; return }
+        let .Some(b) = f.project(far) else { assert false; return }
+        let .Some(flat) = f.project(f.eye.add(f.forward.scale(2.0))) else { assert false; return }
+        let between = mix(a, b, 0.5)
+        assert (mid.z - between.z).abs() <= std.f32.EPSILON && between.z < flat.z
+    }
+}
+
+test "a crowd keeps the Earth and the selected marker" {
+    provide { real.Libm } {
+        let w = single("globe", "null")?
+        crowd(mut w, world.Entity { kind: "node", position: [0.0, 0.0, 1.0] })
+        let s = build(w, 400, 300)
+        assert s.truncated && s.earth.is_some()
+
+        let v = single("node", "null")?
+        crowd(mut v, world.Entity { kind: "node", label: "Target" })
+        v.selected = .Some("n9999")
+        let t = build(v, 400, 300)
+        assert t.truncated && t.points[0].id == "n9999" && t.points.len() < MAX_POINTS
+        assert t.points.len() == t.labels.len() && t.vertices.len() == MAX_TRIANGLES * 3
+    }
+}
+
+test "graph positions and visibility control picking" {
+    provide { real.Libm } {
+        let w = single("node", "{\"graph_position\":[1,1,0]}")?
+        w.camera.pitch = 0.0
+        let atlas = build(w, 800, 600)
+        assert atlas.points.len() == 1 && atlas.points[0].x == 400.0 && atlas.points[0].y == 300.0
+        w.view = "graph"
+        let graph = build(w, 800, 600)
+        assert graph.points[0].x > 400.0 && graph.points[0].y < 300.0 && graph.labels[0].text == "Target"
+        w.entities.items[0].hidden = true
+        let none = build(w, 800, 600)
+        assert none.points.is_empty() && none.labels.is_empty() && none.vertices.is_empty()
+    }
+}
+
+test "an atlas position ignores the graph's" {
+    let w = single("track", "{\"graph_position\":[0,0,0],\"samples\":[[0,1,0,0],[1,2,0,0]]}")?
+    w.time = 0.5
+    w.view = "graph"
+    assert position(w.entities.items[0], w) == [1.5, 0.0, 0.0]
+    assert anchor(w.entities.items[0], w) == math.Vec3.ZERO
+}
+
+test "tracks hold and interpolate at epoch precision" {
+    provide { real.Libm } {
+        let w = single("track", "{\"samples\":[[1800000000,-1,0,0],[1800000001,1,0,0]]}")?
+        let x: Vec<f32> = []
+        for time in [1799999999.0f64, 1800000000.0, 1800000000.5, 1800000001.0, 1800000002.0] {
+            w.time = time
+            x.push(build(w, 800, 600).points[0].x)
+        }
+        assert x[0] == x[1] && x[3] == x[4] && x[1] < x[2] && x[2] < x[3] && x[2] == 400.0
+    }
+}
+
+test "a measured surface keeps its heights" {
+    provide { real.Libm } {
+        let w = single("surface", "{\"values\":[[0,0],[0,100]],\"amplitude\":0.005}")?
+        w.view = "field"
+        let f = Frame.new(w.camera, 800, 600, 0.0)
+        let .Some(p) = f.project(math.Vec3.new(1.0, 0.5, 1.0)) else { assert false; return }
+        let found = false
+        for v in build(w, 800, 600).vertices { if v.pos == [p.x / f.half.x, p.y / f.half.y, p.z] { found = true } }
+        assert found
+    }
+}
+
+test "particles are bounded, repeatable and move" {
+    provide { real.Libm } {
+        let w = single("particles", "{\"count\":1000000}")?
+        let a = build(w, 1280, 720)
+        assert a.vertices.len() <= 4096 * 6 && a.truncated && same_ink(a, build(w, 1280, 720))
+        w.time = 1.0
+        assert !same_ink(a, build(w, 1280, 720))
+    }
+}
+
+priv fn same_ink(a: Scene, b: Scene) -> bool {
+    if a.vertices.len() != b.vertices.len() { return false }
+    for i in 0..a.vertices.len() {
+        if a.vertices[i].pos != b.vertices[i].pos || a.vertices[i].color != b.vertices[i].color { return false }
+    }
+    true
+}
+
+priv fn slab(z: str, label: str) -> world.Entity fails { val.Fail } {
+    world.Entity { kind: "mesh", label: label.clone(), data: val.parse("{\"points\":[[-1,-1,$z],[1,-1,$z],[0,1,$z]]}")? }
+}
+
+test "a solid mesh hides another's label, never its own" {
+    provide { real.Libm } {
+        let w = world.World {}
+        w.camera.pitch = 0.0
+        w.entities.put("a", slab("0.5", "Solid")?)
+        let s = build(w, 800, 600)
+        assert s.labels.len() == 1 && s.points.len() == 1 && s.points[0].x == 400.0 && s.points[0].y == 300.0
+        w.entities.put("b", slab("1", "")?)
+        assert build(w, 800, 600).labels.is_empty()
+    }
+}
+
+test "equal depths keep their drawing order" {
+    let v: Vec<Vertex> = []
+    for i in 0..40u64 {
+        let depth: f32 = if i % 2 == 0 { 0.25 } else { 0.75 }
+        for _ in 0..3u64 { v.push(Vertex { pos: [i.to_f32(), 0.0, depth], color: [1.0, 1.0, 1.0, 1.0] }) }
+    }
+    let sorted = far_first(v)
+    for i in 0..20u64 {
+        assert sorted[i * 3].pos[0] == (i * 2 + 1).to_f32() && sorted[(i + 20) * 3].pos[0] == (i * 2).to_f32()
+    }
+}
+
+test "the Earth's uniform follows the camera and the short side" {
+    provide { real.Libm } {
+        let camera = world.Camera { yaw: PI / 2.0, pitch: PI / 6.0, target: [3.0, 2.0, -1.0], distance: 8.0 }
+        let g = Globe { camera, center: [3.0, 2.0, 1.0], radius: 2.0, land: true }
+        let away = g.eye().sub(math.Vec3.new(3.4641016, 2.0, -1.0))
+        assert away.length() < 0.00001 && g.is_visible()
+        for size in [(800u32, 600u32), (600, 800)] {
+            let u = g.uniforms(size.0, size.1, false)
+            assert (u[1][3] - 735.0).abs() < 0.001 && u[0][3] == 1.0 && (u[2][2] + 1.0).abs() < 0.00001
+        }
+        assert !(Globe { center: camera.target, radius: 9.0, ..g }).is_visible()
+    }
 }

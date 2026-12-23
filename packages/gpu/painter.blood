@@ -36,6 +36,10 @@ priv struct Targets { bag: Bag = Bag {}, width: u32 = 0, height: u32 = 0, ring: 
 /// last three. `paint` returns when the GPU has finished, so the texture is ready to sample.
 /// The window retains what it is given; `clear_external` lets go. Call `close` when done.
 ///
+/// Bind before `Scene.step`. If the step is then `Idle`, call `sh.encode(view, .Paint)` and
+/// present `.Paint`: a frame encoded before the binding names the old texture and shows it, or
+/// nothing. `gpu_window` is a whole program that does this.
+///
 /// If binding ever fails, upload pixels instead: `sh.upload_external(slot, pixels, width, height,
 /// ui.PixelOrder.Rgba8)` with what `Headless.render` returns.
 pub struct Painter {
