@@ -216,9 +216,18 @@ priv fn Reader.text(mut r: Reader, src: [u8]) -> str fails { Fail } {
     utf8(src, out.view_range(0, out.len()), r.at)?
 }
 
+/// The text of a string that ends at `at`, or where its first bad character is, as the Rust build
+/// says it.
 priv fn utf8(src: [u8], raw: [u8], at: u64) -> str fails { Fail } {
-    if !raw.is_valid_utf8() { fail stopped(src, "invalid unicode code point", at) }
+    if !raw.is_valid_utf8() { fail stopped(src, "invalid unicode code point", at - (raw.len() - sound_length(raw))) }
     std.text.from_utf8_lossy(raw)
+}
+
+/// How many bytes of `raw` whole characters take before the first bad one.
+priv fn sound_length(raw: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < raw.len() { i += (try std.bytes.utf8_step(raw, i)).ok() ?? (return i) }
+    i
 }
 
 priv fn Reader.escape(mut r: Reader, src: [u8], mut out: std.bytes.Bytes) fails { Fail } {

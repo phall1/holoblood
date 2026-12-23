@@ -67,3 +67,13 @@ test "a repeated key is refused where a reader would lose it" {
         assert (try parse(b.0)).ok().is_some() || b.0.contains("\"b\"}")
     }
 }
+
+test "bad text is placed at its first bad byte" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("{\"a\":\"abc")
+    raw.push_byte(0xe2)
+    raw.push_byte(0x82)
+    raw.push_str("\"}")
+    let said = try { let _ = parse_bytes(raw.view_range(0, raw.len()))?; "" } catch { Fail { message } => message }
+    assert said == "invalid unicode code point at line 1 column 10"
+}
