@@ -1,0 +1,188 @@
+/// The state machine, from `src/room/tests.rs`.
+namespace room
+
+priv fn node_at(position: [f32; 3], data: str) -> world.Entity fails { val.Fail } {
+    world.Entity { kind: "node", position, data: val.parse(data)? }
+}
+
+priv fn hub_world(position: [f32; 3], data: str) -> world.World fails { val.Fail } {
+    let w = world.World {}
+    w.entities.put("hub", node_at(position, data)?)
+    w
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+priv fn turned(c: world.Camera) -> f32 { c.yaw * DEGREES }
+const RADIANS: f32 = 0.017453292519943295
+
+test "sync preserves local controls and recovers after a read error" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let r = Room.new("default", hub_world([0.0, 0.0, 0.0], "null")?)
+        r.world.camera.yaw = 0.8
+        r.world.selected = .Some("hub")
+        r.world.time = 4.0
+        r.world.view = "graph"
+        assert r.receive(.None) && r.stale
+        assert !r.receive(.None)
+        let update = hub_world([0.0, 0.0, 0.0], "null")?
+        update.revision = 1
+        update.entities.items[0].label = "New label"
+        assert r.receive(.Some(update.clone())) && !r.stale
+        assert r.world.entities.items[0].label == "New label"
+        assert r.world.camera.yaw == 0.8 && r.world.time == 4.0 && r.world.view == "graph" && r.world.selected == .Some("hub")
+        update.revision = 2
+        update.entities = world.Entities {}
+        update.camera.yaw = -0.4
+        update.time = 20.0
+        update.view = "field"
+        assert r.receive(.Some(update.clone()))
+        assert r.world == update
+    }
+}
+
+test "the inspector never reports the origin before the first fix" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let track = world.Entity { kind: "track", status: "observed", data: val.parse("{\"samples\":[[1,1,2,3]]}")? }
+        let w = world.World {}
+        assert coordinates(track, w) == "No position at this time"
+        w.time = 1.0
+        assert coordinates(track, w) == "XYZ   1.00   2.00   3.00"
+        assert coordinates(node_at([0.0, 0.0, 0.0], "{\"graph_only\":true}")?, w).starts_with("Graph only")
+        assert coordinates(node_at([0.0, -1.0, 0.0], "{\"geo\":true}")?, w) == "90.0000° S    0.0000° E"
+    }
+}
+
+test "counts keep all digits" {
+    assert grouped(0) == "0" && grouped(999) == "999" && grouped(123_456) == "123,456" && grouped(1_000_000_000) == "1,000,000,000"
+}
+
+test "focus eases across the dateline and moves the linked graph on the same clock" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let at = -179.0f32 * RADIANS
+        let (x, z) = real.sin_cos32(at)
+        let w = hub_world([x, 0.0, z], "{\"geo\":true,\"graph_position\":[8,0,0]}")?
+        w.camera.yaw = 179.0f32 * RADIANS
+        w.selected = .Some("hub")
+        let r = Room.new("linked", move w)
+        r.link()?
+        r.begin_focus(3.0)
+        assert r.advance_focus(3.08)
+        assert near(turned(r.world.camera), 179.3125) && r.graph.camera.target[0] == 1.25
+        let _ = r.advance_focus(3.16)
+        assert near(turned(r.world.camera), 180.0) && r.graph.camera.target[0] == 4.0
+        let _ = r.advance_focus(4.0)
+        assert near(turned(r.world.camera), 181.0) && r.graph.camera.target[0] == 8.0
+        assert r.transition.is_none()
+        r.begin_focus(5.0)
+        assert r.transition.is_none()
+    }
+}
+
+test "camera, selection, layout and remote input interrupt a focus" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let w = hub_world([1.0, 2.0, 3.0], "null")?
+        w.selected = .Some("hub")
+        let r = Room.new("demo", w.clone())
+        r.begin_focus(0.0)
+        let _ = r.advance_focus(0.1)
+        let target = r.world.camera.target
+        r.zoom(-0.2)
+        assert !r.advance_focus(1.0) && r.world.camera.target == target
+        r.begin_focus(2.0)
+        r.select(.None)
+        assert !r.advance_focus(3.0)
+        r.select(.Some("hub"))
+        r.begin_focus(4.0)
+        r.switch_view("graph")
+        assert !r.advance_focus(5.0)
+        r.begin_focus(6.0)
+        w.revision = 1
+        w.camera.target = [9.0, 8.0, 7.0]
+        r.merge(move w)
+        assert !r.advance_focus(7.0) && r.world.camera.target == [9.0f32, 8.0, 7.0]
+    }
+}
+
+test "graph-only focus uses the graph anchor without moving the Earth" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let r = Room.new("graph", hub_world([2.0, 3.0, 0.0], "{\"graph_only\":true}")?)
+        r.link()?
+        let original = r.world.camera
+        r.select(.Some("hub"))
+        r.begin_focus(0.0)
+        let _ = r.advance_focus(1.0)
+        assert r.world.camera == original && r.graph.camera.target == [2.0f32, 3.0, 0.0]
+        r.switch_view("graph")
+        r.reset_camera()
+        r.begin_focus(1.0)
+        let _ = r.advance_focus(2.0)
+        assert r.world.camera.target == [2.0f32, 3.0, 0.0]
+    }
+}
+
+test "a far selection turns the Earth at once and zoom stops above the surface" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let w = hub_world([0.0, 0.0, -1.0], "{\"geo\":true}")?
+        w.entities.put("earth", world.Entity { kind: "globe" })
+        let r = Room.new("earth", move w)
+        r.select(.Some("hub"))
+        assert (r.world.camera.yaw.abs() - 3.1415927).abs() <= 2.4e-7
+        r.zoom(-100.0)
+        assert r.world.camera.distance == 1.004
+        r.switch_view("graph")
+        r.zoom(-100.0)
+        assert r.world.camera.distance == 0.01
+        r.switch_view("atlas")
+        assert r.world.camera.distance == 1.004
+    }
+}
+
+test "scrub pauses, and reverse keeps the rate" {
+    let w = hub_world([0.0, 0.0, 0.0], "{\"samples\":[[-5,0,0,0],[15,1,0,0]]}")?
+    w.entities.items[0].kind = "track"
+    w.speed = 2.0
+    let r = Room.new("track", move w)
+    r.scrub(0.75)
+    assert r.world.time == 10.0 && r.world.speed == 0.0
+    r.reverse()
+    assert r.world.speed == -2.0
+    r.reverse()
+    assert r.world.speed == 2.0
+    let _ = r.tick(1.0)
+    let _ = r.tick(1.5)
+    assert r.world.time == 11.0
+}
+
+test "search reads names, types and links" {
+    let w = hub_world([0.0, 0.0, 0.0], "{\"name\":\"Zürich\",\"mmsi\":\"235\"}")?
+    w.entities.put("east", world.Entity { kind: "node", links: ["hub"], source: "Registry" })
+    w.entities.put("ring", world.Entity { kind: "ring", data: val.parse("{\"kind\":\"Port\"}")? })
+    w.selected = .Some("hub")
+    let r = Room.new("list", move w)
+    let cases: Vec<(str, Vec<u64>)> = [("ZÜRICH", [1]), ("type:port", [2]), ("registry", [0]), (" 235 ", [1]), ("nothing", []), ("", [0, 1, 2])]
+    for c in cases {
+        r.search = c.0.clone()
+        assert r.results().rows == c.1
+    }
+    r.related = true
+    assert r.results().rows == [0]
+    assert r.kinds.len() == 2 && r.kinds[0].name == "node" && r.kinds[0].count == 2
+}
+
+test "a dense overview keeps the selection, the neighbors and the budget" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let w = world.World {}
+        let (ids, items): (Vec<str>, Vec<world.Entity>) = ([], [])
+        for i in 0..4000u64 {
+            ids.push("n${10000 + i}")
+            let (x, y) = ((i % 64).to_f32() / 32.0 - 1.0, (i / 64).to_f32() / 32.0 - 1.0)
+            items.push(world.Entity { kind: "node", position: [x, y, 0.0], links: if i == 7 { ["n12000"] } else { [] } })
+        }
+        w.entities.extend(move ids, move items)
+        w.selected = .Some("n12000")
+        let shown = overview(w, 1000, 1220, 2.0)
+        assert shown.entities.has("n12000") && shown.entities.has("n10007")
+        assert shown.entities.len() > 10 && shown.entities.len() < MAX_MARKERS
+        assert w.entities.len() == 4000
+    }
+}

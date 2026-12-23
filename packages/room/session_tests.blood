@@ -1,0 +1,216 @@
+/// Whole sessions in the room: the demo, dense records, and a file that others write.
+namespace room
+
+priv fn meridian() -> world.World needs { real.Libm, std.sys.Clock } fails { val.Fail } { script.execute(world.World {}, ROOM_JS)?.0 }
+
+priv fn latency(w: world.World, id: str) -> f64 {
+    let .Some(e) = w.entities.get(id) else { return -1.0 }
+    let .Some(x) = e.data.get("latency_ms") else { return -1.0 }
+    x.as_f64() ?? -1.0
+}
+
+priv fn set_latency(mut w: world.World, id: str, ms: u64) {
+    let .Some(i) = w.entities.find(id) else { return }
+    w.entities.items[i].data.set("latency_ms", .Uint(ms))
+}
+
+priv fn is_hidden(w: world.World, id: str) -> bool { match w.entities.get(id) { .Some(e) => e.hidden, .None => false } }
+
+test "the scripts the mode buttons run are the demo's" {
+    provide { std.sys.SystemFs } {
+        assert std.sys.Fs.read_text("demo/room.js")? == ROOM_JS
+        assert std.sys.Fs.read_text("demo/graph.js")? == GRAPH_JS
+        assert std.sys.Fs.read_text("demo/field.js")? == FIELD_JS
+    }
+}
+
+test "a linked search uses graph edges and centers both views" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let r = Room.new("relay", meridian()?)
+        r.link()?
+        r.select(.Some("city.nbo"))
+        r.related = true
+        r.search = "DuBAI"
+        let found = r.results()
+        assert found.count == 1 && r.world.entities.ids[found.rows[0]] == "city.dxb"
+        r.search = "Cape Town"
+        assert r.world.entities.ids[r.results().rows[0]] == "city.cpt"
+        r.begin_focus(0.0)
+        let _ = r.advance_focus(1.0)
+        let .Some(e) = r.graph.entities.get("city.nbo") else { assert false; return }
+        let .Some(place) = graph_position(e) else { assert false; return }
+        assert r.graph.camera.target == [place.x, place.y, place.z]
+        assert near(turned(r.world.camera), 36.8147)
+        let .Some(city) = r.world.entities.get("city.nbo") else { assert false; return }
+        assert std.text.contains(coordinates(city, r.world), "° S")
+        r.select(.None)
+        assert !r.related
+    }
+}
+
+test "the mode buttons show the latest session, and save nothing" {
+    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs, std.sys.SystemEnv } {
+        let w = meridian()?
+        let .Some(sfo) = w.entities.find("city.sfo") else { assert false; return }
+        assert display_name("city.sfo", w.entities.items[sfo]) == "San Francisco"
+        w.entities.items[sfo].label = "Edited label"
+        let dir = std.test.TempDir.with_prefix("holo-room")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let saves = store.Store.new(dir.path())
+        saves.create("demo", w)?
+        let d = Desk.open(Room.new("demo", saves.load("demo")?), 1.0)
+        d.control("${MODES}graph")
+        assert d.s.room.world.view == "graph" && is_hidden(d.s.room.world, "earth")
+        assert d.s.room.world.selected == .Some("city.nbo")
+        d.control("${MODES}field")
+        assert d.s.room.world.selected == .Some("meridian.field.peak")
+        set_latency(mut w, "route.nbo.dxb", 225)
+        let .Some(lon) = w.entities.find("city.lon") else { assert false; return }
+        w.entities.items[lon].label = "Updated"
+        let saved = saves.commit("demo", 0, w)?
+        assert d.s.room.receive(.Some(saved.clone()))
+        assert latency(d.s.room.world, "meridian.field.peak") == 225.0
+        d.control("${MODES}atlas")
+        assert d.s.room.world == saved && saves.load("demo")? == saved
+    }
+}
+
+test "a saved graph can show the atlas, and other sources stay untouched" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let graph = script.execute(meridian()?, GRAPH_JS)?.0
+        set_latency(mut graph, "route.nbo.dxb", 215)
+        let r = Room.new("demo", graph.clone())
+        r.switch_view("atlas")
+        assert !is_hidden(r.world, "earth") && latency(r.world, "route.nbo.dxb") == 215.0
+        r.switch_view("graph")
+        assert r.world == graph
+        let foreign = meridian()?
+        let .Some(i) = foreign.entities.find("route.nbo.dxb") else { assert false; return }
+        foreign.entities.items[i].source = "another session"
+        r.merge(foreign.clone())
+        r.switch_view("field")
+        foreign.view = "field"
+        assert r.world == foreign
+    }
+}
+
+priv fn seas() -> world.World needs { real.Libm, std.sys.Fs } fails { val.Fail, std.sys.IoError, std.Malformed } {
+    let data: Vec<(str, val.Value)> = []
+    let names: Vec<str> = ["ais", "ports", "registry", "sanctions"]
+    for name in names { data.push((name.clone(), val.parse(std.sys.Fs.read_text("maritime/data/$name.json")?)?)) }
+    let w = world.World {}
+    let _ = maritime.apply(mut w, val.object(data))?
+    w.style.marker_scale = 1.3
+    w
+}
+
+priv fn has_point(p: Projection, id: str) -> bool {
+    for x in p.scene.points { if x.id == id { return true } }
+    false
+}
+
+priv fn check_dense(w: world.World, company: str, count: u64) needs { real.Libm } {
+    let p = Projection.build(w, 1000, 1220, 2.0)
+    assert !p.scene.truncated && p.sampled && w.entities.len() == count
+    assert p.scene.points.len() >= 10 && p.scene.points.len() < 1800
+    assert has_point(p, company) == (w.view == "graph")
+}
+
+test "dense maritime panes keep the selection and the budget" {
+    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs } {
+        let w = seas()?
+        let count = w.entities.len()
+        let (company, port): (str, str) = ("", "")
+        for i in 0..count {
+            let id = w.entities.ids[i]
+            if company.is_empty() && id.starts_with("company:") { company = id.clone() }
+            if port.is_empty() && id.starts_with("port:") && w.entities.items[i].position[2] < -0.5 { port = id.clone() }
+        }
+        let .Some(e) = w.entities.get(company) else { assert false; return }
+        assert coordinates(e, w).starts_with("Graph only")
+        w.selected = .Some(company.clone())
+        let r = Room.new("sea", move w)
+        r.link()?
+        check_dense(r.world, company, count)
+        check_dense(r.graph, company, count)
+        r.select(.Some(port.clone()))
+        assert has_point(Projection.build(r.world, 1000, 1220, 2.0), port)
+        r.zoom(-100.0)
+        assert r.world.camera.distance == 1.004
+        let camera = r.graph.camera
+        r.switch_view("graph")
+        assert r.world.camera == camera && r.world.selected == .Some(port)
+    }
+}
+
+test "a click reads a density cell at retina scale, and a close zoom stays fine" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let counts = world.empty_counts()
+        world.count_point(mut counts, 0.08, 0.08)?
+        world.count_point(mut counts, 0.09, 0.09)?
+        let w = world.World { density: .Some(world.Density { grid: world.Grid.new(move counts)?, source: "fixture", status: "observed" }) }
+        w.camera.pitch = 0.08 * RADIANS
+        w.camera.yaw = w.camera.pitch
+        w.camera.distance = 1.5
+        w.entities.put("earth", world.Entity { kind: "globe" })
+        let d = Desk.open(Room.new("atlas", move w), 2.0)
+        d.click(ATLAS)
+        assert d.s.room.cell is .Some(cell) && cell.count == 2
+        d.control("${CARD}clear")
+        assert d.s.room.cell.is_none()
+        d.s.room.world.entities.put("hub", node_at([0.0, 0.0, 1.01], "null")?)
+        d.frame()
+        d.click(ATLAS)
+        assert d.s.room.world.selected == .Some("hub") && d.s.room.cell.is_none()
+        d.s.room.zoom(-100.0)
+        assert d.s.room.world.camera.distance == 1.004
+        d.s.room.zoom(0.18)
+        d.frame()
+        assert d.s.room.world.camera.distance >= 1.004 && d.s.room.world.camera.distance < 1.005
+        let yaw = d.s.room.world.camera.yaw
+        d.pull(ATLAS, 60.0, 0.0)
+        let moved = yaw - d.s.room.world.camera.yaw
+        assert moved >= 0.0001 && moved < 0.001
+        d.s.room.switch_view("graph")
+        d.s.room.zoom(-100.0)
+        assert d.s.room.world.camera.distance == 0.01
+        d.s.room.switch_view("atlas")
+        assert d.s.room.world.camera.distance == 1.004
+    }
+}
+
+priv fn next_update(updates: std.sync.Channel<Option<world.World>>) -> world.World {
+    match updates.recv_timeout(5_000_000_000) { .Ok(.Some(w)) => w, _ => world.World { revision: 999 } }
+}
+
+/// The commit of someone else. A failure inside the test's scope would leave its reader behind.
+priv fn add_station(saves: store.Store) -> bool needs { std.sys.Fs } {
+    let w = world.World {}
+    w.entities.put("station", world.Entity { kind: "node", label: "Remote" })
+    (try saves.commit("live", 0, w)).is_ok()
+}
+
+test "the viewer receives a commit from disk" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("holo-room")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        let saves = store.Store.new(root)
+        saves.create("live", world.World {})?
+        let updates: std.sync.Channel<Option<world.World>> = std.sync.Channel.new(1)
+        let stop: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        scope {
+            let sink = updates.sink()
+            let reader = fork { watch(root, "live", sink, stop) }
+            assert next_update(updates).revision == 0
+            assert add_station(saves)
+            let changed = next_update(updates)
+            assert changed.revision == 1 && changed.entities.items[0].label == "Remote"
+            stop.close()
+            reader.join_ok()
+            std.sync.Sink.release(move sink)
+        }
+        std.sync.Channel.release(move stop)
+        std.sync.Channel.release(move updates)
+    }
+}

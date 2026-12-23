@@ -1,0 +1,113 @@
+/// What the evidence rail says about a selection, as text.
+namespace room
+
+@derive(Copy, Eq)
+pub enum Tone { Ink, Muted, Sage, Select }
+
+pub struct Fact { title: str, value: str, help: str }
+
+priv fn fact(title: str, value: str) -> Fact { Fact { title: title.clone(), value: value.clone(), help: value.clone() } }
+
+/// A number as Rust prints it: the shortest text, without an exponent or a trailing `.0`.
+priv fn plain(x: f64) -> str {
+    if x == x.trunc() && x.abs() < 1e15 { return std.text.fmt_f64_fixed(x, 0) }
+    let out: str = ""
+    std.text.push_f64_shortest(mut out, x)
+    out
+}
+
+/// `1234567` as `1,234,567`.
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out: str = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn display_name(id: str, e: world.Entity) -> str {
+    if !e.label.is_empty() { return e.label.clone() }
+    match e.data.str_of("name") { .Some(name) => if name.is_empty() { id.clone() } else { name.to_owned() }, .None => id.clone() }
+}
+
+priv fn degree_text(x: f64) -> str { std.text.fmt_f64_fixed_ties_even(x, 4) }
+
+pub fn lat_lon(lat: f64, lon: f64) -> str {
+    let ns = if lat < 0.0 { "S" } else { "N" }
+    let ew = if lon < 0.0 { "W" } else { "E" }
+    "${degree_text(lat.abs())}° $ns    ${degree_text(lon.abs())}° $ew"
+}
+
+priv fn cents(x: f32) -> str { std.text.fmt_f32_fixed_ties_even(x, 2) }
+
+pub fn coordinates(e: world.Entity, w: world.World) -> str needs { real.Libm } {
+    let .Some(p) = scene.observed_position(w, e) else {
+        return if e.data.is_true("graph_only") { "Graph only · No physical position" } else { "No position at this time" }
+    }
+    if !geographic(e) { return "XYZ   ${cents(p[0])}   ${cents(p[1])}   ${cents(p[2])}" }
+    let lat = real.atan2_32(p[1], real.hypot32(p[0], p[2])) * DEGREES
+    let lon = real.atan2_32(p[0], p[2]) * DEGREES
+    lat_lon(lat.to_f64(), lon.to_f64())
+}
+
+/// `f32::to_degrees`.
+const DEGREES: f32 = 57.2957795130823208767981548141051703
+
+pub fn status_text(value: str) -> (str, Tone) {
+    if value == "observed" { return ("Observed", .Sage) }
+    if value == "simulated" { return ("Simulated", .Ink) }
+    if value == "predicted" { return ("Predicted", .Ink) }
+    if value == "inferred" { return ("Inferred", .Ink) }
+    ("Unclassified", .Muted)
+}
+
+priv fn property(e: world.Entity, key: str) -> Option<f64> {
+    match e.data.get("properties") { .Some(p) => p.f64_of(key), .None => .None }
+}
+
+/// The dataset, source and measurements of an entity, in the order the rail shows them.
+pub fn facts(e: world.Entity) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    if dataset(e) is .Some(title) { out.push(fact("Dataset", title.to_owned())) }
+    out.push(fact("Source", if e.source.is_empty() { "Unspecified" } else { e.source.clone() }))
+    if e.observed_at is .Some(t) {
+        let basis = Basis.record(e, t)
+        out.push(Fact { title: if e.kind == "track" { "Latest fix" } else { "Observed" }, value: basis.display(t), help: basis.help() })
+    }
+    if e.data.f64_of("latency_ms") is .Some(ms) { out.push(fact("Latency", "${plain(ms)} ms")) }
+    if property(e, "mag") is .Some(mag) { out.push(fact("Magnitude", plain(mag))) }
+    if e.data.str_of("mmsi") is .Some(mmsi) { out.push(fact("MMSI", mmsi.to_owned())) }
+    if !e.links.is_empty() { out.push(fact("Outgoing", grouped(e.links.len()))) }
+    out
+}
+
+/// Whether a focus on this entity would find a place to go.
+pub fn Room.can_focus(r: Room, e: world.Entity) -> bool {
+    !e.hidden && (anchor(r.world, e).is_some() || (r.linked && e.data.is_true("graph_only")))
+}
+
+/// How a connected record relates to the selection: the arrow with the relation, and its evidence.
+pub fn Room.relation(r: Room, id: str) -> Option<(str, str)> {
+    if !r.related { return .None }
+    let .Some(selected) = r.world.selected else { return .None }
+    if r.linked { relation_in(r.graph.entities, selected, id) } else { relation_in(r.world.entities, selected, id) }
+}
+
+priv fn relation_in(links: world.Entities, selected: str, id: str) -> Option<(str, str)> {
+    let .Some(start) = links.get(selected) else { return .None }
+    if holds(start.links, id) { return edge_text(start, id, "→") }
+    match links.get(id) { .Some(other) => edge_text(other, selected, "←"), .None => .None }
+}
+
+priv fn edge_text(from: world.Entity, to: str, arrow: str) -> Option<(str, str)> {
+    let .Some(edges) = from.data.list_of("edges") else { return .None }
+    for i in 0..edges.len() {
+        let edge = edges[i]
+        if (edge.str_of("to") ?? "") != to { continue }
+        let .Some(name) = edge.str_of("relation") else { return .None }
+        return .Some(("$arrow $name", "$name · ${edge.str_of("source") ?? ""} · ${edge.str_of("reference") ?? ""}"))
+    }
+    .None
+}

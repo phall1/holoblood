@@ -1,0 +1,62 @@
+/// The 3D panes: a picture with labels over it, orbited by dragging and zoomed by the wheel.
+namespace room
+
+priv fn panes(s: Screen, mut v: ui.View<Action>) {
+    v.row("panes", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..s.face.panes.len() {
+            if i > 0 { divider(mut v, "between") }
+            pane(s.face.panes[i], s.pictures[i], mut v)
+        }
+    }
+}
+
+priv fn pane(p: Pane, picture: ui.ImageId, mut v: ui.View<Action>) {
+    v.stack(if p.graph { "graph" } else { "atlas" }, ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(shade(BASE, 1.0)), clip_children: true }) }) { mut v =>
+        if !picture.is_none() { v.image("picture", ui.Size { w: p.w, h: p.h }, picture) }
+        for t in p.tags { tag(t, p.graph, mut v) }
+        if p.hint is .Some(hint) { caption(hint.0, hint.1, mut v) }
+        if p.empty {
+            v.row("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => words(mut v, "text", "No visible entities", 14.0, MUTED) }
+        }
+    }
+    v.on_input { move e => handle(p, e) }
+}
+
+/// A press on a label belongs to the label; everything else on a pane moves its camera.
+priv fn handle(p: Pane, e: ui.InputEvent) -> ui.Reply<Action> {
+    let drag = Drag { phase: .Move, x: e.x, y: e.y, w: p.w, h: p.h }
+    match e.kind {
+        .Down { button, .. } => {
+            if !(button is .Left) || p.tag_at(e.x, e.y) { return .Pass }
+            .Send(.Orbit { graph: p.graph, drag: Drag { phase: .Down, ..drag } })
+        }
+        .Move => .Send(.Orbit { graph: p.graph, drag })
+        .Up { .. } => .Send(.Orbit { graph: p.graph, drag: Drag { phase: .Up, ..drag } })
+        .Cancel => .Send(.Orbit { graph: p.graph, drag: Drag { phase: .Cancel, ..drag } })
+        .Wheel { dy, .. } => .Send(.Wheel { graph: p.graph, dy: -dy })
+        _ => .Pass
+    }
+}
+
+priv fn tag(t: Tag, graph: bool, mut v: ui.View<Action>) {
+    let bg = if t.active { shade(SELECT, 1.0) } else { shade(BASE, 0.82) }
+    let unused: str = ""
+    v.col("tag:${t.id}", ui.Box { w: .Hug, h: .Hug, pad: inset(t.x, t.y, 0.0, 0.0) }) { mut v =>
+        let look = Press { label: t.text.clone(), w: fixed(t.w), h: 21.0, bg, radius: 4.0, pad: 6.0, active: t.active }
+        v.stack("label", look.outer()) { mut v =>
+            hit(mut v, mut unused, look, .Tag { graph, id: t.id.clone() })
+            v.row("body", look.inner()) { mut v =>
+                v.decorative()
+                line(mut v, "text", t.text, 11.5, if t.active { BASE } else { INK })
+            }
+        }
+    }
+}
+
+priv fn caption(text: str, tone: Tone, mut v: ui.View<Action>) {
+    v.col("caption", ui.Box { h: .Fill, justify: .End, pad: inset(12.0, 0.0, 0.0, 12.0) }) { mut v =>
+        v.row("box", ui.Box { w: .Hug, h: fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(shade(BASE, 0.9)), radius: 4.0 }) }) { mut v =>
+            words(mut v, "text", text, if tone is .Select { 12.0 } else { 11.5 }, tone.hex())
+        }
+    }
+}

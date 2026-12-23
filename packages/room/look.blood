@@ -1,0 +1,172 @@
+/// The colors, icons and small controls every panel is made of.
+namespace room
+
+const BASE: u32 = 0x181a1d
+const PANEL: u32 = 0x222529
+const LINE: u32 = 0x383c40
+const INK: u32 = 0xf3f1eb
+const MUTED: u32 = 0xafb4b5
+const SAGE: u32 = 0x9bc9ac
+const SELECT: u32 = 0xff9955
+const TRACK: u32 = 0x494e50
+
+priv fn shade(hex: u32, alpha: f32) -> ui.Color {
+    ui.Color.srgb((hex >> 16 & 255).to_u8(), (hex >> 8 & 255).to_u8(), (hex & 255).to_u8(), alpha)
+}
+
+pub fn Tone.hex(t: Tone) -> u32 { match t { .Ink => INK, .Muted => MUTED, .Sage => SAGE, .Select => SELECT } }
+
+priv fn fixed(pt: f32) -> ui.Sizing { .Fixed { pt } }
+
+priv fn inset(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets { ui.Insets { left, top, right, bottom } }
+
+priv fn paint(mut v: ui.View<Action>, hex: u32, radius: f32 = 0.0) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(shade(hex, 1.0)), radius })
+}
+
+priv fn type_style(mut v: ui.View<Action>, size: f32, hex: u32, face: u8 = ui.FACE_MEDIUM) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(shade(hex, 1.0)) })
+}
+
+/// The height of one line at `size`, as the Rust viewer's font has it. A text box this high never
+/// wraps: it is cut with "…" instead.
+priv fn line_box(size: f32) -> ui.Sizing { fixed((size * 1.21).ceil()) }
+
+/// Text as wide as itself; a neighbor that needs the room cuts it with "…".
+priv fn words(mut v: ui.View<Action>, key: str, value: str, size: f32, hex: u32) {
+    v.text_box(key, value, .Hug, line_box(size), type_style(mut v, size, hex))
+}
+
+/// Text that fills its row and is cut with "…" at the end.
+priv fn line(mut v: ui.View<Action>, key: str, value: str, size: f32, hex: u32, w: ui.Sizing = ui.Sizing.Fill) {
+    v.text_box(key, value, w, line_box(size), type_style(mut v, size, hex))
+}
+
+priv fn title(mut v: ui.View<Action>, key: str, value: str, size: f32) {
+    v.text_box(key, value, .Hug, line_box(size), type_style(mut v, size, INK, ui.FACE_SEMIBOLD))
+}
+
+/// `value` within `width` points, its middle replaced by "…" when it is longer.
+priv fn middle(mut v: ui.View<Action>, value: str, size: f32, width: f32, face: u8 = ui.FACE_MEDIUM) -> str {
+    let font = ui.Font.sized(size, face)
+    if v.measure_text(value, font) <= width { return value.clone() }
+    let letters: Vec<str> = []
+    for c in value.chars() { letters.push(std.text.from_scalar(c)) }
+    let (low, high): (u64, u64) = (0, letters.len())
+    while low + 1 < high {
+        let keep = (low + high) / 2
+        if v.measure_text(ends(letters, keep), font) <= width { low = keep } else { high = keep }
+    }
+    ends(letters, low)
+}
+
+priv fn ends(letters: Vec<str>, keep: u64) -> str {
+    let out: str = ""
+    let head = (keep + 1) / 2
+    for i in 0..head { out.push(letters[i]) }
+    out.push("…")
+    for i in letters.len() - (keep - head)..letters.len() { out.push(letters[i]) }
+    out
+}
+
+priv fn dot(mut v: ui.View<Action>, hex: u32) {
+    v.rect("dot", ui.Box { w: fixed(6.0), h: fixed(6.0), style: paint(mut v, hex, 3.0) })
+}
+
+priv fn rule(mut v: ui.View<Action>, key: str) { v.rect(key, ui.Box { h: fixed(1.0), style: paint(mut v, LINE) }) }
+
+priv fn divider(mut v: ui.View<Action>, key: str, h: ui.Sizing = ui.Sizing.Fill) {
+    v.rect(key, ui.Box { w: fixed(1.0), h, style: paint(mut v, LINE) })
+}
+
+@derive(Copy)
+priv enum Icon { Panel, Hide, Reverse, Back, Pause, Play, Forward, Out, In, Reset, Center, Close }
+
+/// Straight strokes `[x0, y0, x1, y1]` in an 18 by 18 box.
+priv fn Icon.lines(i: Icon) -> Vec<[f32; 4]> {
+    match i {
+        .Panel => [[2.0, 3.0, 16.0, 3.0], [16.0, 3.0, 16.0, 15.0], [16.0, 15.0, 2.0, 15.0], [2.0, 15.0, 2.0, 3.0], [10.5, 3.0, 10.5, 15.0]]
+        .Hide => [[2.0, 7.0, 2.0, 3.0], [2.0, 3.0, 6.0, 3.0], [12.0, 3.0, 16.0, 3.0], [16.0, 3.0, 16.0, 7.0], [16.0, 11.0, 16.0, 15.0], [16.0, 15.0, 12.0, 15.0], [6.0, 15.0, 2.0, 15.0], [2.0, 15.0, 2.0, 11.0]]
+        .Reverse => [[4.0, 5.0, 4.0, 13.0], [14.0, 4.0, 7.0, 9.0], [7.0, 9.0, 14.0, 14.0], [14.0, 14.0, 14.0, 4.0]]
+        .Back => [[11.0, 4.0, 6.0, 9.0], [6.0, 9.0, 11.0, 14.0]]
+        .Pause => [[6.0, 4.0, 6.0, 14.0], [12.0, 4.0, 12.0, 14.0]]
+        .Play => [[5.0, 3.0, 15.0, 9.0], [15.0, 9.0, 5.0, 15.0], [5.0, 15.0, 5.0, 3.0]]
+        .Forward => [[7.0, 4.0, 12.0, 9.0], [12.0, 9.0, 7.0, 14.0]]
+        .Out => [[4.0, 9.0, 14.0, 9.0]]
+        .In => [[4.0, 9.0, 14.0, 9.0], [9.0, 4.0, 9.0, 14.0]]
+        .Reset => [[13.0, 2.0, 13.0, 5.5], [13.0, 5.5, 9.5, 5.5]]
+        .Center => [[9.0, 1.0, 9.0, 5.0], [9.0, 13.0, 9.0, 17.0], [1.0, 9.0, 5.0, 9.0], [13.0, 9.0, 17.0, 9.0]]
+        .Close => [[5.0, 5.0, 13.0, 13.0], [13.0, 5.0, 5.0, 13.0]]
+    }
+}
+
+/// The part circle around the middle: its radius and sweep.
+priv fn Icon.arc(i: Icon) -> Option<(f32, f32)> {
+    match i { .Reset => .Some((5.5, 5.497787)), .Center => .Some((6.0, 6.2831855)), _ => .None }
+}
+
+const ICON: f32 = 17.0
+
+priv fn glyph(mut v: ui.View<Action>, icon: Icon, hex: u32) {
+    let k = ICON / 18.0
+    let ink = ui.canvas.StrokeStyle { width: 1.5 * k, ink: shade(hex, 1.0), caps: ui.CAP_ROUND }
+    v.canvas_static("glyph", ui.Size { w: ICON, h: ICON }) { mut c =>
+        for l in icon.lines() { c.line(ui.canvas.Pt.new(l[0] * k, l[1] * k), ui.canvas.Pt.new(l[2] * k, l[3] * k), ink) }
+        if icon.arc() is .Some(a) { c.arc(ui.canvas.Pt.new(ICON / 2.0, ICON / 2.0), a.0 * k, 0.0, a.1, ink) }
+    }
+}
+
+/// A control: what it looks like at rest, and what it says to a screen reader and in its tip.
+struct Press { label: str, tip: str = "", w: ui.Sizing = ui.Sizing.Hug, h: f32 = 28.0, bg: ui.Color, radius: f32 = 5.0, pad: f32 = 0.0, gap: f32 = 0.0, active: bool = false }
+
+fn Press.outer(p: Press) -> ui.Box { ui.Box { w: p.w, h: fixed(p.h) } }
+
+fn Press.inner(p: Press) -> ui.Box {
+    ui.Box { w: p.w, h: .Fill, align: .Center, justify: .Center, gap: p.gap, pad: inset(p.pad, 0.0, p.pad, 0.0) }
+}
+
+/// The button of a control, under its content in one stack. `tip` collects the help of the control
+/// under the pointer.
+priv fn hit(mut v: ui.View<Action>, mut tip: str, p: Press, move msg: Action) {
+    let ink = shade(INK, 1.0)
+    let face = v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0), bg: .Some(p.bg), radius: p.radius, pad: ui.Insets.zero()
+        hover_bg: .Some(over(p.bg, ink, 0.08)), pressed_bg: .Some(over(p.bg, ink, 0.15))
+    })
+    let id = v.scope_id().child("press")
+    v.button_box("press", p.label, .Fill, .Fill, face, move msg)
+    if p.active { v.describe(ui.SELECTED, "") }
+    if !p.tip.is_empty() && v.is_hovered(id) { tip = p.tip.clone() }
+}
+
+/// `top` at `alpha` over `under`, which may itself be clear.
+priv fn over(under: ui.Color, top: ui.Color, alpha: f32) -> ui.Color {
+    let a = alpha + under.a * (1.0 - alpha)
+    let f = alpha / a
+    ui.Color { r: under.r + (top.r - under.r) * f, g: under.g + (top.g - under.g) * f, b: under.b + (top.b - under.b) * f, a }
+}
+
+/// A square icon button. Its label is also its tip.
+priv fn tool(mut v: ui.View<Action>, mut tip: str, key: str, label: str, icon: Icon, active: bool, move msg: Action, bg: ui.Color = ui.Color.clear()) {
+    let look = Press { label: label.clone(), tip: label.clone(), w: fixed(30.0), bg }
+    v.stack(key, look.outer()) { mut v =>
+        hit(mut v, mut tip, look, move msg)
+        v.row("body", look.inner()) { mut v =>
+            v.decorative()
+            glyph(mut v, icon, if active { SAGE } else { INK })
+        }
+    }
+}
+
+/// One choice of a group.
+priv fn segment(mut v: ui.View<Action>, mut tip: str, key: str, label: str, active: bool, move msg: Action, help: str = "") {
+    let bg = shade(if active { LINE } else { BASE }, 1.0)
+    let look = Press { label: label.clone(), tip: help.clone(), bg, pad: 12.0, active }
+    v.stack(key, look.outer()) { mut v =>
+        hit(mut v, mut tip, look, move msg)
+        v.row("body", look.inner()) { mut v =>
+            v.decorative()
+            words(mut v, "name", label, 12.0, if active { INK } else { MUTED })
+        }
+    }
+}
