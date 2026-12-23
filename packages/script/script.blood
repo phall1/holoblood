@@ -14,7 +14,7 @@ const CALLBACK: u64 = 4096
 const HOST_SYNC: u32 = 0
 /// The global the prologue fetches host functions through, and the interpreter's mark for a
 /// namespace answered by `ps.Host.resolve`.
-const HANDLE: str = "holo_host"
+const HANDLE: str = "holo_host_" // and two digits, chosen by `handle`
 const BLOOD_NAMESPACE: u64 = 0x5053_424c_4f4f_4400
 const REPLY_WAITING: i64 = -102
 const TYPE_ERROR: i64 = -1
@@ -69,12 +69,13 @@ priv fn evaluate(tx: std.sync.Shared<std.sync.Mutex<Transaction>>, code: str) ->
         if d.message == "Code cannot be empty." && !code.trim().is_empty() { return .Null }
         fail stopped(d, 0)
     } }
-    let intro = prologue()
+    let host = handle(code)
+    let intro = prologue(host)
     let roomy = limits()
     roomy.max_source_bytes = MAX_SOURCE + intro.len()
     let _ = ps.rt_set_limits(mut rt, roomy)
     ps.rt_set_bindings_json(mut rt, "{\"world\":{}}")
-    let _ = ps.abi_register_namespace(mut rt, HANDLE, 0, 0, 0, BLOOD_NAMESPACE)
+    let _ = ps.abi_register_namespace(mut rt, host, 0, 0, 0, BLOOD_NAMESPACE)
     for m in METHODS { ps.rt_register_host_fn(mut rt, "world.${m.0}", 0, HOST_SYNC, CALLBACK, 0) }
     let done = provide { Lookup, ps.InternalSecrets, ps.NoCodeStore, Bridge(tx) } { ps.rt_eval(mut rt, "$intro$code") }
     if !done.ok {
@@ -87,13 +88,20 @@ priv fn evaluate(tx: std.sync.Shared<std.sync.Mutex<Transaction>>, code: str) ->
     result
 }
 
+/// A global name the program never mentions, so it reads as unknown there and clashes with nothing.
+/// Its length never changes: `prologue` must take the same room for every program.
+priv fn handle(code: str) -> str {
+    for i in 10..99 { if !code.contains("$HANDLE$i") { return "$HANDLE$i" } }
+    "${HANDLE}99"
+}
+
 /// Hangs the host functions on the plain `world` object, on the program's own first line. Each
-/// `HANDLE.name()` answers with the global called `name` (see `Lookup`), so a program that
+/// `host.name()` answers with the global called `name` (see `Lookup`), so a program that
 /// declares its own `world` still works.
-priv fn prologue() -> str {
+priv fn prologue(host: str) -> str {
     let sets: str = ""
-    for m in METHODS { sets.push("w.${m.0}=$HANDLE.${m.0}();") }
-    "{const w=$HANDLE.world();$sets}"
+    for m in METHODS { sets.push("w.${m.0}=$host.${m.0}();") }
+    "{const w=$host.world();$sets}"
 }
 
 /// The program's failure, with first-line columns counted from the program's own start.
@@ -146,13 +154,20 @@ priv fn at_mark(text: str, at: u64, mark: str) -> bool {
     true
 }
 
-/// Answers `HANDLE.name()` with the global called `name`, by way of `valueOf`.
+priv fn is_method(name: str) -> bool {
+    for m in METHODS { if m.0 == name { return true } }
+    false
+}
+
+/// Answers `host.name()` with the global called `name`, by way of `valueOf`. A program that spells
+/// the hidden name with escapes gets nothing else out of it.
 priv layer Lookup(): ps.Host {
     fn call(_name: str, _args: Vec<ps.Value>) -> ps.Return { ps.Return.Fail { failure: ps.failure("HostFailure", "no host handler") } }
     fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
     fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
     fn resolve(_ns: str, path: Vec<str>) -> ps.Resolved {
-        let name = path[0].clone()
+        let name = if path.len() == 1 { path[0].clone() } else { "" }
+        if name != "world" && !is_method(name) { return .Missing { failure: ps.failure("ReferenceError", "No such host function.") } }
         .Bind { global: if name == "world" { name } else { "world.$name" }, member: "valueOf", leading: [] }
     }
     fn module(name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "module '$name' not found") } }

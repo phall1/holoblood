@@ -1,0 +1,2457 @@
+Regular expressions with their JavaScript meaning. The patterns went to PCRE, whose rules for case,
+sets, lone surrogates, captures in loops and lookbehind differ, so some matched wrongly without an
+error. `rx.blood` is a backtracking matcher for the JavaScript syntax with step limits.
+`unicode_props.blood` holds the property tables, generated from Unicode 17.
+Applies with the other patches: they use each other's helpers.
+
+diff --git a/src/builtin/regexp.blood b/src/builtin/regexp.blood
+index b7054f7..0ff345f 100644
+--- a/src/builtin/regexp.blood
++++ b/src/builtin/regexp.blood
+@@ -40,15 +40,12 @@ priv const BI_RE_CACHE_MAX_PAT_LEN: u64 = 2048u64
+ priv const BI_RE_CACHE_MAX_BYTES: u64 = 262_144u64
+ priv const BI_RE_CACHE_MIN_BYTES: u64 = 16_384u64
+ priv const BI_RE_COMPILE_FLAGS: u8 = BI_RE_FLAG_I | BI_RE_FLAG_M | BI_RE_FLAG_S | BI_RE_FLAG_U | BI_RE_FLAG_V
+-priv const BI_RE_MODE_FIND: u8 = 0u8
+-priv const BI_RE_MODE_CAP: u8 = 1u8
+ 
+ priv struct ReCacheEntry {
+     pattern: str,
+     flags: u8,
+-    mode: u8,
+     est_bytes: u64,
+-    matcher: regex.PcreMatcher,
++    matcher: Rx,
+ }
+ 
+ // -- RegExp getter selectors -------------------------------------------------------------
+@@ -164,6 +161,99 @@ priv fn bi_re_source_text(src: str) -> str {
+     out
+ }
+ 
++// The engine reads UTF-8, which cannot spell half of a surrogate pair, while a pattern without the
++// `u` flag matches the halves one by one. So a half `h` is spelled `BI_RE_HALVES + h - 0xD800` on
++// both sides: in every such pattern, and in the text (`bi_re_spell`) whenever it holds any.
++priv const BI_RE_HALVES: u32 = 0x10f800u32
++
++@inline
++priv fn bi_re_is_half(cp: u32) -> bool { cp >= 0xd800u32 && cp <= 0xdfffu32 }
++
++@inline
++priv fn bi_re_half(unit: u32) -> u32 { BI_RE_HALVES + (unit - 0xd800u32) }
++
++@inline
++priv fn bi_re_is_unicode(flags: u8) -> bool { (flags & (BI_RE_FLAG_U | BI_RE_FLAG_V)) != 0u8 }
++
++// Whether the text must be spelled out for a pattern with these flags.
++priv fn bi_re_has_halves(tbl: StrTable, id: u32, unicode: bool) -> bool {
++    if !str_entry_ok(tbl, id) || tbl.entries[id].is_ascii { return false }
++    if tbl.entries[id].has_lone_surrogates { return true }
++    if unicode { return false }
++    for u in tbl.entries[id].utf16 { if bi_re_is_half(u.to_u32()) { return true } }
++    false
++}
++
++// UTF-8 for string id with its lone halves spelled out, and those of every pair too when split.
++priv fn bi_re_spell(tbl: StrTable, id: u32, split: bool) -> str {
++    let units: Vec<u16> = Vec.new<u16>()
++    str_append_units_fast(tbl, id, mut units)
++    let out: Vec<u8> = Vec.with_capacity<u8>(units.len() * 2u64)
++    let i: u64 = 0u64
++    while i < units.len() {
++        let u: u32 = units[i].to_u32()
++        i += 1u64
++        if !bi_re_is_half(u) {
++            str_push_scalar(mut out, u)
++            continue
++        }
++        let lo: u32 = if u < 0xdc00u32 && i < units.len() { units[i].to_u32() } else { 0u32 }
++        if split || lo < 0xdc00u32 || lo > 0xdfffu32 {
++            str_push_scalar(mut out, bi_re_half(u))
++        } else {
++            str_push_scalar(mut out, 0x10000u32 + ((u & 1023u32) << 10u32) + (lo & 1023u32))
++            i += 1u64
++        }
++    }
++    std.text.from_utf8_lossy(out)
++}
++
++// The UTF-16 units that spelled-out bytes stand for.
++priv fn bi_re_unspell(d: [u8]) -> Vec<u16> {
++    let out: Vec<u16> = Vec.with_capacity<u16>(d.len())
++    let i: u64 = 0u64
++    while i < d.len() {
++        let (cp, w) = bi_re_scalar(d, i)
++        i += w
++        if cp >= BI_RE_HALVES {
++            out.push((cp - BI_RE_HALVES + 0xd800u32).to_u16())
++        } else if cp >= 0x10000u32 {
++            out.push((0xd800u32 + ((cp - 0x10000u32) >> 10u32)).to_u16())
++            out.push((0xdc00u32 + ((cp - 0x10000u32) & 1023u32)).to_u16())
++        } else {
++            out.push(cp.to_u16())
++        }
++    }
++    out
++}
++
++// The code point at i of valid UTF-8, and its width.
++priv fn bi_re_scalar(d: [u8], i: u64) -> (u32, u64) {
++    let b: u32 = d[i].to_u32()
++    let w: u64 = std.num.min(bi_web_utf8_width(d[i]), d.len() - i)
++    if w < 2u64 { return (b, 1u64) }
++    let cp: u32 = if w == 2u64 { b & 31u32 } else if w == 3u64 { b & 15u32 } else { b & 7u32 }
++    for k in 1..w { cp = (cp << 6u32) | (d[i + k].to_u32() & 63u32) }
++    (cp, w)
++}
++
++// A string for matched text, whether or not that text is spelled out.
++priv fn bi_re_text_id(mut vm: Vm, d: [u8], halves: bool) -> Option<u32> {
++    if halves { return vm_str_utf16_checked(mut vm, bi_re_unspell(d)) }
++    vm_str_alloc_checked(mut vm, std.text.from_utf8_lossy(d))
++}
++
++// The source text of a pattern.
++priv fn bi_re_pattern_text(tbl: StrTable, id: u32) -> str {
++    if str_is_well_formed(tbl, id) { str_get_utf8(tbl, id) } else { bi_re_spell(tbl, id, false) }
++}
++
++// A string for text made from bi_re_pattern_text of the same id.
++priv fn bi_re_spelled_slot(mut vm: Vm, id: u32, text: str) -> Slot {
++    if str_is_well_formed(vm.strs, id) { return bi_web_str_slot(mut vm, text) }
++    if bi_re_text_id(mut vm, text, true) is .Some(made) { val_str(made) } else { SLOT_UNDEF }
++}
++
+ // Emit one code point in PCRE escape form.
+ @overflow(wrap)
+ priv fn bi_re_emit_cp(mut out: str, cp: u32) {
+@@ -759,24 +849,6 @@ priv fn bi_re_scan_pattern(s: str, flags: u8, mut has_neg_u: bool) -> u64 {
+     bi_re_sat_add(bi_re_sat_add(bi_re_sat_add(BI_RE_BASE_BYTES, total_ops * BI_RE_OP_BYTES), extra), name_bytes)
+ }
+ 
+-priv fn bi_re_compiled_bytes(source: str, translated: str, flags: u8, m: regex.PcreMatcher) -> u64 {
+-    if source.contains("(?|") || source.contains("{,") {
+-        return std.u64.MAX
+-    }
+-    let neg_u: bool = false
+-    let total: u64 = bi_re_scan_pattern(translated, flags, mut neg_u)
+-    let _ = neg_u
+-    if total == std.u64.MAX { return std.u64.MAX }
+-    let raw_names: [str] = m.capture_names()
+-    let extra: u64 = 0u64
+-    let ni: u64 = 0u64
+-    while ni < raw_names.len() {
+-        extra = bi_re_clamp_extra(bi_re_sat_add(extra, bi_re_sat_add(BI_RE_CAP_NAME_BYTES, raw_names[ni].len())))
+-        ni = ni + 1u64
+-    }
+-    bi_re_sat_add(total, extra)
+-}
+-
+ // Translate a JavaScript pattern into PCRE syntax for the vendored engine.
+ priv fn bi_re_translate_pattern(pat: str, flags: u8) -> str {
+     if pat.len() == 0u64 { return "(?:)" }
+@@ -860,6 +932,7 @@ priv fn bi_re_cache_cap(vm: Vm) -> u64 {
+ priv fn bi_re_cache_clear(mut vm: Vm) {
+     vm.re_cache = Vec.new<ReCacheEntry>()
+     vm.re_cache_bytes = 0u64
++    vm.re_hay = bi_re_no_hay()
+ }
+ 
+ priv fn bi_re_cache_remove(mut vm: Vm, idx: u64) -> Option<ReCacheEntry> {
+@@ -899,7 +972,7 @@ priv fn bi_re_cache_has(vm: Vm, pattern: str, flags: u8) -> bool {
+ 
+ // Removes and returns the matching cached matcher (scanning from MRU tail), writing its estimated
+ // retained bytes into out_est.
+-priv fn bi_re_take_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, mut out_est: u64) -> Option<regex.PcreMatcher> {
++priv fn bi_re_take_cached(mut vm: Vm, pattern: str, flags: u8, mut out_est: u64) -> Option<Rx> {
+     if pattern.len() > BI_RE_CACHE_MAX_PAT_LEN { return .None }
+     let key_flags: u8 = flags & BI_RE_COMPILE_FLAGS
+     let n: u64 = vm.re_cache.len()
+@@ -907,7 +980,7 @@ priv fn bi_re_take_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, mut out
+     let i: u64 = n
+     while i > 0u64 {
+         i = i - 1u64
+-        if vm.re_cache[i].mode == mode && vm.re_cache[i].flags == key_flags && vm.re_cache[i].pattern == pattern {
++        if vm.re_cache[i].flags == key_flags && vm.re_cache[i].pattern == pattern {
+             found = i
+             break
+         }
+@@ -919,13 +992,13 @@ priv fn bi_re_take_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, mut out
+         .None => return .None,
+     }
+     out_est = entry.est_bytes
+-    let matcher: regex.PcreMatcher = move entry.matcher
++    let matcher: Rx = move entry.matcher
+     .Some(matcher)
+ }
+ 
+ // Inserts matcher at the MRU tail if it fits the per-VM cache limits, evicting any duplicate key
+ // and oldest entries (index 0) first.
+-priv fn bi_re_put_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, est_bytes: u64, move matcher: regex.PcreMatcher) {
++priv fn bi_re_put_cached(mut vm: Vm, pattern: str, flags: u8, est_bytes: u64, move matcher: Rx) {
+     if pattern.len() > BI_RE_CACHE_MAX_PAT_LEN { return }
+     let cap: u64 = bi_re_cache_cap(vm)
+     if cap == 0u64 { return }
+@@ -935,7 +1008,7 @@ priv fn bi_re_put_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, est_byte
+     let i: u64 = vm.re_cache.len()
+     while i > 0u64 {
+         i = i - 1u64
+-        if vm.re_cache[i].mode == mode && vm.re_cache[i].flags == key_flags && vm.re_cache[i].pattern == pattern {
++        if vm.re_cache[i].flags == key_flags && vm.re_cache[i].pattern == pattern {
+             let _ = bi_re_cache_remove(mut vm, i)
+             break
+         }
+@@ -954,62 +1027,31 @@ priv fn bi_re_put_cached(mut vm: Vm, pattern: str, flags: u8, mode: u8, est_byte
+     vm.re_cache.push(ReCacheEntry {
+         pattern: pattern.clone(),
+         flags: key_flags,
+-        mode: mode,
+         est_bytes: est_bytes,
+         matcher: move matcher,
+     })
+     vm.re_cache_bytes = vm.re_cache_bytes + est_bytes
+ }
+ 
+-// Compile a pattern through the JS translation, writing its estimated retained size when measure is
+-// true; None after a SyntaxError.
+-priv fn bi_re_compile_inner(mut vm: Vm, source: str, flags: u8, need_captures: bool, measure: bool, mut out_bytes: u64) -> Option<regex.PcreMatcher> {
+-    let translated: str = bi_re_translate_pattern(source, flags)
+-    let opts: regex.PcreOptions = regex.PcreOptions {
+-        case_insensitive: (flags & BI_RE_FLAG_I) != 0u8,
+-        multi_line: (flags & BI_RE_FLAG_M) != 0u8,
+-        dot_all: (flags & BI_RE_FLAG_S) != 0u8,
+-        crlf: false,
+-        need_captures: need_captures,
+-    }
+-    let built_opt: Option<regex.PcreMatcher> = try {
+-        .Some(regex.compile_pcre_with(translated, opts)?)
+-    } catch {
+-        regex.Refused { .. } => {
+-            let msg: str = bi_re_invalid_message(source, "the pattern is not valid in the PCRE engine")
+-            vm_throw_syntax(mut vm, msg)
++// Compile a pattern, writing its estimated retained size; None after a SyntaxError.
++priv fn bi_re_compile_inner(mut vm: Vm, source: str, flags: u8, mut out_bytes: u64) -> Option<Rx> {
++    match rx_compile(source, flags) {
++        .Ok(built) => {
++            out_bytes = rx_bytes(built)
++            .Some(built)
++        },
++        .Err(why) => {
++            vm_throw_syntax(mut vm, bi_re_invalid_message(source, why))
+             .None
+-        }
+-    }
+-    let built: regex.PcreMatcher = match built_opt {
+-        .Some(m) => m,
+-        .None => return .None,
+-    }
+-    if measure {
+-        out_bytes = bi_re_compiled_bytes(source, translated, flags, built)
++        },
+     }
+-    .Some(built)
+ }
+ 
+-// Checks out a cached matcher for (source, flags, need_captures) or compiles one; None after a
+-// SyntaxError. Callers return it via bi_re_put_cached before running any JS callback.
+-priv fn bi_re_acquire_src(mut vm: Vm, source: str, flags: u8, need_captures: bool, mut out_mode: u8, mut out_est: u64) -> Option<regex.PcreMatcher> {
+-    let eff_caps: bool = need_captures || !source.contains("(")
+-    let mode: u8 = if eff_caps { BI_RE_MODE_CAP } else { BI_RE_MODE_FIND }
+-    out_mode = mode
+-    let est: u64 = 0u64
+-    let hit: Option<regex.PcreMatcher> = bi_re_take_cached(mut vm, source, flags, mode, mut est)
+-    match hit {
+-        .Some(m) => {
+-            out_est = est
+-            return .Some(m)
+-        },
+-        .None => (),
+-    }
+-    let want_measure: bool = source.len() <= BI_RE_CACHE_MAX_PAT_LEN && bi_re_cache_cap(vm) > 0u64
+-    let built_opt: Option<regex.PcreMatcher> = bi_re_compile_inner(mut vm, source, flags, eff_caps, want_measure, mut est)
+-    out_est = if want_measure { est } else { std.u64.MAX }
+-    built_opt
++// Checks out a cached matcher for (source, flags) or compiles one; None after a SyntaxError. Callers
++// return it via bi_re_put_cached before running any JS callback.
++priv fn bi_re_acquire_src(mut vm: Vm, source: str, flags: u8, mut out_est: u64) -> Option<Rx> {
++    if bi_re_take_cached(mut vm, source, flags, mut out_est) is .Some(m) { return .Some(m) }
++    bi_re_compile_inner(mut vm, source, flags, mut out_est)
+ }
+ 
+ // Validates a RegExp literal (pattern and flags) at compile time; Some(msg) on SyntaxError.
+@@ -1027,39 +1069,10 @@ priv fn bi_re_validate_literal(source: str, raw_flags: str) -> Option<str> {
+     if (flags & BI_RE_FLAG_U) != 0u8 && (flags & BI_RE_FLAG_V) != 0u8 {
+         return .Some("Invalid regular expression flag")
+     }
+-    let translated: str = bi_re_translate_pattern(source, flags)
+-    let opts: regex.PcreOptions = regex.PcreOptions {
+-        case_insensitive: (flags & BI_RE_FLAG_I) != 0u8,
+-        multi_line: (flags & BI_RE_FLAG_M) != 0u8,
+-        dot_all: (flags & BI_RE_FLAG_S) != 0u8,
+-        crlf: false,
+-        need_captures: true,
+-    }
+-    try {
+-        let _ = regex.compile_pcre_with(translated, opts)?
+-        .None
+-    } catch {
+-        regex.Refused { why, .. } => .Some(bi_re_invalid_message(source, bi_re_literal_reason(why))),
+-    }
+-}
+-
+-priv fn bi_re_literal_reason(why: str) -> str {
+-    if why == "a group needs `)`" { return "Unterminated group" }
+-    if why == "an unmatched `)`" { return "Unmatched ')'" }
+-    if why == "a repetition has nothing before it to repeat"
+-        || why == "a repetition bound has nothing before it to repeat"
+-        || why == "quantifier does not follow a repeatable item" {
+-        return "Nothing to repeat"
+-    }
+-    if why == "duplicate capture group name" { return "Duplicate capture group name" }
+-    if why == "a capture group name needs `>`"
+-        || why == "a capture group name may not be empty"
+-        || why == "a capture group name must match [A-Za-z_][A-Za-z0-9_]*" {
+-        return "Invalid capture group name"
++    match rx_compile(source, flags) {
++        .Ok(_) => .None,
++        .Err(why) => .Some(bi_re_invalid_message(source, why)),
+     }
+-    if why == "an unknown group prefix is refused" { return "Invalid group" }
+-    if why.contains("character class") && why.contains("]") { return "Unterminated character class" }
+-    "the pattern is not valid in the PCRE engine"
+ }
+ 
+ // Allocate a RegExp after validating its pattern; None after a SyntaxError or limit violation.
+@@ -1073,17 +1086,11 @@ priv fn bi_re_new(mut vm: Vm, pat_id: u32, flags: u8) -> Option<Slot> {
+     let obj_ok: bool = vm_check_obj_limit(mut vm)
+     vm.stack.truncate(pat_mark)
+     if !obj_ok { return .None }
+-    let source: str = str_get_utf8(vm.strs, pat_id)
++    let source: str = bi_re_pattern_text(vm.strs, pat_id)
+     if !bi_re_cache_has(vm, source, flags) {
+-        let want_measure: bool = source.len() <= BI_RE_CACHE_MAX_PAT_LEN && bi_re_cache_cap(vm) > 0u64
+         let est: u64 = 0u64
+-        let built: regex.PcreMatcher = match bi_re_compile_inner(mut vm, source, flags, true, want_measure, mut est) {
+-            .Some(m) => m,
+-            .None => return .None,
+-        }
+-        if want_measure {
+-            bi_re_put_cached(mut vm, source, flags, BI_RE_MODE_CAP, est, move built)
+-        }
++        let built: Rx = match bi_re_compile_inner(mut vm, source, flags, mut est) { .Some(m) => m, .None => return .None }
++        bi_re_put_cached(mut vm, source, flags, est, move built)
+     }
+     let proto: i32 = vm.protos.regexp_proto.to_i32()
+     let id: u32 = heap_alloc_regexp(mut vm.heap, proto, pat_id, flags)
+@@ -1121,15 +1128,69 @@ priv struct BiReMatch {
+     end: u64,
+ }
+ 
++// A place in a non-ASCII text known both ways, so a walk over many matches is linear, and whether
++// the text is spelled out in halves (`bi_re_spell`), each of which is one unit.
++@derive(Copy)
++priv struct BiReSpot {
++    unit: u64,
++    byte: u64,
++    halves: bool,
++}
++
++// The text the last match ran on: its spelling when that was needed, and the last spot in it.
++priv struct BiReHay {
++    id: u32,
++    units: u64,
++    unicode: bool,
++    text: str,
++    spot: BiReSpot,
++}
++
++priv const BI_RE_NO_HAY: u32 = 0xffff_ffffu32
++
++priv fn bi_re_no_hay() -> BiReHay {
++    BiReHay { id: BI_RE_NO_HAY, units: 0u64, unicode: false, text: "", spot: BiReSpot { unit: 0u64, byte: 0u64, halves: false } }
++}
++
++// Makes vm.re_hay describe string id for a pattern with these flags.
++priv fn bi_re_load_hay(mut vm: Vm, id: u32, flags: u8) {
++    let units: u64 = str_len_utf16(vm.strs, id)
++    let unicode: bool = bi_re_is_unicode(flags)
++    if vm.re_hay.id == id && vm.re_hay.units == units && vm.re_hay.unicode == unicode { return }
++    let halves: bool = bi_re_has_halves(vm.strs, id, unicode)
++    vm.re_hay = BiReHay {
++        id,
++        units,
++        unicode,
++        text: if halves { bi_re_spell(vm.strs, id, !unicode) } else { "" },
++        spot: BiReSpot { unit: 0u64, byte: 0u64, halves },
++    }
++}
++
++// The text of string id for a pattern with these flags, and whether it is spelled out.
++priv fn bi_re_hay_text(tbl: StrTable, id: u32, flags: u8) -> (str, bool) {
++    let unicode: bool = bi_re_is_unicode(flags)
++    if bi_re_has_halves(tbl, id, unicode) { return (bi_re_spell(tbl, id, !unicode), true) }
++    (str_get_utf8(tbl, id), false)
++}
++
++// How many UTF-16 units the character of width w at i counts.
++@inline
++priv fn bi_re_units_at(hay: [u8], i: u64, w: u64, halves: bool) -> u64 {
++    if w != 4u64 { return 1u64 }
++    if halves && hay[i] == 0xf4u8 && i + 2u64 < hay.len() && hay[i + 1u64] == 0x8fu8 && hay[i + 2u64] >= 0xa0u8 { return 1u64 }
++    2u64
++}
++
+ // Byte offset of UTF-16 index target in valid UTF-8 bytes, plus whether target landed inside a
+ // 4-byte surrogate pair without the u/v flag (snaps back to the lead byte when full_unicode is set).
+ @overflow(wrap)
+-priv fn bi_re_u16_to_byte(hay: [u8], target: u64, full_unicode: bool) -> (u64, bool) {
+-    let units: u64 = 0u64
+-    let i: u64 = 0u64
++priv fn bi_re_u16_to_byte(hay: [u8], target: u64, full_unicode: bool, mut spot: BiReSpot) -> (u64, bool) {
++    let units: u64 = if spot.unit <= target { spot.unit } else { 0u64 }
++    let i: u64 = if spot.unit <= target { spot.byte } else { 0u64 }
+     while i < hay.len() && units < target {
+         let w: u64 = bi_web_utf8_width(hay[i])
+-        let add: u64 = if w == 4u64 { 2u64 } else { 1u64 }
++        let add: u64 = bi_re_units_at(hay, i, w, spot.halves)
+         if units + add > target {
+             if full_unicode { return (i, false) }
+             let next: u64 = if i + w > hay.len() { hay.len() } else { i + w }
+@@ -1138,22 +1199,33 @@ priv fn bi_re_u16_to_byte(hay: [u8], target: u64, full_unicode: bool) -> (u64, b
+         units = units + add
+         i = if i + w > hay.len() { hay.len() } else { i + w }
+     }
++    spot.unit = units
++    spot.byte = i
+     (i, false)
+ }
+ 
+ // UTF-16 index of byte offset target in valid UTF-8 bytes.
+ @overflow(wrap)
+-priv fn bi_re_byte_to_u16(hay: [u8], target: u64) -> u64 {
+-    let units: u64 = 0u64
+-    let i: u64 = 0u64
++priv fn bi_re_byte_to_u16(hay: [u8], target: u64, mut spot: BiReSpot) -> u64 {
++    let units: u64 = if spot.byte <= target { spot.unit } else { 0u64 }
++    let i: u64 = if spot.byte <= target { spot.byte } else { 0u64 }
+     while i < hay.len() && i < target {
+         let w: u64 = bi_web_utf8_width(hay[i])
+-        units = units + (if w == 4u64 { 2u64 } else { 1u64 })
++        units = units + bi_re_units_at(hay, i, w, spot.halves)
+         i = i + w
+     }
++    spot.unit = units
++    spot.byte = i
+     units
+ }
+ 
++// Whether group g + 1 is the one its name stands for: of several with one name, the one that matched.
++priv fn bi_re_names_group(hit: BiReRawHit, g: u64) -> bool {
++    if hit.caps[g + 1u64] is .Some(_) { return true }
++    for k in 0u64..hit.names.len() { if k != g && hit.names[k] == hit.names[g] && (k < g || hit.caps[k + 1u64] is .Some(_)) { return false } }
++    true
++}
++
+ priv struct BiReRawHit {
+     caps: Vec<Option<str>>,
+     u16_spans: Vec<Option<(u64, u64)>>,
+@@ -1162,30 +1234,20 @@ priv struct BiReRawHit {
+     end_units: u64,
+ }
+ 
+-priv fn bi_re_run_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64, want_indices: bool) -> Option<BiReRawHit> fails { regex.MatchLimitExceeded } {
++priv fn bi_re_run_bytes(m: Rx, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64, want_indices: bool, mut spot: BiReSpot) -> Option<BiReRawHit> fails { regex.MatchLimitExceeded } {
+     let sticky: bool = (flags & BI_RE_FLAG_Y) != 0u8
+     let start_byte: u64 = if is_ascii {
+         start_u16
+     } else {
+         let full_unicode: bool = (flags & (BI_RE_FLAG_U | BI_RE_FLAG_V)) != 0u8
+-        let (sb, mid) = bi_re_u16_to_byte(hay, start_u16, full_unicode)
++        let (sb, mid) = bi_re_u16_to_byte(hay, start_u16, full_unicode, mut spot)
+         if mid && sticky { return .None }
+         sb
+     }
+     if start_byte > hay.len() { return .None }
+-    let caps: Vec<Option<regex.Span>> = match m.captures_at(hay, start_byte) {
+-        .Some(v) => v,
+-        .None => {
+-            let _ = m.try_find_at(hay, start_byte)?
+-            return .None
+-        },
+-    }
+-    if caps.len() == 0u64 { return .None }
+-    let first: regex.Span = match caps[0] {
+-        .Some(sp) => sp,
+-        .None => return .None,
+-    }
+-    if sticky && first.lo != start_byte { return .None }
++    let work: RxWork = rx_work()
++    let first: regex.Span = match rx_find(m, hay, start_byte, sticky, mut work)? { .Some(sp) => sp, .None => return .None }
++    let caps: Vec<Option<regex.Span>> = rx_groups(m, work)
+     let cap_strs: Vec<Option<str>> = Vec.with_capacity(caps.len())
+     let u16_spans: Vec<Option<(u64, u64)>> = if want_indices { Vec.with_capacity(caps.len()) } else { Vec.new() }
+     let i: u64 = 0u64
+@@ -1196,8 +1258,8 @@ priv fn bi_re_run_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bo
+                 let sl: u64 = if sp.lo > se { se } else { sp.lo }
+                 cap_strs.push(.Some(std.text.from_utf8_lossy(hay[sl..se])))
+                 if want_indices {
+-                    let lo_u: u64 = if is_ascii { sl } else { bi_re_byte_to_u16(hay, sl) }
+-                    let hi_u: u64 = if is_ascii { se } else { bi_re_byte_to_u16(hay, se) }
++                    let lo_u: u64 = if is_ascii { sl } else { bi_re_byte_to_u16(hay, sl, mut spot) }
++                    let hi_u: u64 = if is_ascii { se } else { bi_re_byte_to_u16(hay, se, mut spot) }
+                     u16_spans.push(.Some((lo_u, hi_u)))
+                 }
+             },
+@@ -1208,9 +1270,9 @@ priv fn bi_re_run_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bo
+         }
+         i = i + 1u64
+     }
+-    let start_units: u64 = if is_ascii { first.lo } else { bi_re_byte_to_u16(hay, first.lo) }
+-    let end_units: u64 = if is_ascii { first.hi } else { bi_re_byte_to_u16(hay, first.hi) }
+-    let raw_names: [str] = m.capture_names()
++    let start_units: u64 = if is_ascii { first.lo } else { bi_re_byte_to_u16(hay, first.lo, mut spot) }
++    let end_units: u64 = if is_ascii { first.hi } else { bi_re_byte_to_u16(hay, first.hi, mut spot) }
++    let raw_names: [str] = m.names
+     let has_named: bool = false
+     let ng: u64 = 0u64
+     while ng < raw_names.len() {
+@@ -1231,23 +1293,20 @@ priv fn bi_re_run_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bo
+     .Some(BiReRawHit { caps: cap_strs, u16_spans, names, start_units, end_units })
+ }
+ 
+-priv fn bi_re_test_bytes(m: regex.PcreMatcher, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64) -> Option<u64> fails { regex.MatchLimitExceeded } {
++priv fn bi_re_test_bytes(m: Rx, flags: u8, hay: [u8], is_ascii: bool, start_u16: u64, mut spot: BiReSpot) -> Option<u64> fails { regex.MatchLimitExceeded } {
+     let sticky: bool = (flags & BI_RE_FLAG_Y) != 0u8
+     let start_byte: u64 = if is_ascii {
+         start_u16
+     } else {
+         let full_unicode: bool = (flags & (BI_RE_FLAG_U | BI_RE_FLAG_V)) != 0u8
+-        let (sb, mid) = bi_re_u16_to_byte(hay, start_u16, full_unicode)
++        let (sb, mid) = bi_re_u16_to_byte(hay, start_u16, full_unicode, mut spot)
+         if mid && sticky { return .None }
+         sb
+     }
+     if start_byte > hay.len() { return .None }
+-    let sp: regex.Span = match m.try_find_at(hay, start_byte)? {
+-        .Some(v) => v,
+-        .None => return .None,
+-    }
+-    if sticky && sp.lo != start_byte { return .None }
+-    if is_ascii { .Some(sp.hi) } else { .Some(bi_re_byte_to_u16(hay, sp.hi)) }
++    let work: RxWork = rx_work()
++    let sp: regex.Span = match rx_find(m, hay, start_byte, sticky, mut work)? { .Some(v) => v, .None => return .None }
++    if is_ascii { .Some(sp.hi) } else { .Some(bi_re_byte_to_u16(hay, sp.hi, mut spot)) }
+ }
+ 
+ priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -> Option<u64> fails { regex.MatchLimitExceeded } {
+@@ -1256,30 +1315,36 @@ priv fn bi_re_test_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64) -
+     let pat_id: u32 = vm.heap.regexps[pidx].pattern
+     let flags: u8 = vm.heap.regexps[pidx].flags
+     if start_u16 > str_len_utf16(vm.strs, hay_id) { return .None }
+-    let source: str = str_get_utf8(vm.strs, pat_id)
+-    let mode: u8 = BI_RE_MODE_CAP
++    let source: str = bi_re_pattern_text(vm.strs, pat_id)
+     let est: u64 = std.u64.MAX
+-    let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) {
++    let m: Rx = match bi_re_acquire_src(mut vm, source, flags, mut est) {
+         .Some(v) => v,
+         .None => return .None,
+     }
++    bi_re_load_hay(mut vm, hay_id, flags)
++    let spot: BiReSpot = vm.re_hay.spot
+     let res: Option<u64> = if !str_entry_ok(vm.strs, hay_id) {
+         let empty: [u8; 0] = []
+-        bi_re_test_bytes(m, flags, empty, true, start_u16)?
++        bi_re_test_bytes(m, flags, empty, true, start_u16, mut spot)?
+     } else {
+         let g: u32 = str_grow_buf(vm.strs, hay_id)
+         if g == STR_NO_GROW {
+             let is_ascii: bool = vm.strs.entries[hay_id].is_ascii
+-            let hay_d: [u8] = vm.strs.entries[hay_id].utf8
+-            bi_re_test_bytes(m, flags, hay_d, is_ascii, start_u16)?
++            if spot.halves {
++                bi_re_test_bytes(m, flags, vm.re_hay.text, false, start_u16, mut spot)?
++            } else {
++                let hay_d: [u8] = vm.strs.entries[hay_id].utf8
++                bi_re_test_bytes(m, flags, hay_d, is_ascii, start_u16, mut spot)?
++            }
+         } else {
+             let off: u64 = str_grow_off(vm.strs, hay_id)
+             let end: u64 = off + str_grow_len(vm.strs, hay_id)
+             let hay_d: [u8] = vm.strs.grow_bufs[g.to_u64()].view_range(off, end)
+-            bi_re_test_bytes(m, flags, hay_d, true, start_u16)?
++            bi_re_test_bytes(m, flags, hay_d, true, start_u16, mut spot)?
+         }
+     }
+-    bi_re_put_cached(mut vm, source, flags, mode, est, move m)
++    vm.re_hay.spot = spot
++    bi_re_put_cached(mut vm, source, flags, est, move m)
+     res
+ }
+ 
+@@ -1291,31 +1356,38 @@ priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64)
+     let flags: u8 = vm.heap.regexps[pidx].flags
+     let total: u64 = str_len_utf16(vm.strs, hay_id)
+     if start_u16 > total { return .None }
+-    let source: str = str_get_utf8(vm.strs, pat_id)
+-    let mode: u8 = BI_RE_MODE_CAP
++    let source: str = bi_re_pattern_text(vm.strs, pat_id)
+     let est: u64 = std.u64.MAX
+-    let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) {
++    let m: Rx = match bi_re_acquire_src(mut vm, source, flags, mut est) {
+         .Some(v) => v,
+         .None => return .None,
+     }
+     let want_indices: bool = (flags & BI_RE_FLAG_D) != 0u8
++    bi_re_load_hay(mut vm, hay_id, flags)
++    let spot: BiReSpot = vm.re_hay.spot
+     let raw_hit_opt: Option<BiReRawHit> = if !str_entry_ok(vm.strs, hay_id) {
+         let empty: [u8; 0] = []
+-        bi_re_run_bytes(m, flags, empty, true, start_u16, want_indices)?
++        bi_re_run_bytes(m, flags, empty, true, start_u16, want_indices, mut spot)?
+     } else {
+         let g: u32 = str_grow_buf(vm.strs, hay_id)
+         if g == STR_NO_GROW {
+             let is_ascii: bool = vm.strs.entries[hay_id].is_ascii
+-            let hay_d: [u8] = vm.strs.entries[hay_id].utf8
+-            bi_re_run_bytes(m, flags, hay_d, is_ascii, start_u16, want_indices)?
++            if spot.halves {
++                bi_re_run_bytes(m, flags, vm.re_hay.text, false, start_u16, want_indices, mut spot)?
++            } else {
++                let hay_d: [u8] = vm.strs.entries[hay_id].utf8
++                bi_re_run_bytes(m, flags, hay_d, is_ascii, start_u16, want_indices, mut spot)?
++            }
+         } else {
+             let off: u64 = str_grow_off(vm.strs, hay_id)
+             let end: u64 = off + str_grow_len(vm.strs, hay_id)
+             let hay_d: [u8] = vm.strs.grow_bufs[g.to_u64()].view_range(off, end)
+-            bi_re_run_bytes(m, flags, hay_d, true, start_u16, want_indices)?
++            bi_re_run_bytes(m, flags, hay_d, true, start_u16, want_indices, mut spot)?
+         }
+     }
+-    bi_re_put_cached(mut vm, source, flags, mode, est, move m)
++    let halves: bool = spot.halves
++    vm.re_hay.spot = spot
++    bi_re_put_cached(mut vm, source, flags, est, move m)
+     let hit: BiReRawHit = match raw_hit_opt {
+         .Some(v) => v,
+         .None => return .None,
+@@ -1330,7 +1402,7 @@ priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64)
+     while i < hit.caps.len() {
+         match hit.caps[i] {
+             .Some(text) => {
+-                let sid: u32 = match vm_str_alloc_checked(mut vm, text) { .Some(v) => v, .None => { vm.stack.truncate(root_mark); return .None } }
++                let sid: u32 = match bi_re_text_id(mut vm, text, halves) { .Some(v) => v, .None => { vm.stack.truncate(root_mark); return .None } }
+                 vm.heap.arrays[ap].push(val_str(sid))
+             },
+             .None => {
+@@ -1346,14 +1418,14 @@ priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64)
+         vm.stack.push(val_obj(groups))
+         let g: u64 = 0u64
+         while g < hit.names.len() {
+-            if hit.names[g].len() > 0u64 {
++            if hit.names[g].len() > 0u64 && bi_re_names_group(hit, g) {
+                 let key: u32 = match vm_intern_key(mut vm, hit.names[g]) { .Some(v) => v, .None => { vm.stack.truncate(root_mark); return .None } }
+                 let key_mark: u64 = vm.stack.len()
+                 vm.stack.push(val_str(key))
+                 let gv: Slot = if g + 1u64 < hit.caps.len() {
+                     match hit.caps[g + 1u64] {
+                         .Some(text) => {
+-                            let sid: u32 = match vm_str_alloc_checked(mut vm, text) { .Some(v) => v, .None => { vm.stack.truncate(root_mark); return .None } }
++                            let sid: u32 = match bi_re_text_id(mut vm, text, halves) { .Some(v) => v, .None => { vm.stack.truncate(root_mark); return .None } }
+                             val_str(sid)
+                         },
+                         .None => SLOT_UNDEF,
+@@ -1396,7 +1468,7 @@ priv fn bi_re_match_at(mut vm: Vm, re_obj_id: u32, hay_id: u32, start_u16: u64)
+             vm.stack.push(val_obj(idx_groups))
+             let gi: u64 = 0u64
+             while gi < hit.names.len() {
+-                if hit.names[gi].len() > 0u64 {
++                if hit.names[gi].len() > 0u64 && bi_re_names_group(hit, gi) {
+                     let key: u32 = match vm_intern_key(mut vm, hit.names[gi]) { .Some(v) => v, .None => { vm.stack.truncate(root_mark); return .None } }
+                     if gi + 1u64 < hit.u16_spans.len() {
+                         match hit.u16_spans[gi + 1u64] {
+@@ -1558,13 +1630,13 @@ priv fn bi_re_proto_string(mut vm: Vm, this_val: Slot) -> Slot {
+     let pidx: u64 = bi_re_payload(vm, oid)
+     let pat_id: u32 = vm.heap.regexps[pidx].pattern
+     let flags: u8 = vm.heap.regexps[pidx].flags
+-    let source: str = bi_re_source_text(str_get_utf8(vm.strs, pat_id))
++    let source: str = bi_re_source_text(bi_re_pattern_text(vm.strs, pat_id))
+     let text: str = std.text.with_capacity(source.len() + 4u64)
+     text.push("/")
+     text.push(source)
+     text.push("/")
+     text.push(bi_re_flags_text(flags))
+-    bi_web_str_slot(mut vm, text)
++    bi_re_spelled_slot(mut vm, pat_id, text)
+ }
+ 
+ // RegExp accessor for source and flags.
+@@ -1582,8 +1654,7 @@ priv fn bi_re_getter(mut vm: Vm, which: u64, this_val: Slot) -> Slot {
+     let pat_id: u32 = vm.heap.regexps[pidx].pattern
+     let flags: u8 = vm.heap.regexps[pidx].flags
+     if which == BI_RE_ID_SOURCE {
+-        let text: str = bi_re_source_text(str_get_utf8(vm.strs, pat_id))
+-        return bi_web_str_slot(mut vm, text)
++        return bi_re_spelled_slot(mut vm, pat_id, bi_re_source_text(bi_re_pattern_text(vm.strs, pat_id)))
+     }
+     bi_web_str_slot(mut vm, bi_re_flags_text(flags))
+ }
+@@ -1625,13 +1696,13 @@ priv fn bi_re_escape(mut vm: Vm, args: Vec<Slot>) -> Slot {
+         vm_throw_type(mut vm, "RegExp.escape expects a string")
+         return SLOT_UNDEF
+     }
+-    let text: str = str_get_utf8(vm.strs, val_as_id(s))
++    let text: str = bi_re_pattern_text(vm.strs, val_as_id(s))
+     let out: str = std.text.with_capacity(text.len() + 4u64)
+     let i: u64 = 0u64
+     while i < text.len() {
+         let b: u8 = text.byte(i)
+         let syntax: bool = b == 94u8 || b == 36u8 || b == 92u8 || b == 46u8 || b == 42u8 || b == 43u8 || b == 63u8 || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8 || b == 123u8 || b == 125u8 || b == 124u8 || b == 47u8
+-        let punctuation: bool = b == 44u8 || b == 45u8 || b == 61u8 || b == 60u8 || b == 62u8 || b == 35u8 || b == 64u8 || b == 126u8 || b == 95u8 || b == 38u8 || b == 33u8 || b == 37u8 || b == 58u8 || b == 59u8 || b == 96u8 || b == 39u8 || b == 34u8
++        let punctuation: bool = b == 44u8 || b == 45u8 || b == 61u8 || b == 60u8 || b == 62u8 || b == 35u8 || b == 64u8 || b == 126u8 || b == 38u8 || b == 33u8 || b == 37u8 || b == 58u8 || b == 59u8 || b == 96u8 || b == 39u8 || b == 34u8
+         let leading: bool = i == 0u64 && (bi_web_is_digit(b) || bi_web_is_alpha(b))
+         if syntax && b < 128u8 {
+             out.push_byte(92u8)
+@@ -1643,6 +1714,25 @@ priv fn bi_re_escape(mut vm: Vm, args: Vec<Slot>) -> Slot {
+             out.push_byte(bi_web_hex_lower(b >> 4u8) & 127u8)
+             out.push_byte(bi_web_hex_lower(b & 15u8) & 127u8)
+             i = i + 1u64
++        } else if b >= 9u8 && b <= 13u8 {
++            out.push_byte(92u8)
++            out.push_byte("tnvfr".byte(b.to_u64() - 9u64))
++            i += 1u64
++        } else if b == 32u8 {
++            out.push("\\x20")
++            i += 1u64
++        } else if b >= 128u8 {
++            let (cp, w) = bi_re_scalar(text, i)
++            let unit: u32 = if cp >= BI_RE_HALVES { cp - BI_RE_HALVES + 0xd800u32 } else { cp }
++            if unit == 0xa0u32 {
++                out.push("\\xa0")
++            } else if bi_re_is_half(unit) || (unit < 0x10000u32 && str_is_js_whitespace(unit.to_u16())) {
++                out.push("\\u")
++                for k in 0u32..4u32 { out.push_byte(bi_web_hex_lower(((unit >> (12u32 - 4u32 * k)) & 15u32).to_u8()) & 127u8) }
++            } else {
++                let _: u64 = bi_re_copy_scalar(text, i, mut out)
++            }
++            i += w
+         } else {
+             i = bi_re_copy_scalar(text, i, mut out)
+         }
+diff --git a/src/builtin/rx.blood b/src/builtin/rx.blood
+new file mode 100644
+index 0000000..e8bd4c7
+--- /dev/null
++++ b/src/builtin/rx.blood
+@@ -0,0 +1,1346 @@
++namespace ps
++
++// Regular expressions as ECMAScript defines them.
++//
++// PCRE, which this package used before, is a different language: it keeps what a group matched in an
++// earlier turn of a loop, fails on a group that has not matched yet, reads a lookbehind forwards and
++// folds case by other rules, so a program got another answer without an error. Here a pattern is
++// parsed by the JavaScript grammar (Annex B when neither u nor v is given), turned into a list of
++// steps and run by backtracking over the UTF-8 text. The text spells a surrogate half as one
++// character (`bi_re_spell`), so a step is always one character.
++
++priv const RX_NONE: u32 = 0xffff_ffffu32
++priv const RX_FOREVER: u32 = 0xffff_ffffu32
++// How deep groups and classes may nest: each level is a few calls of the parser and the compiler.
++priv const RX_MAX_DEPTH: u32 = 250u32
++// Steps one search may take, plus some for each byte of text, and choices it may keep.
++priv const RX_MAX_STEPS: u64 = 200_000_000u64
++priv const RX_STEPS_PER_BYTE: u64 = 64u64
++priv const RX_MAX_BACK: u64 = 2_000_000u64
++priv const RX_UNSET: u64 = 0xffff_ffff_ffff_ffffu64
++
++// Kinds of node, and of step where a comment gives one.
++priv const RX_CHAR: u8 = 0u8 // a: the character
++priv const RX_SET: u8 = 1u8 // a: the set
++priv const RX_SEQ: u8 = 2u8
++priv const RX_ALT: u8 = 3u8 // step: try the next step, then a
++priv const RX_GROUP: u8 = 4u8 // a: its number, or 0; step: store the place in slot a
++priv const RX_LOOK: u8 = 5u8 // a: 1 when negative; step: a is where to go on, b 1 when negative
++priv const RX_REPEAT: u8 = 6u8 // step: a is the way out, b the first of two slots
++priv const RX_FIRST: u8 = 7u8
++priv const RX_LAST: u8 = 8u8
++priv const RX_WORD: u8 = 9u8 // a: 1 when negative, b: the set of word characters
++priv const RX_BACKREF: u8 = 10u8 // a: which list of groups
++// Steps only.
++priv const RX_RUN: u8 = 11u8 // the next step repeated, which matches one character
++priv const RX_LOOP_START: u8 = 12u8
++priv const RX_LOOP_END: u8 = 13u8 // a: the RX_REPEAT step
++priv const RX_LOOK_END: u8 = 14u8
++priv const RX_JUMP: u8 = 15u8
++priv const RX_MATCH: u8 = 16u8
++
++@derive(Copy)
++priv struct RxNode {
++    kind: u8,
++    // Lazy for a repeat, multiline for RX_FIRST and RX_LAST, behind for RX_LOOK, case for RX_BACKREF.
++    flag: bool,
++    a: u32,
++    b: u32,
++    min: u32,
++    max: u32,
++    kid: u32,
++    next: u32,
++}
++
++@derive(Copy)
++priv struct RxStep {
++    kind: u8,
++    flag: bool,
++    // Whether it reads towards the start of the text, as inside a lookbehind.
++    back: bool,
++    a: u32,
++    b: u32,
++    // The slots of the groups inside a repeat, from c to before d.
++    c: u32,
++    d: u32,
++    min: u32,
++    max: u32,
++}
++
++priv struct RxSet {
++    // The ASCII members, a bit each.
++    low: u64,
++    high: u64,
++    // The whole set, with surrogate halves as the text spells them.
++    spans: Vec<u64>,
++}
++
++// A compiled pattern.
++priv struct Rx {
++    steps: Vec<RxStep>,
++    sets: Vec<RxSet>,
++    // The groups each backreference may mean.
++    refs: Vec<Vec<u32>>,
++    folds: Vec<u64>,
++    // The name of each group from 1 on, or "".
++    names: Vec<str>,
++    slots: u64,
++    // Whether a match starts with one of these bytes.
++    starts: Vec<bool>,
++    has_starts: bool,
++}
++
++@derive(Copy)
++priv struct RxBack {
++    // RX_ALT, RX_GROUP (put a slot back), RX_RUN or RX_LOOK.
++    kind: u8,
++    at: u32,
++    pos: u64,
++    more: u64,
++}
++
++// The working memory of a search, and after a match its slots: two for each group.
++priv struct RxWork {
++    slots: Vec<u64>,
++    back: Vec<RxBack>,
++    steps: u64,
++}
++
++priv fn rx_work() -> RxWork { RxWork { slots: Vec.new<u64>(), back: Vec.new<RxBack>(), steps: 0u64 } }
++
++// The memory a compiled pattern holds, about.
++priv fn rx_bytes(rx: Rx) -> u64 {
++    let n: u64 = 1_024u64 + rx.steps.len() * 32u64 + rx.folds.len() * 8u64
++    for s in rx.sets { n += 64u64 + s.spans.len() * 8u64 }
++    for s in rx.names { n += 32u64 + s.len() }
++    n
++}
++
++// -- reading a pattern --------------------------------------------------------------------------
++
++priv struct RxReader {
++    // The characters: surrogate halves as they are, and without u or v every half by itself.
++    src: Vec<u32>,
++    at: u64,
++    unicode: bool,
++    sets_mode: bool,
++    ignore_case: bool,
++    multiline: bool,
++    dot_all: bool,
++    nodes: Vec<RxNode>,
++    sets: Vec<RxSet>,
++    groups: u32,
++    total: u32,
++    has_names: bool,
++    names: Vec<str>,
++    // For each named group and for the place being read: which alternative of which choice.
++    named_at: Vec<Vec<u64>>,
++    path: Vec<u64>,
++    choices: u64,
++    refs: Vec<Vec<u32>>,
++    // Named references, looked up at the end: the list and the name.
++    wanted: Vec<(u64, str)>,
++    folds: Vec<u64>,
++    depth: u32,
++    error: str,
++}
++
++// The members of a class: its characters, and under v strings too.
++priv struct RxMembers {
++    spans: Vec<u64>,
++    words: Vec<Vec<u32>>,
++    // The one character this is, or RX_NONE.
++    single: u32,
++}
++
++priv fn rx_members(spans: Vec<u64>) -> RxMembers { RxMembers { spans: spans.clone(), words: Vec.new<Vec<u32>>(), single: RX_NONE } }
++
++priv fn rx_fail(mut p: RxReader, why: str) {
++    if p.error.len() == 0u64 { p.error = why.clone() }
++    p.at = p.src.len()
++}
++
++@inline
++priv fn rx_peek(p: RxReader, ahead: u64) -> u32 { if p.at + ahead < p.src.len() { p.src[p.at + ahead] } else { RX_NONE } }
++
++priv fn rx_take(mut p: RxReader, c: u32) -> bool {
++    if rx_peek(p, 0u64) != c { return false }
++    p.at += 1u64
++    true
++}
++
++@inline
++priv fn rx_is_digit(c: u32) -> bool { c >= 48u32 && c <= 57u32 }
++
++@inline
++priv fn rx_is_letter(c: u32) -> bool { (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) }
++
++priv fn rx_is_one_of(c: u32, list: str) -> bool { c < 128u32 && bi_web_find_byte(list, c.to_u8(), 0u64) >= 0i64 }
++
++priv fn rx_node(mut p: RxReader, kind: u8, a: u32) -> u32 {
++    p.nodes.push(RxNode { kind, flag: false, a, b: 0u32, min: 0u32, max: 0u32, kid: RX_NONE, next: RX_NONE })
++    (p.nodes.len() - 1u64).to_u32()
++}
++
++priv fn rx_folds(mut p: RxReader) {
++    if p.folds.len() == 0u64 { p.folds = uni_folds(p.unicode) }
++}
++
++// The characters of a pattern text.
++priv fn rx_chars(source: str, unicode: bool) -> Vec<u32> {
++    let d: [u8] = source
++    let out: Vec<u32> = Vec.with_capacity<u32>(d.len())
++    let i: u64 = 0u64
++    while i < d.len() {
++        let (cp, w) = bi_re_scalar(d, i)
++        i += w
++        if cp >= BI_RE_HALVES {
++            out.push(cp - BI_RE_HALVES + 0xd800u32)
++        } else if cp >= 0x10000u32 && !unicode {
++            out.push(0xd800u32 + ((cp - 0x10000u32) >> 10u32))
++            out.push(0xdc00u32 + ((cp - 0x10000u32) & 1023u32))
++        } else {
++            out.push(cp)
++        }
++    }
++    out
++}
++
++// Counts the groups ahead of time: a number after a backslash is a group only when there is one.
++priv fn rx_count_groups(mut p: RxReader) {
++    let in_class: bool = false
++    let i: u64 = 0u64
++    let n: u64 = p.src.len()
++    while i < n {
++        let c: u32 = p.src[i]
++        i += 1u64
++        if c == 92u32 {
++            i += 1u64
++        } else if c == 91u32 {
++            in_class = true
++        } else if c == 93u32 {
++            in_class = false
++        } else if c == 40u32 && !in_class {
++            if i >= n || p.src[i] != 63u32 {
++                p.total += 1u32
++            } else if i + 2u64 < n && p.src[i + 1u64] == 60u32 && p.src[i + 2u64] != 61u32 && p.src[i + 2u64] != 33u32 {
++                p.total += 1u32
++                p.has_names = true
++            }
++        }
++    }
++}
++
++priv fn rx_read_choice(mut p: RxReader) -> u32 {
++    if p.depth >= RX_MAX_DEPTH {
++        rx_fail(mut p, "Regular expression too large")
++        return rx_node(mut p, RX_SEQ, 0u32)
++    }
++    p.depth += 1u32
++    p.choices += 1u64
++    let choice: u64 = p.choices << 32u64
++    p.path.push(choice)
++    let first: u32 = rx_read_sequence(mut p)
++    let out: u32 = first
++    if rx_peek(p, 0u64) == 124u32 {
++        out = rx_node(mut p, RX_ALT, 0u32)
++        p.nodes[out.to_u64()].kid = first
++        let last: u32 = first
++        while rx_take(mut p, 124u32) {
++            p.path[p.path.len() - 1u64] += 1u64
++            let next: u32 = rx_read_sequence(mut p)
++            p.nodes[last.to_u64()].next = next
++            last = next
++        }
++    }
++    p.path.truncate(p.path.len() - 1u64)
++    p.depth -= 1u32
++    out
++}
++
++priv fn rx_read_sequence(mut p: RxReader) -> u32 {
++    let out: u32 = rx_node(mut p, RX_SEQ, 0u32)
++    let last: u32 = RX_NONE
++    while p.at < p.src.len() && p.src[p.at] != 124u32 && p.src[p.at] != 41u32 {
++        let before: u32 = p.groups
++        let (made, repeats) = rx_read_term(mut p)
++        if p.error.len() > 0u64 { return out }
++        let next: u32 = if repeats { rx_read_repeat(mut p, made, before) } else { made }
++        if last == RX_NONE { p.nodes[out.to_u64()].kid = next } else { p.nodes[last.to_u64()].next = next }
++        last = next
++    }
++    out
++}
++
++// The quantifier at the reader, if one is there: least and most.
++priv fn rx_read_bounds(mut p: RxReader) -> Option<(u32, u32)> {
++    let c: u32 = rx_peek(p, 0u64)
++    if c == 42u32 || c == 43u32 || c == 63u32 {
++        p.at += 1u64
++        return .Some((if c == 43u32 { 1u32 } else { 0u32 }, if c == 63u32 { 1u32 } else { RX_FOREVER }))
++    }
++    if c != 123u32 { return .None }
++    let start: u64 = p.at
++    p.at += 1u64
++    if rx_is_digit(rx_peek(p, 0u64)) {
++        let least: u32 = rx_read_number(mut p)
++        let most: u32 = least
++        if rx_take(mut p, 44u32) { most = if rx_is_digit(rx_peek(p, 0u64)) { rx_read_number(mut p) } else { RX_FOREVER } }
++        if rx_take(mut p, 125u32) {
++            if most < least { rx_fail(mut p, "numbers out of order in {} quantifier") }
++            return .Some((least, most))
++        }
++    }
++    p.at = start
++    .None
++}
++
++// The decimal number at the reader, or RX_FOREVER for one past 32 bits.
++priv fn rx_read_number(mut p: RxReader) -> u32 {
++    let n: u64 = 0u64
++    while rx_is_digit(rx_peek(p, 0u64)) {
++        n = std.num.min(n * 10u64 + (p.src[p.at] - 48u32).to_u64(), RX_FOREVER.to_u64())
++        p.at += 1u64
++    }
++    n.to_u32()
++}
++
++priv fn rx_read_repeat(mut p: RxReader, node: u32, groups_before: u32) -> u32 {
++    if rx_read_bounds(mut p) is .Some((least, most)) {
++        let lazy: bool = rx_take(mut p, 63u32)
++        let out: u32 = rx_node(mut p, RX_REPEAT, groups_before + 1u32)
++        p.nodes[out.to_u64()].b = p.groups + 1u32
++        p.nodes[out.to_u64()].min = least
++        p.nodes[out.to_u64()].max = most
++        p.nodes[out.to_u64()].flag = lazy
++        p.nodes[out.to_u64()].kid = node
++        return out
++    }
++    if p.unicode && rx_peek(p, 0u64) == 123u32 { rx_fail(mut p, "Incomplete quantifier") }
++    node
++}
++
++// One term, and whether a quantifier may follow it.
++priv fn rx_read_term(mut p: RxReader) -> (u32, bool) {
++    let c: u32 = p.src[p.at]
++    if c == 40u32 { return rx_read_group(mut p) }
++    if c == 91u32 {
++        p.at += 1u64
++        return (rx_read_class(mut p), true)
++    }
++    if c == 92u32 { return rx_read_escape(mut p) }
++    if c == 42u32 || c == 43u32 || c == 63u32 || (c == 123u32 && (p.unicode || rx_read_bounds(mut p) is .Some(_))) {
++        rx_fail(mut p, "Nothing to repeat")
++        return (0u32, false)
++    }
++    if p.unicode && (c == 93u32 || c == 125u32) {
++        rx_fail(mut p, "Lone quantifier brackets")
++        return (0u32, false)
++    }
++    p.at += 1u64
++    if c == 94u32 || c == 36u32 {
++        let out: u32 = rx_node(mut p, if c == 94u32 { RX_FIRST } else { RX_LAST }, 0u32)
++        p.nodes[out.to_u64()].flag = p.multiline
++        return (out, false)
++    }
++    if c == 46u32 {
++        let none: Vec<u64> = if p.dot_all { [] } else { [uni_span(10u32, 10u32), uni_span(13u32, 13u32), uni_span(0x2028u32, 0x2029u32)] }
++        return (rx_set_node(mut p, uni_other(none)), true)
++    }
++    (rx_char_node(mut p, c), true)
++}
++
++// A node for one character, whatever its case when that is ignored.
++priv fn rx_char_node(mut p: RxReader, c: u32) -> u32 {
++    if p.ignore_case && (c >= 128u32 || rx_is_letter(c)) {
++        rx_folds(mut p)
++        let all: Vec<u64> = uni_close([uni_span(c, c)], p.folds)
++        if all.len() > 1u64 || uni_lo(all[0]) != uni_hi(all[0]) { return rx_set_node(mut p, all) }
++    }
++    rx_node(mut p, RX_CHAR, if bi_re_is_half(c) { bi_re_half(c) } else { c })
++}
++
++priv fn rx_set_node(mut p: RxReader, spans: Vec<u64>) -> u32 {
++    let at: u32 = rx_add_set(mut p, spans)
++    rx_node(mut p, RX_SET, at)
++}
++
++// Keeps a set, with the surrogates where the text has them.
++priv fn rx_add_set(mut p: RxReader, spans: Vec<u64>) -> u32 {
++    let set: RxSet = RxSet { low: 0u64, high: 0u64, spans: Vec.new<u64>() }
++    for s in spans {
++        let lo: u32 = uni_lo(s)
++        let hi: u32 = uni_hi(s)
++        if lo < 0xd800u32 { set.spans.push(uni_span(lo, std.num.min(hi, 0xd7ffu32))) }
++        let from: u32 = std.num.max(lo, 0xd800u32)
++        let to: u32 = std.num.min(hi, 0xdfffu32)
++        if from <= to { set.spans.push(uni_span(bi_re_half(from), bi_re_half(to))) }
++        // What follows the halves is left out: a character there stands for one of them.
++        let end: u32 = std.num.min(hi, BI_RE_HALVES - 1u32)
++        if end > 0xdfffu32 { set.spans.push(uni_span(std.num.max(lo, 0xe000u32), end)) }
++        let c: u32 = lo
++        while c <= hi && c < 128u32 {
++            if c < 64u32 { set.low |= 1u64 << c.to_u64() } else { set.high |= 1u64 << (c - 64u32).to_u64() }
++            c += 1u32
++        }
++    }
++    set.spans = uni_tidy(set.spans)
++    p.sets.push(set)
++    (p.sets.len() - 1u64).to_u32()
++}
++
++priv fn rx_read_group(mut p: RxReader) -> (u32, bool) {
++    p.at += 1u64
++    let kind: u8 = RX_GROUP
++    let number: u32 = 0u32
++    let behind: bool = false
++    let was: (bool, bool, bool) = (p.ignore_case, p.multiline, p.dot_all)
++    if !rx_take(mut p, 63u32) {
++        p.groups += 1u32
++        number = p.groups
++        p.names.push("")
++        p.named_at.push([])
++    } else if rx_take(mut p, 61u32) {
++        kind = RX_LOOK
++    } else if rx_take(mut p, 33u32) {
++        kind = RX_LOOK
++        number = 1u32
++    } else if rx_take(mut p, 60u32) {
++        if rx_peek(p, 0u64) == 61u32 || rx_peek(p, 0u64) == 33u32 {
++            kind = RX_LOOK
++            behind = true
++            number = if rx_peek(p, 0u64) == 33u32 { 1u32 } else { 0u32 }
++            p.at += 1u64
++        } else {
++            let name: str = rx_read_name(mut p)
++            for i in 0u64..p.names.len() { if p.names[i] == name && !rx_apart(p.named_at[i], p.path) { rx_fail(mut p, "Duplicate capture group name") } }
++            p.groups += 1u32
++            number = p.groups
++            p.names.push(name)
++            p.named_at.push(p.path.clone())
++        }
++    } else {
++        rx_read_modifiers(mut p)
++    }
++    if p.error.len() > 0u64 { return (0u32, false) }
++    let kid: u32 = rx_read_choice(mut p)
++    if !rx_take(mut p, 41u32) { rx_fail(mut p, "Unterminated group") }
++    p.ignore_case = was.0
++    p.multiline = was.1
++    p.dot_all = was.2
++    let out: u32 = rx_node(mut p, kind, number)
++    p.nodes[out.to_u64()].kid = kid
++    p.nodes[out.to_u64()].flag = behind
++    (out, kind == RX_GROUP || (!behind && !p.unicode))
++}
++
++// Whether two places are in different alternatives of one choice, so never both matched.
++priv fn rx_apart(a: Vec<u64>, b: Vec<u64>) -> bool {
++    for i in 0u64..std.num.min(a.len(), b.len()) {
++        if (a[i] >> 32u64) != (b[i] >> 32u64) { return false }
++        if a[i] != b[i] { return true }
++    }
++    false
++}
++
++// `ims-ims:` after `(?`.
++priv fn rx_read_modifiers(mut p: RxReader) {
++    let seen: str = ""
++    let off: bool = false
++    let any: bool = false
++    loop {
++        let c: u32 = rx_peek(p, 0u64)
++        p.at += 1u64
++        if c == 58u32 { break }
++        if c == 45u32 && !off {
++            off = true
++            continue
++        }
++        if c != 105u32 && c != 109u32 && c != 115u32 {
++            rx_fail(mut p, "Invalid group")
++            return
++        }
++        if rx_is_one_of(c, seen) {
++            rx_fail(mut p, "Invalid regular expression modifiers")
++            return
++        }
++        seen.push_byte(c.to_u8())
++        any = true
++        if c == 105u32 {
++            p.ignore_case = !off
++        } else if c == 109u32 {
++            p.multiline = !off
++        } else {
++            p.dot_all = !off
++        }
++    }
++    if off && !any { rx_fail(mut p, "Invalid regular expression modifiers") }
++}
++
++// The name of a group, up to its `>`.
++priv fn rx_read_name(mut p: RxReader) -> str {
++    let out: Vec<u8> = []
++    loop {
++        let c: u32 = rx_peek(p, 0u64)
++        p.at += 1u64
++        if c == 62u32 && out.len() > 0u64 { return std.text.from_utf8_lossy(out) }
++        if c == 92u32 {
++            c = if rx_take(mut p, 117u32) { rx_read_u(mut p, true) } else { RX_NONE }
++        } else if c >= 0xd800u32 && c <= 0xdbffu32 && rx_peek(p, 0u64) >= 0xdc00u32 && rx_peek(p, 0u64) <= 0xdfffu32 {
++            c = 0x10000u32 + ((c - 0xd800u32) << 10u32) + (rx_peek(p, 0u64) - 0xdc00u32)
++            p.at += 1u64
++        }
++        let ok: bool = if c < 128u32 {
++            rx_is_letter(c) || c == 36u32 || c == 95u32 || (out.len() > 0u64 && rx_is_digit(c))
++        } else if c > UNI_LAST || bi_re_is_half(c) {
++            false
++        } else if uni_property("", if out.len() > 0u64 { "ID_Continue" } else { "ID_Start" }) is .Some(set) {
++            uni_in(set, c) || (out.len() > 0u64 && (c == 0x200cu32 || c == 0x200du32))
++        } else {
++            false
++        }
++        if !ok {
++            rx_fail(mut p, "Invalid capture group name")
++            return ""
++        }
++        str_push_scalar(mut out, c)
++    }
++}
++
++// A backslash outside a class.
++priv fn rx_read_escape(mut p: RxReader) -> (u32, bool) {
++    p.at += 1u64
++    let c: u32 = rx_peek(p, 0u64)
++    if c == 98u32 || c == 66u32 {
++        p.at += 1u64
++        let word: Vec<u64> = rx_class_of(119u32)
++        if p.ignore_case && p.unicode {
++            rx_folds(mut p)
++            word = uni_close(word, p.folds)
++        }
++        let set: u32 = rx_add_set(mut p, word)
++        let out: u32 = rx_node(mut p, RX_WORD, if c == 66u32 { 1u32 } else { 0u32 })
++        p.nodes[out.to_u64()].b = set
++        return (out, false)
++    }
++    if c >= 49u32 && c <= 57u32 {
++        let start: u64 = p.at
++        let n: u32 = rx_read_number(mut p)
++        if n <= p.total {
++            p.refs.push([n])
++            return (rx_ref_node(mut p), true)
++        }
++        if p.unicode {
++            rx_fail(mut p, "Invalid escape")
++            return (0u32, false)
++        }
++        p.at = start
++    }
++    if c == 107u32 && (p.unicode || p.has_names) {
++        p.at += 1u64
++        if !rx_take(mut p, 60u32) {
++            rx_fail(mut p, "Invalid named reference")
++            return (0u32, false)
++        }
++        let name: str = rx_read_name(mut p)
++        p.wanted.push((p.refs.len(), name))
++        p.refs.push([])
++        return (rx_ref_node(mut p), true)
++    }
++    if rx_read_set_escape(mut p) is .Some(spans) { return (rx_set_node(mut p, spans), true) }
++    let one: u32 = rx_read_char_escape(mut p, false)
++    (rx_char_node(mut p, one), true)
++}
++
++priv fn rx_ref_node(mut p: RxReader) -> u32 {
++    let out: u32 = rx_node(mut p, RX_BACKREF, (p.refs.len() - 1u64).to_u32())
++    p.nodes[out.to_u64()].flag = p.ignore_case
++    if p.ignore_case { rx_folds(mut p) }
++    out
++}
++
++// The characters of \d, \s or \w, by the letter.
++priv fn rx_class_of(letter: u32) -> Vec<u64> {
++    if letter == 100u32 { return [uni_span(48u32, 57u32)] }
++    if letter == 119u32 { return [uni_span(48u32, 57u32), uni_span(65u32, 90u32), uni_span(95u32, 95u32), uni_span(97u32, 122u32)] }
++    [
++        uni_span(9u32, 13u32), uni_span(32u32, 32u32), uni_span(0xa0u32, 0xa0u32), uni_span(0x1680u32, 0x1680u32), uni_span(0x2000u32, 0x200au32),
++        uni_span(0x2028u32, 0x2029u32), uni_span(0x202fu32, 0x202fu32), uni_span(0x205fu32, 0x205fu32), uni_span(0x3000u32, 0x3000u32), uni_span(0xfeffu32, 0xfeffu32),
++    ]
++}
++
++// \d \D \s \S \w \W \p \P after the backslash, or None for anything else.
++priv fn rx_read_set_escape(mut p: RxReader) -> Option<Vec<u64>> {
++    let c: u32 = rx_peek(p, 0u64)
++    let small: u32 = c | 32u32
++    let property: bool = p.unicode && small == 112u32
++    if c >= 128u32 || !(small == 100u32 || small == 115u32 || small == 119u32 || property) { return .None }
++    p.at += 1u64
++    let set: Vec<u64> = if property { rx_read_property(mut p) } else { rx_class_of(small) }
++    let negative: bool = c < 97u32
++    if p.ignore_case && (p.sets_mode || (small == 119u32 && p.unicode)) {
++        // The opposite of a set is taken after case: \W is never a letter that \w may be.
++        rx_folds(mut p)
++        set = uni_close(set, p.folds)
++    }
++    if negative { set = uni_other(set) }
++    if property && p.ignore_case && !p.sets_mode { set = uni_close(set, p.folds) }
++    .Some(set)
++}
++
++priv fn rx_read_property(mut p: RxReader) -> Vec<u64> {
++    let key: str = ""
++    let text: str = ""
++    let ok: bool = rx_take(mut p, 123u32)
++    while ok && !rx_take(mut p, 125u32) {
++        let c: u32 = rx_peek(p, 0u64)
++        p.at += 1u64
++        if c == 61u32 && key.len() == 0u64 && text.len() > 0u64 {
++            key = text.clone()
++            text = ""
++        } else if c < 128u32 && (rx_is_letter(c) || rx_is_digit(c) || c == 95u32) {
++            text.push_byte(c.to_u8())
++        } else {
++            ok = false
++        }
++    }
++    if p.ignore_case { rx_folds(mut p) }
++    if ok && text.len() > 0u64 { if uni_property(key, text) is .Some(set) { return set } }
++    rx_fail(mut p, "Invalid property name")
++    []
++}
++
++// The number of n hexadecimal digits at the reader, or RX_NONE without moving.
++priv fn rx_read_hex(mut p: RxReader, n: u64) -> u32 {
++    let v: u32 = 0u32
++    for i in 0u64..n {
++        let c: u32 = rx_peek(p, i)
++        let digit: i32 = if c < 128u32 { bi_web_hex_val(c.to_u8()) } else { -1i32 }
++        if digit < 0i32 { return RX_NONE }
++        v = v * 16u32 + digit.to_u32()
++    }
++    p.at += n
++    v
++}
++
++// The character after \u, or RX_NONE.
++priv fn rx_read_u(mut p: RxReader, unicode: bool) -> u32 {
++    if unicode && rx_peek(p, 0u64) == 123u32 {
++        p.at += 1u64
++        let v: u32 = 0u32
++        let digits: u64 = 0u64
++        while rx_peek(p, 0u64) != 125u32 {
++            let one: u32 = rx_read_hex(mut p, 1u64)
++            if one == RX_NONE { return RX_NONE }
++            v = v * 16u32 + one
++            if v > UNI_LAST { return RX_NONE }
++            digits += 1u64
++        }
++        p.at += 1u64
++        return if digits == 0u64 { RX_NONE } else { v }
++    }
++    let first: u32 = rx_read_hex(mut p, 4u64)
++    if unicode && first >= 0xd800u32 && first <= 0xdbffu32 && rx_peek(p, 0u64) == 92u32 && rx_peek(p, 1u64) == 117u32 {
++        let start: u64 = p.at
++        p.at += 2u64
++        let second: u32 = rx_read_hex(mut p, 4u64)
++        if second >= 0xdc00u32 && second <= 0xdfffu32 { return 0x10000u32 + ((first - 0xd800u32) << 10u32) + (second - 0xdc00u32) }
++        p.at = start
++    }
++    first
++}
++
++// The character a backslash before the reader makes.
++priv fn rx_read_char_escape(mut p: RxReader, in_class: bool) -> u32 {
++    let c: u32 = rx_peek(p, 0u64)
++    if c == RX_NONE {
++        rx_fail(mut p, "\\ at end of pattern")
++        return 0u32
++    }
++    p.at += 1u64
++    let named: u32 = match c { 116u32 => 9u32, 110u32 => 10u32, 118u32 => 11u32, 102u32 => 12u32, 114u32 => 13u32, _ => RX_NONE }
++    if named != RX_NONE { return named }
++    if in_class && c == 98u32 { return 8u32 }
++    if c == 99u32 {
++        let next: u32 = rx_peek(p, 0u64)
++        if rx_is_letter(next) || (in_class && !p.unicode && (rx_is_digit(next) || next == 95u32)) {
++            p.at += 1u64
++            return next & 31u32
++        }
++        if p.unicode { rx_fail(mut p, "Invalid unicode escape") } else { p.at -= 1u64 }
++        return 92u32
++    }
++    if rx_is_digit(c) { return rx_read_octal(mut p, c, in_class) }
++    if c == 120u32 || c == 117u32 {
++        let v: u32 = if c == 120u32 { rx_read_hex(mut p, 2u64) } else { rx_read_u(mut p, p.unicode) }
++        if v == RX_NONE && p.unicode { rx_fail(mut p, if c == 120u32 { "Invalid escape" } else { "Invalid Unicode escape" }) }
++        return if v == RX_NONE { c } else { v }
++    }
++    if rx_is_one_of(c, "^$\\.*+?()[]{}|/") { return c }
++    if in_class && p.unicode && (c == 45u32 || (p.sets_mode && rx_is_one_of(c, "&!#%,:;<=>@`~"))) { return c }
++    if p.unicode || (c == 107u32 && p.has_names) { rx_fail(mut p, if c == 107u32 { "Invalid named reference" } else { "Invalid escape" }) }
++    c
++}
++
++// \0, and without u or v the old octal forms.
++priv fn rx_read_octal(mut p: RxReader, first: u32, in_class: bool) -> u32 {
++    if first == 48u32 && !rx_is_digit(rx_peek(p, 0u64)) { return 0u32 }
++    if p.unicode {
++        rx_fail(mut p, if in_class { "Invalid class escape" } else { "Invalid decimal escape" })
++        return 0u32
++    }
++    if first > 55u32 { return first }
++    let v: u32 = first - 48u32
++    for _ in 0u64..2u64 {
++        let next: u32 = rx_peek(p, 0u64)
++        if next < 48u32 || next > 55u32 || v * 8u32 + (next - 48u32) > 255u32 { break }
++        v = v * 8u32 + (next - 48u32)
++        p.at += 1u64
++    }
++    v
++}
++
++// A class whose [ has been read.
++priv fn rx_read_class(mut p: RxReader) -> u32 {
++    if p.sets_mode {
++        let set: RxMembers = rx_read_members(mut p)
++        return rx_members_node(mut p, set)
++    }
++    let negative: bool = rx_take(mut p, 94u32)
++    let spans: Vec<u64> = []
++    while !rx_take(mut p, 93u32) {
++        if p.at >= p.src.len() {
++            rx_fail(mut p, "Unterminated character class")
++            return 0u32
++        }
++        let (first, wide) = rx_read_class_atom(mut p, mut spans)
++        if rx_peek(p, 0u64) != 45u32 || rx_peek(p, 1u64) == 93u32 || rx_peek(p, 1u64) == RX_NONE {
++            if !wide { spans.push(uni_span(first, first)) }
++            continue
++        }
++        p.at += 1u64
++        let (last, wide_last) = rx_read_class_atom(mut p, mut spans)
++        if wide || wide_last {
++            if p.unicode { rx_fail(mut p, "Invalid character class") }
++            if !wide { spans.push(uni_span(first, first)) }
++            if !wide_last { spans.push(uni_span(last, last)) }
++            spans.push(uni_span(45u32, 45u32))
++        } else if last < first {
++            rx_fail(mut p, "Range out of order in character class")
++        } else {
++            spans.push(uni_span(first, last))
++        }
++    }
++    let set: Vec<u64> = uni_tidy(spans)
++    if p.ignore_case {
++        rx_folds(mut p)
++        set = uni_close(set, p.folds)
++    }
++    rx_set_node(mut p, if negative { uni_other(set) } else { set })
++}
++
++// One member: a character, or true after adding the set of an escape to spans.
++priv fn rx_read_class_atom(mut p: RxReader, mut spans: Vec<u64>) -> (u32, bool) {
++    let c: u32 = rx_peek(p, 0u64)
++    p.at += 1u64
++    if c != 92u32 { return (c, false) }
++    if rx_read_set_escape(mut p) is .Some(set) {
++        for s in set { spans.push(s) }
++        return (0u32, true)
++    }
++    (rx_read_char_escape(mut p, true), false)
++}
++
++// -- classes under the v flag -------------------------------------------------------------------
++
++// A node for a class that may hold strings: the longest is tried first.
++priv fn rx_members_node(mut p: RxReader, set: RxMembers) -> u32 {
++    if set.words.len() == 0u64 { return rx_set_node(mut p, set.spans) }
++    let words: Vec<Vec<u32>> = set.words.clone()
++    words.sort_by(|a: Vec<u32>, b: Vec<u32>| -> std.Ordering { uni_by_order(rx_units(b), rx_units(a)) })
++    let out: u32 = rx_node(mut p, RX_ALT, 0u32)
++    let last: u32 = RX_NONE
++    let singles: bool = false
++    for i in 0u64..words.len() + 1u64 {
++        let empty: bool = i < words.len() && words[i].len() == 0u64
++        if !singles && (i == words.len() || empty) {
++            singles = true
++            last = rx_append(mut p, out, last, rx_set_node(mut p, set.spans))
++        }
++        if i == words.len() { break }
++        let word: u32 = rx_node(mut p, RX_SEQ, 0u32)
++        let end: u32 = RX_NONE
++        for c in words[i] { end = rx_append(mut p, word, end, rx_char_node(mut p, c)) }
++        last = rx_append(mut p, out, last, word)
++    }
++    out
++}
++
++// Puts a node after last, the newest child of parent.
++priv fn rx_append(mut p: RxReader, parent: u32, last: u32, node: u32) -> u32 {
++    if last == RX_NONE { p.nodes[parent.to_u64()].kid = node } else { p.nodes[last.to_u64()].next = node }
++    node
++}
++
++priv fn rx_units(word: Vec<u32>) -> u64 {
++    let n: u64 = 0u64
++    for c in word { n += if c > 0xffffu32 { 2u64 } else { 1u64 } }
++    n
++}
++
++// The rest of a class whose [ has been read.
++priv fn rx_read_members(mut p: RxReader) -> RxMembers {
++    let set: RxMembers = rx_members([])
++    if p.depth >= RX_MAX_DEPTH {
++        rx_fail(mut p, "Regular expression too large")
++        return set
++    }
++    p.depth += 1u32
++    let negative: bool = rx_take(mut p, 94u32)
++    let count: u64 = 0u64
++    let op: u32 = 0u32
++    while !rx_take(mut p, 93u32) {
++        let c: u32 = rx_peek(p, 0u64)
++        if c == RX_NONE {
++            rx_fail(mut p, "Unterminated character class")
++            return set
++        }
++        let sign: bool = (c == 45u32 || c == 38u32) && rx_peek(p, 1u64) == c
++        if sign && (count == 1u64 || op == c) {
++            p.at += 2u64
++            op = c
++            let next: RxMembers = rx_read_member(mut p)
++            let keep: bool = c == 38u32
++            set.spans = uni_common(set.spans, if keep { next.spans } else { uni_other(next.spans) })
++            let words: Vec<Vec<u32>> = []
++            for w in set.words { if rx_has_word(p, next, w) == keep { words.push(w.clone()) } }
++            set.words = words
++            continue
++        }
++        if op != 0u32 { rx_fail(mut p, "Invalid set operation in character class") }
++        let item: RxMembers = rx_read_member(mut p)
++        count += 1u64
++        if rx_peek(p, 0u64) == 45u32 && rx_peek(p, 1u64) != 45u32 {
++            p.at += 1u64
++            let last: RxMembers = rx_read_member(mut p)
++            if item.single == RX_NONE || last.single == RX_NONE { rx_fail(mut p, "Invalid character class") }
++            if last.single < item.single { rx_fail(mut p, "Range out of order in character class") }
++            item = rx_members(if p.error.len() == 0u64 { [uni_span(item.single, last.single)] } else { [] })
++            if p.ignore_case { item.spans = uni_close(item.spans, p.folds) }
++            // A range cannot be a side of a set operation.
++            count += 1u64
++        }
++        set.spans = uni_join(set.spans, item.spans)
++        for w in item.words { if !rx_has_word(p, set, w) { set.words.push(w.clone()) } }
++    }
++    p.depth -= 1u32
++    if negative {
++        if set.words.len() > 0u64 { rx_fail(mut p, "Negated character class may contain strings") }
++        set.spans = uni_other(set.spans)
++    }
++    set
++}
++
++priv fn rx_has_word(p: RxReader, set: RxMembers, word: Vec<u32>) -> bool {
++    for w in set.words {
++        let same: bool = w.len() == word.len()
++        for i in 0u64..w.len() { if same && uni_fold(p.folds, w[i]) != uni_fold(p.folds, word[i]) { same = false } }
++        if same { return true }
++    }
++    false
++}
++
++// One member: a character, an escape, \q{...} or a class of its own.
++priv fn rx_read_member(mut p: RxReader) -> RxMembers {
++    if p.ignore_case { rx_folds(mut p) }
++    if rx_take(mut p, 91u32) { return rx_read_members(mut p) }
++    if rx_peek(p, 0u64) == 92u32 {
++        p.at += 1u64
++        if rx_peek(p, 0u64) == 113u32 && rx_peek(p, 1u64) == 123u32 {
++            p.at += 2u64
++            return rx_read_words(mut p)
++        }
++        if rx_read_set_escape(mut p) is .Some(set) { return rx_members(set) }
++        p.at -= 1u64
++    }
++    let c: u32 = rx_read_set_char(mut p)
++    let out: RxMembers = rx_members([uni_span(c, c)])
++    if p.ignore_case { out.spans = uni_close(out.spans, p.folds) }
++    out.single = c
++    out
++}
++
++priv fn rx_read_set_char(mut p: RxReader) -> u32 {
++    let c: u32 = rx_peek(p, 0u64)
++    if rx_take(mut p, 92u32) { return rx_read_char_escape(mut p, true) }
++    let twice: bool = rx_peek(p, 1u64) == c && rx_is_one_of(c, "&!#$%*+,.:;<=>?@^`~")
++    if c == RX_NONE || twice || rx_is_one_of(c, "()[]{}/-|") {
++        rx_fail(mut p, "Invalid character in character class")
++        return 0u32
++    }
++    p.at += 1u64
++    c
++}
++
++// The strings of a \q{...} whose { has been read.
++priv fn rx_read_words(mut p: RxReader) -> RxMembers {
++    let out: RxMembers = rx_members([])
++    let word: Vec<u32> = []
++    loop {
++        let c: u32 = rx_peek(p, 0u64)
++        if c != 124u32 && c != 125u32 {
++            word.push(rx_read_set_char(mut p))
++            if p.error.len() > 0u64 { return out }
++            continue
++        }
++        p.at += 1u64
++        if word.len() == 1u64 {
++            let one: Vec<u64> = [uni_span(word[0], word[0])]
++            out.spans = uni_join(out.spans, if p.ignore_case { uni_close(one, p.folds) } else { one })
++        } else if !rx_has_word(p, out, word) {
++            out.words.push(word.clone())
++        }
++        word = []
++        if c == 125u32 { return out }
++    }
++}
++
++// -- compiling ----------------------------------------------------------------------------------
++
++// A pattern ready to run, or what is wrong with it.
++priv fn rx_compile(source: str, flags: u8) -> Result<Rx, str> {
++    let unicode: bool = bi_re_is_unicode(flags)
++    let p: RxReader = RxReader {
++        src: rx_chars(source, unicode), at: 0u64, unicode, sets_mode: (flags & BI_RE_FLAG_V) != 0u8,
++        ignore_case: (flags & BI_RE_FLAG_I) != 0u8, multiline: (flags & BI_RE_FLAG_M) != 0u8, dot_all: (flags & BI_RE_FLAG_S) != 0u8,
++        nodes: [], sets: [], groups: 0u32, total: 0u32, has_names: false, names: [], named_at: [], path: [], choices: 0u64,
++        refs: [], wanted: [], folds: [], depth: 0u32, error: "",
++    }
++    rx_count_groups(mut p)
++    let root: u32 = rx_read_choice(mut p)
++    if p.at < p.src.len() { rx_fail(mut p, "Unmatched ')'") }
++    for (list, name) in p.wanted {
++        for i in 0u64..p.names.len() { if p.names[i] == name { p.refs[list].push((i + 1u64).to_u32()) } }
++        if p.refs[list].len() == 0u64 { rx_fail(mut p, "Invalid named capture referenced") }
++    }
++    if p.error.len() > 0u64 { return .Err(p.error.clone()) }
++    let rx: Rx = Rx { steps: [], sets: [], refs: [], folds: [], names: [], slots: (p.groups.to_u64() + 1u64) * 2u64, starts: Vec.filled(256u64, false), has_starts: false }
++    rx_emit(p.nodes, root, false, mut rx)
++    rx_step(mut rx, RX_MATCH, 0u32, false)
++    rx.sets = p.sets.clone()
++    rx.has_starts = !rx_starts(p.nodes, rx.sets, root, mut rx.starts)
++    if rx.refs.len() == 0u64 { rx.refs = p.refs.clone() }
++    if p.refs.len() > 0u64 { rx.folds = p.folds.clone() }
++    rx.names = p.names.clone()
++    .Ok(rx)
++}
++
++priv fn rx_step(mut rx: Rx, kind: u8, a: u32, back: bool) -> u64 {
++    rx.steps.push(RxStep { kind, flag: false, back, a, b: 0u32, c: 0u32, d: 0u32, min: 0u32, max: 0u32 })
++    rx.steps.len() - 1u64
++}
++
++priv fn rx_emit(nodes: Vec<RxNode>, at: u32, back: bool, mut rx: Rx) {
++    let node: RxNode = nodes[at.to_u64()]
++    if node.kind == RX_SEQ {
++        let kids: Vec<u32> = []
++        let kid: u32 = node.kid
++        while kid != RX_NONE {
++            kids.push(kid)
++            kid = nodes[kid.to_u64()].next
++        }
++        for i in 0u64..kids.len() { rx_emit(nodes, if back { kids[kids.len() - 1u64 - i] } else { kids[i] }, back, mut rx) }
++        return
++    }
++    if node.kind == RX_ALT {
++        let ends: Vec<u64> = []
++        let kid: u32 = node.kid
++        while kid != RX_NONE {
++            let next: u32 = nodes[kid.to_u64()].next
++            if next == RX_NONE {
++                rx_emit(nodes, kid, back, mut rx)
++                break
++            }
++            let split: u64 = rx_step(mut rx, RX_ALT, 0u32, back)
++            rx_emit(nodes, kid, back, mut rx)
++            ends.push(rx_step(mut rx, RX_JUMP, 0u32, back))
++            rx.steps[split].a = rx.steps.len().to_u32()
++            kid = next
++        }
++        for e in ends { rx.steps[e].a = rx.steps.len().to_u32() }
++        return
++    }
++    if node.kind == RX_GROUP {
++        if node.a > 0u32 { let _ = rx_step(mut rx, RX_GROUP, node.a * 2u32 + (if back { 1u32 } else { 0u32 }), back) }
++        rx_emit(nodes, node.kid, back, mut rx)
++        if node.a > 0u32 { let _ = rx_step(mut rx, RX_GROUP, node.a * 2u32 + (if back { 0u32 } else { 1u32 }), back) }
++        return
++    }
++    if node.kind == RX_LOOK {
++        let look: u64 = rx_step(mut rx, RX_LOOK, 0u32, back)
++        rx.steps[look].b = node.a
++        rx_emit(nodes, node.kid, node.flag, mut rx)
++        let _ = rx_step(mut rx, RX_LOOK_END, 0u32, back)
++        rx.steps[look].a = rx.steps.len().to_u32()
++        return
++    }
++    if node.kind == RX_REPEAT {
++        rx_emit_repeat(nodes, node, back, mut rx)
++        return
++    }
++    let step: u64 = rx_step(mut rx, node.kind, node.a, back)
++    rx.steps[step].b = node.b
++    rx.steps[step].flag = node.flag
++}
++
++priv fn rx_emit_repeat(nodes: Vec<RxNode>, node: RxNode, back: bool, mut rx: Rx) {
++    if node.max == 0u32 { return }
++    let kid: RxNode = nodes[node.kid.to_u64()]
++    if kid.kind == RX_CHAR || kid.kind == RX_SET {
++        let run: u64 = rx_step(mut rx, RX_RUN, 0u32, back)
++        rx.steps[run].flag = node.flag
++        rx.steps[run].min = node.min
++        rx.steps[run].max = node.max
++        rx_emit(nodes, node.kid, back, mut rx)
++        return
++    }
++    if node.min == 1u32 && node.max == 1u32 {
++        rx_emit(nodes, node.kid, back, mut rx)
++        return
++    }
++    let slot: u32 = rx.slots.to_u32()
++    rx.slots += 2u64
++    let _ = rx_step(mut rx, RX_LOOP_START, slot, back)
++    let top: u64 = rx_step(mut rx, RX_REPEAT, 0u32, back)
++    rx_emit(nodes, node.kid, back, mut rx)
++    let _ = rx_step(mut rx, RX_LOOP_END, top.to_u32(), back)
++    rx.steps[top] = RxStep { kind: RX_REPEAT, flag: node.flag, back, a: rx.steps.len().to_u32(), b: slot, c: node.a * 2u32, d: node.b * 2u32, min: node.min, max: node.max }
++}
++
++// Adds the bytes a match of this node can start with; true when it may match nothing.
++priv fn rx_starts(nodes: Vec<RxNode>, sets: Vec<RxSet>, at: u32, mut into: Vec<bool>) -> bool {
++    let node: RxNode = nodes[at.to_u64()]
++    match node.kind {
++        RX_CHAR => {
++            into[rx_lead(node.a)] = true
++            false
++        },
++        RX_SET => {
++            let set: RxSet = sets[node.a.to_u64()].clone()
++            for c in 0u64..64u64 {
++                if ((set.low >> c) & 1u64) == 1u64 { into[c] = true }
++                if ((set.high >> c) & 1u64) == 1u64 { into[c + 64u64] = true }
++            }
++            for s in set.spans { if uni_hi(s) >= 128u32 { for b in rx_lead(std.num.max(uni_lo(s), 128u32))..rx_lead(uni_hi(s)) + 1u64 { into[b] = true } } }
++            false
++        },
++        RX_SEQ => {
++            let kid: u32 = node.kid
++            while kid != RX_NONE {
++                if !rx_starts(nodes, sets, kid, mut into) { return false }
++                kid = nodes[kid.to_u64()].next
++            }
++            true
++        },
++        RX_ALT => {
++            let empty: bool = false
++            let kid: u32 = node.kid
++            while kid != RX_NONE {
++                if rx_starts(nodes, sets, kid, mut into) { empty = true }
++                kid = nodes[kid.to_u64()].next
++            }
++            empty
++        },
++        RX_BACKREF => {
++            for b in 0u64..256u64 { into[b] = true }
++            true
++        },
++        RX_GROUP => rx_starts(nodes, sets, node.kid, mut into),
++        RX_REPEAT => {
++            let empty: bool = rx_starts(nodes, sets, node.kid, mut into)
++            empty || node.min == 0u32
++        },
++        _ => true,
++    }
++}
++
++// The first byte of a character in UTF-8.
++priv fn rx_lead(cp: u32) -> u64 {
++    let b: u32 = if cp < 0x80u32 { cp } else if cp < 0x800u32 { 0xc0u32 | (cp >> 6u32) } else if cp < 0x10000u32 { 0xe0u32 | (cp >> 12u32) } else { 0xf0u32 | (cp >> 18u32) }
++    b.to_u64()
++}
++
++// -- matching -----------------------------------------------------------------------------------
++
++@inline
++priv fn rx_set_has(set: RxSet, cp: u32) -> bool {
++    if cp < 64u32 { return ((set.low >> cp.to_u64()) & 1u64) == 1u64 }
++    if cp < 128u32 { return ((set.high >> (cp - 64u32).to_u64()) & 1u64) == 1u64 }
++    uni_in(set.spans, cp)
++}
++
++// The start of the character before i.
++@inline
++priv fn rx_before(d: [u8], i: u64) -> u64 {
++    let at: u64 = i - 1u64
++    while at > 0u64 && (d[at] & 0xc0u8) == 0x80u8 { at -= 1u64 }
++    at
++}
++
++// Where one character step leads from pos, or RX_UNSET when it does not match.
++@inline
++priv fn rx_one(rx: Rx, step: RxStep, d: [u8], pos: u64) -> u64 {
++    let from: u64 = pos
++    if step.back {
++        if pos == 0u64 { return RX_UNSET }
++        from = rx_before(d, pos)
++    } else if pos >= d.len() {
++        return RX_UNSET
++    }
++    let cp: u32 = d[from].to_u32()
++    let w: u64 = 1u64
++    if cp >= 128u32 {
++        let (wide, n) = bi_re_scalar(d, from)
++        cp = wide
++        w = n
++    }
++    let ok: bool = if step.kind == RX_CHAR { cp == step.a } else { rx_set_has(rx.sets[step.a.to_u64()], cp) }
++    if !ok { return RX_UNSET }
++    if step.back { from } else { from + w }
++}
++
++@inline
++priv fn rx_keep(mut w: RxWork, slot: u64, value: u64) {
++    w.back.push(RxBack { kind: RX_GROUP, at: slot.to_u32(), pos: w.slots[slot], more: 0u64 })
++    w.slots[slot] = value
++}
++
++priv fn rx_is_word_at(rx: Rx, set: u32, d: [u8], pos: u64) -> bool {
++    if pos >= d.len() { return false }
++    let (cp, _) = bi_re_scalar(d, pos)
++    rx_set_has(rx.sets[set.to_u64()], cp)
++}
++
++@inline
++priv fn rx_is_break(d: [u8], pos: u64) -> bool {
++    let b: u8 = d[pos]
++    b == 10u8 || b == 13u8 || (b == 0xe2u8 && pos + 2u64 < d.len() && d[pos + 1u64] == 0x80u8 && (d[pos + 2u64] == 0xa8u8 || d[pos + 2u64] == 0xa9u8))
++}
++
++// Where the text of a group ends when it stands at pos too, or RX_UNSET.
++priv fn rx_same_text(rx: Rx, step: RxStep, d: [u8], pos: u64, mut w: RxWork) -> u64 {
++    let lo: u64 = RX_UNSET
++    let hi: u64 = RX_UNSET
++    for g in rx.refs[step.a.to_u64()] {
++        let at: u64 = g.to_u64() * 2u64
++        if w.slots[at] != RX_UNSET && w.slots[at + 1u64] != RX_UNSET {
++            lo = w.slots[at]
++            hi = w.slots[at + 1u64]
++        }
++    }
++    if lo == RX_UNSET { return pos }
++    w.steps += hi - lo
++    let i: u64 = if step.back { hi } else { lo }
++    let at: u64 = pos
++    while i != (if step.back { lo } else { hi }) {
++        if at == (if step.back { 0u64 } else { d.len() }) { return RX_UNSET }
++        let a: u64 = if step.back { rx_before(d, i) } else { i }
++        let b: u64 = if step.back { rx_before(d, at) } else { at }
++        let (x, xw) = bi_re_scalar(d, a)
++        let (y, yw) = bi_re_scalar(d, b)
++        if x != y && (!step.flag || uni_fold(rx.folds, x) != uni_fold(rx.folds, y)) { return RX_UNSET }
++        i = if step.back { a } else { a + xw }
++        at = if step.back { b } else { b + yw }
++    }
++    at
++}
++
++// Drops the choices made inside the innermost lookaround. A negative one also puts its slots back.
++priv fn rx_leave_look(mut w: RxWork) -> RxBack {
++    let at: u64 = w.back.len() - 1u64
++    while w.back[at].kind != RX_LOOK { at -= 1u64 }
++    let look: RxBack = w.back[at]
++    if look.more == 1u64 {
++        while w.back.len() > at {
++            let b: RxBack = w.back[w.back.len() - 1u64]
++            if b.kind == RX_GROUP { w.slots[b.at.to_u64()] = b.pos }
++            w.back.truncate(w.back.len() - 1u64)
++        }
++        return look
++    }
++    let to: u64 = at
++    for i in at + 1u64..w.back.len() {
++        if w.back[i].kind == RX_GROUP {
++            w.back[to] = w.back[i]
++            to += 1u64
++        }
++    }
++    w.back.truncate(to)
++    look
++}
++
++// Tries a match that starts at start.
++priv fn rx_match(rx: Rx, d: [u8], start: u64, mut w: RxWork, limit: u64) -> bool fails { regex.MatchLimitExceeded } {
++    w.slots.clear()
++    for _ in 0u64..rx.slots { w.slots.push(RX_UNSET) }
++    w.back.clear()
++    let pc: u64 = 0u64
++    let pos: u64 = start
++    loop {
++        w.steps += 1u64
++        if w.steps > limit || w.back.len() > RX_MAX_BACK { fail regex.MatchLimitExceeded {} }
++        let step: RxStep = rx.steps[pc]
++        let ok: bool = true
++        pc += 1u64
++        match step.kind {
++            RX_CHAR | RX_SET => {
++                let next: u64 = rx_one(rx, step, d, pos)
++                if next == RX_UNSET { ok = false } else { pos = next }
++            },
++            RX_RUN => {
++                let one: RxStep = rx.steps[pc]
++                let count: u32 = 0u32
++                let least: u64 = pos
++                let most: u32 = if step.flag { step.min } else { step.max }
++                while count < most {
++                    let next: u64 = rx_one(rx, one, d, pos)
++                    if next == RX_UNSET { break }
++                    pos = next
++                    count += 1u32
++                    if count == step.min { least = pos }
++                }
++                w.steps += count.to_u64()
++                if count < step.min {
++                    ok = false
++                } else if step.flag {
++                    if step.max > count { w.back.push(RxBack { kind: RX_RUN, at: (pc - 1u64).to_u32(), pos, more: (step.max - count).to_u64() }) }
++                } else if pos != least {
++                    w.back.push(RxBack { kind: RX_RUN, at: (pc - 1u64).to_u32(), pos, more: least })
++                }
++                pc += 1u64
++            },
++            RX_ALT => w.back.push(RxBack { kind: RX_ALT, at: step.a, pos, more: 0u64 }),
++            RX_JUMP => pc = step.a.to_u64(),
++            RX_GROUP => rx_keep(mut w, step.a.to_u64(), pos),
++            RX_FIRST => ok = pos == 0u64 || (step.flag && rx_is_break(d, rx_before(d, pos))),
++            RX_LAST => ok = pos == d.len() || (step.flag && rx_is_break(d, pos)),
++            RX_WORD => {
++                let before: bool = pos > 0u64 && rx_is_word_at(rx, step.b, d, rx_before(d, pos))
++                let after: bool = rx_is_word_at(rx, step.b, d, pos)
++                ok = (before != after) == (step.a == 0u32)
++            },
++            RX_BACKREF => {
++                let next: u64 = rx_same_text(rx, step, d, pos, mut w)
++                if next == RX_UNSET { ok = false } else { pos = next }
++            },
++            RX_LOOK => w.back.push(RxBack { kind: RX_LOOK, at: step.a, pos, more: step.b.to_u64() }),
++            RX_LOOK_END => {
++                let look: RxBack = rx_leave_look(mut w)
++                if look.more == 1u64 { ok = false } else { pos = look.pos }
++            },
++            RX_LOOP_START => {
++                rx_keep(mut w, step.a.to_u64(), 0u64)
++                rx_keep(mut w, step.a.to_u64() + 1u64, RX_UNSET)
++            },
++            RX_REPEAT => {
++                let count: u64 = w.slots[step.b.to_u64()]
++                if count >= step.max.to_u64() && step.max != RX_FOREVER {
++                    pc = step.a.to_u64()
++                } else if count >= step.min.to_u64() && step.flag {
++                    // The turn it did not take starts at this step again, told by more.
++                    w.back.push(RxBack { kind: RX_REPEAT, at: (pc - 1u64).to_u32(), pos, more: 0u64 })
++                    pc = step.a.to_u64()
++                } else {
++                    if count >= step.min.to_u64() { w.back.push(RxBack { kind: RX_ALT, at: step.a, pos, more: 0u64 }) }
++                    rx_turn(step, pos, mut w)
++                }
++            },
++            RX_LOOP_END => {
++                let top: RxStep = rx.steps[step.a.to_u64()]
++                // A turn past the least that matched nothing is no turn.
++                if w.slots[top.b.to_u64()] > top.min.to_u64() && w.slots[top.b.to_u64() + 1u64] == pos { ok = false } else { pc = step.a.to_u64() }
++            },
++            _ => {
++                w.slots[0] = start
++                w.slots[1] = pos
++                return true
++            },
++        }
++        while !ok {
++            if w.back.len() == 0u64 { return false }
++            let b: RxBack = w.back[w.back.len() - 1u64]
++            w.back.truncate(w.back.len() - 1u64)
++            match b.kind {
++                RX_GROUP => w.slots[b.at.to_u64()] = b.pos,
++                RX_ALT => {
++                    pc = b.at.to_u64()
++                    pos = b.pos
++                    ok = true
++                },
++                RX_REPEAT => {
++                    pc = b.at.to_u64() + 1u64
++                    pos = b.pos
++                    rx_turn(rx.steps[b.at.to_u64()], pos, mut w)
++                    ok = true
++                },
++                RX_LOOK => {
++                    if b.more == 1u64 {
++                        pc = b.at.to_u64()
++                        pos = b.pos
++                        ok = true
++                    }
++                },
++                _ => {
++                    let run: RxStep = rx.steps[b.at.to_u64()]
++                    w.steps += 1u64
++                    if run.flag {
++                        pos = rx_one(rx, rx.steps[b.at.to_u64() + 1u64], d, b.pos)
++                        if pos == RX_UNSET { continue }
++                        if b.more > 1u64 { w.back.push(RxBack { kind: RX_RUN, at: b.at, pos, more: b.more - 1u64 }) }
++                    } else {
++                        pos = if run.back { b.pos + bi_web_utf8_width(d[b.pos]) } else { rx_before(d, b.pos) }
++                        if pos != b.more { w.back.push(RxBack { kind: RX_RUN, at: b.at, pos, more: b.more }) }
++                    }
++                    pc = b.at.to_u64() + 2u64
++                    ok = true
++                },
++            }
++            if w.steps > limit { fail regex.MatchLimitExceeded {} }
++        }
++    }
++}
++
++// Starts a turn of a loop at pos: its groups have not matched yet.
++priv fn rx_turn(step: RxStep, pos: u64, mut w: RxWork) {
++    rx_keep(mut w, step.b.to_u64(), w.slots[step.b.to_u64()] + 1u64)
++    rx_keep(mut w, step.b.to_u64() + 1u64, pos)
++    for s in step.c.to_u64()..step.d.to_u64() { if w.slots[s] != RX_UNSET { rx_keep(mut w, s, RX_UNSET) } }
++}
++
++// The first match at or after from, or with sticky only the one at from.
++priv fn rx_find(rx: Rx, d: [u8], from: u64, sticky: bool, mut w: RxWork) -> Option<regex.Span> fails { regex.MatchLimitExceeded } {
++    let limit: u64 = RX_MAX_STEPS + d.len() * RX_STEPS_PER_BYTE
++    w.steps = 0u64
++    let at: u64 = from
++    while at <= d.len() {
++        if rx.has_starts && !sticky {
++            while at < d.len() && !rx.starts[d[at].to_u64()] { at += 1u64 }
++            if at >= d.len() { return .None }
++        }
++        if rx_match(rx, d, at, mut w, limit)? { return .Some(regex.Span { lo: w.slots[0], hi: w.slots[1] }) }
++        if sticky || at >= d.len() { return .None }
++        at += bi_web_utf8_width(d[at])
++    }
++    .None
++}
++
++// What each group matched, the whole match first.
++priv fn rx_groups(rx: Rx, w: RxWork) -> Vec<Option<regex.Span>> {
++    let out: Vec<Option<regex.Span>> = []
++    for g in 0u64..rx.names.len() + 1u64 {
++        let lo: u64 = w.slots[g * 2u64]
++        let hi: u64 = w.slots[g * 2u64 + 1u64]
++        out.push(if lo == RX_UNSET || hi == RX_UNSET { .None } else { .Some(regex.Span { lo, hi }) })
++    }
++    out
++}
+diff --git a/src/builtin/unicode_props.blood b/src/builtin/unicode_props.blood
+new file mode 100644
+index 0000000..097dcbf
+--- /dev/null
++++ b/src/builtin/unicode_props.blood
+@@ -0,0 +1,277 @@
++namespace ps
++
++// The Unicode properties and case pairs regular expressions use, as sets of code points.
++//
++// The tables are Unicode 17, in base 36 and in code point order. An item is its distance from the one
++// before, `*n` when it stands for n characters, and `:` with its values. UNI_GC holds the general
++// category, UNI_SC the script, UNI_SCX the scripts of the characters that more or other scripts use
++// than their own, and UNI_FOLD (without the u flag) and UNI_FOLD_U the smallest character that case
++// makes equal to this one. UNI_BINARY_RUNS has one table for each pair of names in UNI_BINARY.
++
++// A set is its sorted ranges, each the first code point in the high half and the last in the low.
++priv const UNI_LAST: u32 = 0x10ffffu32
++
++@inline
++priv fn uni_span(lo: u32, hi: u32) -> u64 { (lo.to_u64() << 32u64) | hi.to_u64() }
++
++@inline
++priv fn uni_lo(span: u64) -> u32 { (span >> 32u64).to_u32() }
++
++@inline
++priv fn uni_hi(span: u64) -> u32 { (span & 0xffff_ffffu64).to_u32() }
++
++// The items of a table that hold one of the wanted values, or every item for an empty list.
++priv fn uni_spans(text: str, wanted: Vec<u32>) -> Vec<u64> {
++    let d: [u8] = text
++    let out: Vec<u64> = Vec.new<u64>()
++    let i: u64 = 0u64
++    let cp: u32 = 0u32
++    while i < d.len() {
++        let (gap, at) = uni_number(d, i)
++        let count: u32 = 1u32
++        cp += gap
++        if at < d.len() && d[at] == 42u8 {
++            let (n, end) = uni_number(d, at + 1u64)
++            count = n
++            at = end
++        }
++        let hit: bool = wanted.len() == 0u64
++        while at < d.len() && d[at] != 32u8 {
++            let (value, end) = uni_number(d, at + 1u64)
++            if wanted.contains(value) { hit = true }
++            at = end
++        }
++        if hit { out.push(uni_span(cp, cp + count - 1u32)) }
++        i = at + 1u64
++    }
++    uni_tidy(out)
++}
++
++// The characters that have an equal under case, each with the smallest of its set in the low half.
++priv fn uni_folds(unicode: bool) -> Vec<u64> {
++    let d: [u8] = if unicode { UNI_FOLD_U } else { UNI_FOLD }
++    let out: Vec<u64> = Vec.new<u64>()
++    let i: u64 = 0u64
++    let cp: u32 = 0u32
++    while i < d.len() {
++        let (gap, at) = uni_number(d, i)
++        let count: u32 = 1u32
++        cp += gap
++        if d[at] == 42u8 {
++            let (n, end) = uni_number(d, at + 1u64)
++            count = n
++            at = end
++        }
++        let (low, end) = uni_number(d, at + 1u64)
++        for k in 0u32..count { out.push(uni_span(cp + k, low + k)) }
++        i = end + 1u64
++    }
++    out
++}
++
++// The smallest character that case makes equal to this one.
++priv fn uni_fold(folds: Vec<u64>, cp: u32) -> u32 {
++    let lo: u64 = 0u64
++    let hi: u64 = folds.len()
++    while lo < hi {
++        let mid: u64 = (lo + hi) / 2u64
++        let at: u32 = uni_lo(folds[mid])
++        if at == cp { return uni_hi(folds[mid]) }
++        if at < cp { lo = mid + 1u64 } else { hi = mid }
++    }
++    cp
++}
++
++priv fn uni_by_order(a: u64, b: u64) -> std.Ordering {
++    if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal }
++}
++
++// The same set with its ranges sorted and joined.
++priv fn uni_tidy(spans: Vec<u64>) -> Vec<u64> {
++    let list: Vec<u64> = spans.clone()
++    list.sort_by(uni_by_order)
++    let out: Vec<u64> = Vec.new<u64>()
++    for s in list {
++        if out.len() > 0u64 {
++            let last: u64 = out[out.len() - 1u64]
++            if uni_lo(s) <= uni_hi(last) || uni_lo(s) == uni_hi(last) + 1u32 {
++                out[out.len() - 1u64] = uni_span(uni_lo(last), std.num.max(uni_hi(last), uni_hi(s)))
++                continue
++            }
++        }
++        out.push(s)
++    }
++    out
++}
++
++priv fn uni_join(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
++    let all: Vec<u64> = a.clone()
++    for s in b { all.push(s) }
++    uni_tidy(all)
++}
++
++// Every code point that is not in the set.
++priv fn uni_other(a: Vec<u64>) -> Vec<u64> {
++    let out: Vec<u64> = Vec.new<u64>()
++    let from: u32 = 0u32
++    for s in a {
++        if uni_lo(s) > from { out.push(uni_span(from, uni_lo(s) - 1u32)) }
++        from = uni_hi(s) + 1u32
++    }
++    if from <= UNI_LAST { out.push(uni_span(from, UNI_LAST)) }
++    out
++}
++
++priv fn uni_common(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> { uni_other(uni_join(uni_other(a), uni_other(b))) }
++
++priv fn uni_in(a: Vec<u64>, cp: u32) -> bool {
++    let lo: u64 = 0u64
++    let hi: u64 = a.len()
++    while lo < hi {
++        let mid: u64 = (lo + hi) / 2u64
++        if cp < uni_lo(a[mid]) {
++            hi = mid
++        } else if cp > uni_hi(a[mid]) {
++            lo = mid + 1u64
++        } else {
++            return true
++        }
++    }
++    false
++}
++
++// The set with every character that case makes equal to one of its own.
++priv fn uni_close(a: Vec<u64>, folds: Vec<u64>) -> Vec<u64> {
++    let held: std.Set<u32> = std.Set.new<u32>()
++    for f in folds { if uni_in(a, uni_lo(f)) || uni_in(a, uni_hi(f)) { held.insert(uni_hi(f)) } }
++    if held.len() == 0u64 { return a.clone() }
++    let all: Vec<u64> = a.clone()
++    for f in folds {
++        if !held.contains(uni_hi(f)) { continue }
++        all.push(uni_span(uni_lo(f), uni_lo(f)))
++        all.push(uni_span(uni_hi(f), uni_hi(f)))
++    }
++    uni_tidy(all)
++}
++
++// The place of a name in a list of names with a space around each.
++priv fn uni_name_at(names: str, name: str) -> Option<u32> {
++    let d: [u8] = names
++    let at: u64 = std.bytes.find(d, 0u64, d.len(), " ${name} ")
++    if name.len() == 0u64 || at >= d.len() { return .None }
++    let n: u32 = 0u32
++    for i in 0u64..at { if d[i] == 32u8 { n += 1u32 } }
++    .Some(n)
++}
++
++// The characters of `\p{key=value}`, or of `\p{value}` for an empty key.
++priv fn uni_property(key: str, value: str) -> Option<Vec<u64>> {
++    if key == "Script" || key == "sc" || key == "Script_Extensions" || key == "scx" { return uni_script(value, key.byte(key.len() - 1u64) == 120u8 || key.len() > 6u64) }
++    if key == "" {
++        if value == "Any" { return .Some([uni_span(0u32, UNI_LAST)]) }
++        if value == "ASCII" { return .Some([uni_span(0u32, 127u32)]) }
++        if value == "Assigned" { return .Some(uni_spans(UNI_GC, [])) }
++        if uni_name_at(UNI_BINARY, value) is .Some(at) {
++            let runs: str = UNI_BINARY_RUNS[(at / 2u32).to_u64()]
++            return .Some(uni_spans(runs, []))
++        }
++    } else if key != "General_Category" && key != "gc" {
++        return .None
++    }
++    let at: u32 = if uni_name_at(UNI_CATEGORIES, value) is .Some(n) { n / 2u32 + 1u32 } else { return uni_category_group(value) }
++    if at == 30u32 { return .Some(uni_other(uni_spans(UNI_GC, []))) }
++    .Some(uni_spans(UNI_GC, [at]))
++}
++
++// The general categories that are several others together.
++priv fn uni_category_group(name: str) -> Option<Vec<u64>> {
++    let of: Vec<u32> = match name {
++        "Letter" | "L" => [1u32, 2u32, 3u32, 4u32, 5u32],
++        "Cased_Letter" | "LC" => [1u32, 2u32, 3u32],
++        "Mark" | "M" | "Combining_Mark" => [6u32, 7u32, 8u32],
++        "Number" | "N" => [9u32, 10u32, 11u32],
++        "Punctuation" | "P" | "punct" => [12u32, 13u32, 14u32, 15u32, 16u32, 17u32, 18u32],
++        "Symbol" | "S" => [19u32, 20u32, 21u32, 22u32],
++        "Separator" | "Z" => [23u32, 24u32, 25u32],
++        "digit" => [9u32],
++        "cntrl" => [26u32],
++        "Other" | "C" => {
++            let named: Vec<u32> = []
++            for n in 1u32..26u32 { named.push(n) }
++            return .Some(uni_other(uni_spans(UNI_GC, named)))
++        },
++        _ => return .None,
++    }
++    .Some(uni_spans(UNI_GC, of))
++}
++
++priv fn uni_script(name: str, extended: bool) -> Option<Vec<u64>> {
++    if name == "Unknown" || name == "Zzzz" { return .Some(uni_other(uni_spans(UNI_SC, []))) }
++    let known: str = if name == "Qaac" { "Copt" } else if name == "Qaai" { "Zinh" } else { name }
++    let at: u32 = if uni_name_at(UNI_SCRIPTS, known) is .Some(n) { n / 2u32 + 1u32 } else { return .None }
++    let own: Vec<u64> = uni_spans(UNI_SC, [at])
++    if !extended { return .Some(own) }
++    let kept: Vec<u64> = uni_common(own, uni_other(uni_spans(UNI_SCX, [])))
++    .Some(uni_join(kept, uni_spans(UNI_SCX, [at])))
++}
++
++priv const UNI_CATEGORIES: str = " Uppercase_Letter Lu Lowercase_Letter Ll Titlecase_Letter Lt Modifier_Letter Lm Other_Letter Lo Nonspacing_Mark Mn Spacing_Mark Mc Enclosing_Mark Me Decimal_Number Nd Letter_Number Nl Other_Number No Connector_Punctuation Pc Dash_Punctuation Pd Open_Punctuation Ps Close_Punctuation Pe Initial_Punctuation Pi Final_Punctuation Pf Other_Punctuation Po Math_Symbol Sm Currency_Symbol Sc Modifier_Symbol Sk Other_Symbol So Space_Separator Zs Line_Separator Zl Paragraph_Separator Zp Control Cc Format Cf Surrogate Cs Private_Use Co Unassigned Cn "
++priv const UNI_GC: str = "0*w:q w:n 1*3:i 3:k 1*3:i 3:e 1:f 1:i 1:j 1:i 1:d 1*2:i 2*a:9 a*2:i 2*3:j 3*2:i 2*q:1 q:e 1:i 1:f 1:l 1:c 1:l 1*q:2 q:e 1:j 1:f 1:j 1*x:q x:n 1:i 1*4:k 4:m 1:i 1:l 1:m 1:5 1:g 1:j 1:r 1:m 1:l 1:m 1:j 1*2:b 2:l 1:2 1*2:i 2:l 1:b 1:5 1:h 1*3:b 3:i 1*n:1 n:j 1*7:1 7*o:2 o:j 1*8:2 8:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*2:2 2:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*2:2 2:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1*2:1 2:2 1:1 1:2 1:1 1*3:2 3*2:1 2:2 1:1 1:2 1*2:1 2:2 1*3:1 3*2:2 2*4:1 4:2 1*2:1 2:2 1*3:1 3*3:2 3*2:1 2:2 1*2:1 2:2 1:1 1:2 1:1 1:2 1*2:1 2:2 1:1 1*2:2 2:1 1:2 1*2:1 2:2 1*3:1 3:2 1:1 1:2 1*2:1 2*2:2 2:5 1:1 1*3:2 3*4:5 4:1 1:3 1:2 1:1 1:3 1:2 1:1 1:3 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*2:2 2:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*2:2 2:1 1:3 1:2 1:1 1:2 1*3:1 3:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*7:2 7*2:1 2:2 1*2:1 2*2:2 2:1 1:2 1*4:1 4:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*1x:2 1x*2:5 2*q:2 q*i:4 i*4:l 4*c:4 c*e:l e*5:4 5*7:l 7:4 1:l 1:4 1*h:l h*34:6 34:1 1:2 1:1 1:2 1:4 1:l 1:1 1:2 3:4 1*3:2 3:i 1:1 5*2:l 2:1 1:i 1*3:1 4:1 2*2:1 2:2 1*h:1 i*9:1 9*z:2 z:1 1*2:2 2*3:1 3*3:2 3:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*5:2 5:1 1:2 1:j 1:1 1:2 1*2:1 2*2:2 2*1f:1 1f*1c:2 1c:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:m 1*5:6 5*2:8 2:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1*2:1 2:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*2:2 2:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 2*12:1 14:4 1*6:i 6*15:2 15:i 1:d 3*2:m 2:k 2*19:6 19:d 1:6 1:i 1*2:6 2:i 1*2:6 2:i 1:6 9*r:5 v*4:5 4*2:i d*6:r 6*3:j 3*2:i 2:k 1*2:i 2*2:m 2*b:6 b:i 1:r 1*3:i 3*w:5 w:4 1*a:5 a*l:6 l*a:9 a*4:i 4*2:5 2:6 1*2r:5 2r:i 1:5 1*7:6 7:r 1:m 1*6:6 6*2:4 2*2:6 2:m 1*4:6 4*2:5 2*a:9 a*3:5 3*2:m 2:5 1*e:i f:r 1:5 1:6 1*u:5 u*r:6 t*2h:5 2h*b:6 b:5 f*a:9 a*x:5 x*9:6 9*2:4 2:m 1*3:i 3:4 3:6 1*2:k 2*m:5 m*4:6 4:4 1*9:6 9:4 1*3:6 3:4 1*5:6 7*f:i g*p:5 p*3:6 5:i 2*b:5 g*o:5 o:l 1*7:5 7*2:r 7*9:6 9*15:5 15:4 1*o:6 o:r 1*w:6 w:7 1*1i:5 1i:6 1:7 1:6 1:5 1*3:7 3*8:6 8*4:7 4:6 1*2:7 2:5 1*7:6 7*a:5 a*2:6 2*2:i 2*a:9 a:i 1:4 1*f:5 f:6 1*2:7 3*8:5 a*2:5 4*m:5 n*7:5 8:5 4*4:5 6:6 1:5 1*3:7 3*4:6 6*2:7 4*2:7 2:6 1:5 9:7 5*2:5 3*3:5 3*2:6 4*a:9 a*2:5 2*2:k 2*6:b 6:m 1:k 1:5 1:i 1:6 3*2:6 2:7 2*6:5 a*2:5 4*m:5 n*7:5 8*2:5 3*2:5 3*2:5 4:6 2*3:7 3*2:6 6*2:6 4*3:6 6:6 8*4:5 5:5 8*a:9 a*2:6 2*3:5 3:6 1:i b*2:6 2:7 2*9:5 a*3:5 4*m:5 n*7:5 8*2:5 3*5:5 7:6 1:5 1*3:7 3*5:6 6*2:6 2:7 2*2:7 2:6 3:5 g*2:5 2*2:6 4*a:9 a:i 1:k 8:5 1*6:6 7:6 1*2:7 3*8:5 a*2:5 4*m:5 n*7:5 8*2:5 3*5:5 7:6 1:5 1:7 1:6 1:7 1*4:6 6*2:7 4*2:7 2:6 8*2:6 2:7 5*2:5 3*3:5 3*2:6 4*a:9 a:m 1:5 1*6:b g:6 1:5 2*6:5 9*3:5 4*4:5 7*2:5 3:5 2*2:5 5*2:5 5*3:5 6*c:5 g*2:7 2:6 1*2:7 5*3:7 4*3:7 3:6 3:5 7:7 f*a:9 a*3:b 3*6:m 6:k 1:m 6:6 1*3:7 3:6 1*8:5 9*3:5 4*n:5 o*g:5 i:6 1:5 1*3:6 3*4:7 5*3:6 4*4:6 b*2:6 3*3:5 4*2:5 4*2:5 2*2:6 4*a:9 h:i 1*7:b 7:m 1:5 1:6 1*2:7 2:i 1*8:5 9*3:5 4*n:5 o*a:5 b*5:5 7:6 1:5 1:7 1:6 1*5:7 6:6 1*2:7 3*2:7 2*2:6 9*2:7 7*3:5 4*2:5 2*2:6 4*a:9 b*2:5 2:7 d*2:6 2*2:7 2*9:5 a*3:5 4*15:5 15*2:6 2:5 1*3:7 3*4:6 5*3:7 4*3:7 3:6 1:5 1:m 5*3:5 3:7 1*7:b 7*3:5 3*2:6 4*a:9 a*9:b 9:m 1*6:5 7:6 1*2:7 3*i:5 l*o:5 p*9:5 a:5 3*7:5 a:6 5*3:7 3*3:6 4:6 2*8:7 e*a:9 c*2:7 2:i d*1c:5 1c:6 1*2:5 2*7:6 b:k 1*6:5 6:4 1*8:6 8:i 1*a:9 a*2:i 13*2:5 3:5 2*5:5 6*o:5 p:5 2*a:5 a:6 1*2:5 2*9:6 9:5 3*5:5 6:4 2*7:6 8*a:9 c*4:5 10:5 1*3:m 3*f:i f:m 1:i 1*3:m 3*2:6 2*6:m 6*a:9 a*a:b a:m 1:6 1:m 1:6 1:m 1:6 1:e 1:f 1:e 1:f 1*2:7 2*8:5 9*10:5 14*e:6 e:7 1*5:6 5:i 1*2:6 2*5:5 5*b:6 c*10:6 11*8:m 8:6 1*6:m 7*2:m 2*5:i 5*4:m 4*2:i 13*17:5 17*2:7 2*4:6 4:7 1*6:6 6:7 1*2:6 2*2:7 2*2:6 2:5 1*a:9 a*6:i 6*6:5 6*2:7 2*2:6 2*4:5 4*3:6 3:5 1*3:7 3*2:5 2*7:7 7*3:5 3*4:6 4*d:5 d:6 1*2:7 2*2:6 2*6:7 6:6 1:5 1:7 1*a:9 a*3:7 3:6 1*2:m 2*12:1 13:1 6:1 3*17:2 17:i 1:4 1*3:2 3*95:5 96*4:5 6*7:5 8:5 2*4:5 6*15:5 16*4:5 6*x:5 y*4:5 6*7:5 8:5 2*4:5 6*f:5 g*1l:5 1m*4:5 6*1v:5 1x*3:6 3*9:i 9*k:b n*g:5 g*a:m g*2e:1 2g*6:2 8:d 1*h8:5 h8:m 1:i 1*h:5 h:n 1*q:5 q:e 1:f 4*23:5 23*3:i 3*3:a 3*8:5 f*i:5 i*3:6 3:7 a*j:5 j*2:6 2:7 1*2:i b*i:5 i*2:6 e*d:5 e*3:5 4*2:6 e*1g:5 1g*2:6 2:7 1*7:6 7*8:7 8:6 1*2:7 2*b:6 b*3:i 3:4 1*3:i 3:k 1:5 1:6 3*a:9 g*a:b g*6:i 6:d 1*4:i 4*3:6 3:r 1:6 1*a:9 g*z:5 z:4 1*1h:5 1o*5:5 5*2:6 2*y:5 y:6 1:5 6*1y:5 28*v:5 w*3:6 3*4:7 4*2:6 2*3:7 7*2:7 2:6 1*6:7 6*3:6 7:m 4*2:i 2*a:9 a*u:5 w*5:5 g*18:5 1c*q:5 w*a:9 a:b 4*y:m y*n:5 n*2:6 2*2:7 2:6 3*2:i 2*1h:5 1h:7 1:6 1:7 1*7:6 8:6 1:7 1:6 1*2:7 2*8:6 8*6:7 6*a:6 c:6 1*a:9 g*a:9 g*7:i 7:4 1*6:i 8*e:6 e:8 1*v:6 x*c:6 w*4:6 4:7 1*1b:5 1b:6 1:7 1*5:6 5:7 1:6 1*5:7 5:6 1*2:7 2*8:5 9*2:i 2*a:9 a*7:i 7*a:m a*9:6 9*9:m 9*3:i 3*2:6 2:7 1*u:5 u:7 1*4:6 4*2:7 2*2:6 2:7 1*3:6 3*2:5 2*a:9 a*18:5 18:6 1:7 1*2:6 2*3:7 3:6 1:7 1*3:6 3*2:7 a*4:i 4*10:5 10*8:7 8*8:6 8*2:7 2*2:6 5*5:i 5*a:9 d*3:5 3*a:9 a*u:5 u*6:4 6*2:i 2*9:2 9:1 1:2 6*17:1 19*3:1 3*8:i g*3:6 3:i 1*d:6 d:7 1*7:6 7*4:5 4:6 1*6:5 6:6 1*2:5 2:7 1*2:6 2:5 6*18:2 18*1r:4 1r*d:2 d:4 1*y:2 y*11:4 11*1s:6 1s:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*9:2 9:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*9:2 9*8:1 8*6:2 8*6:1 8*8:2 8*8:1 8*8:2 8*8:1 8*6:2 8*6:1 8*8:2 9:1 2:1 2:1 2:1 1*8:2 8*8:1 8*e:2 g*8:2 8*8:3 8*8:2 8*8:3 8*8:2 8*8:3 8*5:2 6*2:2 2*4:1 4:3 1:l 1:2 1*3:l 3*3:2 4*2:2 2*4:1 4:3 1*3:l 3*4:2 6*2:2 2*4:1 5*3:l 3*8:2 8*5:1 5*3:l 5*3:2 4*2:2 2*4:1 4:3 1*2:l 3*b:n b*5:r 5*6:d 6*2:i 2:g 1:h 1:e 1*2:g 2:h 1:e 1:g 1*8:i 8:o 1:p 1*5:r 5:n 1*9:i 9:g 1:h 1*4:i 4*2:c 2*3:i 3:j 1:e 1:f 1*b:i b:j 1:i 1:c 1*a:i a:n 1*5:r 6*a:r a:b 1:4 3*6:b 6*3:j 3:e 1:f 1:4 1*a:b a*3:j 3:e 1:f 2*d:4 g*y:k 1c*d:6 d*4:8 4:6 1*3:8 3*c:6 r*2:m 2:1 1*4:m 4:1 1*2:m 2:2 1*3:1 3*2:2 2*3:1 3:2 1:m 1:1 1*2:m 2:j 1*5:1 5*6:m 6:1 1:m 1:1 1:m 1:1 1:m 1*4:1 4:m 1:2 1*4:1 4:2 1*4:5 4:2 1*2:m 2*2:2 2*2:1 2*5:j 5:1 1*4:2 4:m 1:j 1*2:m 2:2 1:m 1*g:b g*z:a z:1 1:2 1*4:a 4:b 1*2:m 6*5:j 5*5:m 5*2:j 2*4:m 4:j 1*2:m 2:j 1*2:m 2:j 1*7:m 7:j 1*v:m v*2:j 2*2:m 2:j 1:m 1:j 1*v:m v*7g:j 7g*8:m 8:e 1:f 1:e 1:f 1*k:m k*2:j 2*7:m 7:e 1:f 1*29:m 29:j 1*u:m u*p:j p*14:m 14*6:j 6*20:m 2m*b:m w*1o:b 1o*26:m 26*m:b m*53:m 53:j 1*9:m 9:j 1*1i:m 1i*8:j 8*33:m 33:j 1*6w:m 6w:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1*u:b u*18:m 18*5:j 5:e 1:f 1*v:j v:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1*g:j g*74:m 74*3n:j 3n:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1*1r:j 1r:e 1:f 1:e 1:f 1*w:j w:e 1:f 1*76:j 76*1c:m 1c*l:j l*2:m 2*6:j 6*13:m 15*3u:m 3u*1c:1 1c*1c:2 1c:1 1:2 1*3:1 3*2:2 2:1 1:2 1:1 1:2 1:1 1:2 1*4:1 4:2 1:1 1*2:2 2:1 1*6:2 6*2:4 2*3:1 3:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*2:2 2*6:m 6:1 1:2 1:1 1:2 1*3:6 3:1 1:2 6*4:i 4:b 1*2:i 2*12:2 13:2 6:2 3*1k:5 1r:4 1:i f:6 1*n:5 w*7:5 8*7:5 8*7:5 8*7:5 8*7:5 8*7:5 8*7:5 8*7:5 8*w:6 w*2:i 2:g 1:h 1:g 1:h 1*3:i 3:g 1:h 1:i 1:g 1:h 1*9:i 9:d 1*2:i 2:d 1:i 1:g 1:h 1*2:i 2:g 1:h 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1*5:i 5:4 1*a:i a*2:d 2*4:i 4:d 1:i 1:e 1*d:i d*2:m 2*3:i 3:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:d z*q:m r*2h:m 2t*5y:m 6o*g:m g:n 1*3:i 3:m 1:4 1:5 1:a 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1*2:m 2:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:d 1:e 1*2:f 2:m 1*9:a 9*4:6 4*2:7 2:d 1*5:4 5*2:m 2*3:a 3:4 1:5 1:i 1*2:m 3*2e:5 2g*2:6 2*2:l 2*2:4 2:5 1:d 1*2i:5 2i:i 1*3:4 3:5 6*17:5 18*2m:5 2n*2:m 2*4:b 4*a:m a*w:5 w*12:m 1b:m 1*g:5 g*v:m w*a:b a*u:m u*8:b 8:m 1*f:b f*w:m w*a:b a*13:m 13*f:b f*8w:m 8w*534:5 534*1s:m 1s*g7p:5 g7p:4 1*vr:5 vu*1j:m 1s*14:5 14*6:4 6*2:i 2*7g:5 7g:4 1*3:i 3*g:5 g*a:9 a*2:5 m:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:5 1:6 1*3:8 3:i 1*a:6 a:i 1:4 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1*2:4 2*2:6 2*1y:5 1y*a:a a*2:6 2*6:i e*n:l n*9:4 9*2:l 2:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1*3:2 3:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:4 1*8:2 8:1 1:2 1:1 1:2 1*2:1 2:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:4 1*2:l 2:1 1:2 1:1 1:2 1:5 1:1 1:2 1:1 1*3:2 3:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1*5:1 5:2 1*5:1 5:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1*4:1 4:2 1:1 1:2 1*2:1 2:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 1:2 1:1 l*4:4 4:1 1:2 1:5 1*2:4 2:2 1*7:5 7:6 1*3:5 3:6 1*4:5 4:6 1*n:5 n*2:7 2*2:6 2:7 1*4:m 4:6 4*6:b 6*2:m 2:k 1:m 7*1g:5 1g*4:i c*2:7 2*1e:5 1e*g:7 g*2:6 a*2:i 2*a:9 g*i:6 i*6:5 6*3:i 3:5 1:i 1*2:5 2:6 1*a:9 a*s:5 s*8:6 8*2:i 2*n:5 n*b:6 b*2:7 d:i 1*t:5 w*3:6 3:7 1*1b:5 1b:6 1*2:7 2*4:6 4*2:7 2*2:6 2*3:7 3*d:i e:4 1*a:9 e*2:i 2*5:5 5:6 1:4 1*9:5 9*a:9 a*5:5 6*15:5 15*6:6 6*2:7 2*2:6 2*2:7 2*2:6 b*3:5 3:6 1*8:5 8:6 1:7 3*a:9 c*4:i 4*g:5 g:4 1*6:5 6*3:m 3:5 1:7 1:6 1:7 1*1e:5 1e:6 1:5 1*3:6 3*2:5 2*2:6 2*5:5 5*2:6 2:5 1:6 1:5 p*2:5 2:4 1*2:i 2*b:5 b:7 1*2:6 2*2:7 2*2:i 2:5 1*2:4 2:7 1:6 b*6:5 8*6:5 8*6:5 f*7:5 8*7:5 8*17:2 17:l 1*4:4 4*9:2 9:4 1*2:l 6*28:2 28*z:5 z*2:7 2:6 1*2:7 2:6 1*2:7 2:i 1:7 1:6 3*a:9 g*8mc:5 8mo*n:5 r*1d:5 1h*1kw:s 1kw*4xs:t 4xs*a6:5 a8*2y:5 40*7:2 j*5:2 a:5 1:6 1*a:5 a:j 1*d:5 e*5:5 6:5 2*2:5 3*2:5 3*30:5 30*h:l h*g:m g*a3:5 a3:f 1:e 1*g:m g*1s:5 1s*2:m 2*1i:5 1i*8:m 14*c:5 c:k 1*3:m 3*g:6 g*7:i 7:e 1:f 1:i 7*g:6 g:i 1*2:d 2*2:c 2:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1:e 1:f 1*2:i 2:e 1:f 1*4:i 4*3:c 3*3:i 4*4:i 4:d 1:e 1:f 1:e 1:f 1:e 1:f 1*3:i 3:j 1:d 1*3:j 4:i 1:k 1*2:i 6*5:5 6*3r:5 3t:r 2*3:i 3:k 1*3:i 3:e 1:f 1:i 1:j 1:i 1:d 1*2:i 2*a:9 a*2:i 2*3:j 3*2:i 2*q:1 q:e 1:i 1:f 1:l 1:c 1:l 1*q:2 q:e 1:j 1:f 1:j 1:e 1:f 1:i 1:e 1:f 1*2:i 2*a:5 a:4 1*19:5 19*2:4 2*v:5 y*6:5 8*6:5 8*6:5 8*3:5 6*2:k 2:j 1:l 1:m 1*2:k 3:m 1*4:j 4*2:m c*3:r 3*2:m 4*c:5 d*q:5 r*j:5 k*2:5 3*f:5 h*e:5 1c*3f:5 3k*3:i 7*19:b 1c*9:m 9*1h:a 1h*4:b 4*h:m h*2:b 2*3:m 4*d:m g:m 1c*19:m 19:6 3n*t:5 w*1d:5 1s:6 1*r:b v*w:5 w*4:b d*k:5 k:a 1*8:5 8:a 6*12:5 12*5:6 a*u:5 v:i 1*10:5 14*8:5 8:i 1*5:a 1b*14:1 14*14:2 14*26:5 28*a:9 g*10:1 14*10:2 14*14:5 1c*1g:5 1r:i 1*b:1 c*f:1 g*7:1 8*2:1 3*b:2 c*f:2 g*7:2 8*2:2 5*1g:5 1s*8n:5 8w*m:5 w*8:5 w*6:4 7*16:4 17*9:4 26*6:5 8:5 2*18:5 19*2:5 5:5 3*n:5 o:i 1*8:b 8*n:5 n*2:m 2*7:b 7*v:5 13*9:b 1l*j:5 k*2:5 7*5:b 5*m:5 m*6:b 9:i 1*q:5 v:i 1*q:5 1s*1k:5 1o*2:b 2*2:5 2*g:b i*1a:b 1a:5 1*3:6 4*2:6 7*4:6 4*4:5 5*3:5 4*t:5 v*3:6 7:6 1*9:b g*9:i g*t:5 t*2:b 2:i 1*t:5 t*3:b z*8:5 8:m 1*s:5 s*2:6 6*5:b 5*7:i g*1i:5 1l*7:i 7*m:5 o*8:b 8*j:5 o*8:b 8*i:5 p*4:i g*7:b 2f*21:5 3k*1f:1 1s*1f:2 1m*6:b 6*10:5 10*4:6 c*a:9 g*a:9 a*4:5 4:4 1:5 1*m:1 p*5:6 5:d 1:4 1*m:2 u*2:j 5u*v:b w*16:5 17*2:6 2:d 3*2:5 i*3:5 3:4 1*2:5 a:i 1*8:m 15*6:6 6*t:5 t*a:b a:5 9*m:5 m*b:6 b*4:b 4*5:i r*i:5 i*4:6 4*4:i 16*l:5 l*7:b r*n:5 w:7 1:6 1:7 1*1h:5 1h*f:6 f*7:i b*k:b k*a:9 a:6 1*2:5 2*2:6 2:5 a*3:6 3:7 1*19:5 19*3:7 3*4:6 4*2:7 2*2:6 2*2:i 2:r 1*4:i 4:6 b:r 3*p:5 w*a:9 g*3:6 3*10:5 10*5:6 5:7 1*8:6 9*a:9 a*4:i 4:5 1*2:7 2:5 9*z:5 z:6 1*2:i 2:5 a*2:6 2:7 1*1c:5 1c*3:7 3*9:6 9*2:7 2*4:5 4*4:i 4*4:6 4:i 1:7 1:6 1*a:9 a:5 1:i 1:5 1*3:i 4*k:b v*i:5 j*p:5 p*3:7 3*3:6 3*2:7 2:6 1:7 1*2:6 2*6:i 6:6 1*2:5 2:6 1r*7:5 8:5 2*4:5 5*f:5 g*a:5 a:i 7*1b:5 1b:6 1*3:7 3*8:6 d*a:9 g*2:6 2*2:7 3*8:5 a*2:5 4*m:5 n*7:5 8*2:5 3*5:5 6*2:6 2:5 1*2:7 2:6 1*4:7 6*2:7 4*3:7 5:5 7:7 6*5:5 5*2:7 4*7:6 a*5:6 g*a:5 b:5 3:5 2*12:5 13:5 1*3:7 3*6:6 7:7 3:7 2*4:7 5*2:7 2:6 1:7 1:6 1:5 1:6 1:5 1*2:i 3*2:i a*2:6 v*1h:5 1h*3:7 3*8:6 8*2:7 2*3:6 3:7 1:6 1*4:5 4*5:i 5*a:9 a*2:i 3:i 1:6 1*3:5 x*1c:5 1c*3:7 3*6:6 6:7 1:6 1*4:7 4*2:6 2:7 1*2:6 2*2:5 2:i 1:5 9*a:9 4w*1b:5 1b*3:7 3*4:6 6*4:7 4*2:6 2:7 1*2:6 2*n:i n*4:5 4*2:6 10*1c:5 1c*3:7 3*8:6 8*2:7 2:6 1:7 1*2:6 2*3:i 3:5 c*a:9 g*d:i w*17:5 17:6 1:7 1:6 1*2:7 2*6:6 6:7 1:6 1:5 1:i 7*a:9 g*k:9 1c*r:5 t:6 1:7 1:6 1*2:7 2*4:6 4:7 1*5:6 9*a:9 a*2:b 2*3:i 3:m 1*7:5 5c*18:5 18*3:7 3*9:6 9:7 1*2:6 2:i 2t*w:1 w*w:2 w*a:9 a*9:b l*8:5 a:5 3*8:5 9*2:5 3*o:5 o*6:7 7*2:7 4*2:6 2:7 1:6 1:5 1:7 1:5 1:7 1:6 1*3:i c*a:9 28*8:5 a*13:5 13*3:7 3*4:6 6*2:6 2*4:7 4:6 1:5 1:i 1:5 1:7 s:5 1*a:6 a*14:5 14*6:6 6:7 1:5 1*4:6 4*8:i 8:6 9:5 1*6:6 6*2:7 2*3:6 3*1a:5 1a*d:6 d:7 1*2:6 2*3:i 3:5 1*5:i i*21:5 28*a:i 2o:6 1:7 1*3:6 3:7 1:6 1:7 2h*x:5 x:i f*a:9 g*9:5 a*11:5 11:7 1*7:6 8*6:6 6:7 1:6 1:5 1*5:i f*a:9 a*j:b m*2:i 2*u:5 w*m:6 n:7 1*7:6 7:7 1*2:6 2:7 1*2:6 23*7:5 8*2:5 3*12:5 12*6:6 9:6 2*2:6 3*7:6 7:5 1:6 9*a:9 g*6:5 7*2:5 3*w:5 w*5:7 6*2:6 3*2:7 2:6 1:7 1:6 1:5 8*a:9 g*15:5 15:4 1*2:5 6*a:9 74*j:5 j*2:6 2*2:7 2*2:i 9*2:6 2:5 1:7 1*d:5 e*y:5 y*2:7 2*5:6 8*2:7 2:6 1:7 1:6 1*d:i d*a:9 a:6 2e:5 g*l:b l*8:m 8*4:k 4*h:m u:i 1*pm:5 sg*33:a 34*5:i g*5g:5 26o*2p:5 2p*2:i f*ts:5 ts*g:r g:6 1*6:5 6*f:6 p*32z:5 334*g7:5 5q8*u:5 u*c:6 c*3:7 3*3:6 3*a:9 1cg*ft:5 g0*v:5 w*a:9 e*2:i 2*27:5 28*a:9 g*u:5 w*5:6 5:i b*1c:5 1c*7:6 7*5:i 5*4:m 4*4:4 4:i 1:m b*a:9 b*7:b 8*l:5 q*j:5 cj*3:4 3*14:5 14*2:4 2*3:i 3*a:9 5s*w:1 w*w:2 w*n:b n*4:i 9*p:1 r*p:2 1x*23:5 27:6 1:5 1*1j:7 1q*4:6 4*d:4 25*2:4 2:i 1:4 1:6 c*2:7 2*2:4 2*3:a c*5p2:5 5q7*w:5 3l*37:5 6sw*4:4 5*7:4 8*2:4 3*83:5 8i:5 u*3:5 5:5 f*4:5 c*b0:5 234*2z:5 34*d:5 g*9:5 g*a:5 c:m 1*2:6 2:i 1*4:r 31c*6o:m 6o*a:9 a*3:m 6*c4:m ca*n:m 12*g:m g:j g*1a:6 1c*n:6 w*38:m 4w*6u:m 74*13:m 15*1o:m 1o*2:7 2*3:6 3*3:m 3*6:7 6*8:r 8*8:6 8*2:m 2*7:6 7*u:m u*4:6 4*1p:m 2a*1u:m 1u*3:6 3:m 3f*k:b w*k:b w*2f:m 2o*p:b 4g*q:1 q*q:2 q*q:1 q*7:2 8*i:2 i*q:1 q*q:2 q:1 2*2:1 4:1 3*2:1 4*4:1 5*8:1 8*4:2 5:2 2*7:2 8*b:2 b*q:1 q*q:2 q*2:1 3*4:1 6*8:1 9*7:1 8*q:2 q*2:1 3*4:1 5*5:1 6:1 4*7:1 8*q:2 q*q:1 q*q:2 q*q:1 q*q:2 q*q:1 q*q:2 q*q:1 q*q:2 q*q:1 q*q:2 q*q:1 q*s:2 u*p:1 p:j 1*p:2 p:j 1*6:2 6*p:1 p:j 1*p:2 p:j 1*6:2 6*p:1 p:j 1*p:2 p:j 1*6:2 6*p:1 p:j 1*p:2 p:j 1*6:2 6*p:1 p:j 1*p:2 p:j 1*6:2 6:1 1:2 3*1e:9 1e*e8:m e8*1j:6 1j*4:m 4*1e:6 1e*8:m 8:6 1*e:m e:6 1*2:m 2*5:i k*5:6 6*f:6 v3*a:2 a:5 1*k:2 q*6:2 63*7:6 8*h:6 j*7:6 8*2:6 3*5:6 a*1q:4 2n:6 35*19:5 1c*7:6 7*7:4 9*a:9 e:5 1:m 8x*u:5 u:6 i*18:5 18*4:6 4*a:9 f:k cx*r:5 r:4 1*4:6 4*a:9 68*u:5 u*2:6 2:5 1*a:9 e:i 5d*v:5 w*3:5 3:6 1*2:5 2:6 1*7:5 7*2:6 2*5:5 5:6 9:5 1:4 69*7:5 8*4:5 5*2:5 3*f:5 g*5h:5 5j*9:b 9*7:6 1c*y:1 y*y:2 y*7:6 7:4 5*a:9 e*2:i lv*1n:b 1n:m 1*3:b 3:k 1*4:b 28*19:b 19:m 1*f:b 5t*4:5 5*r:5 s*2:5 3:5 3:5 2*a:5 b*4:5 5:5 2:5 7:5 5:5 2:5 2:5 2*3:5 4*2:5 3:5 3:5 2:5 2:5 2:5 2:5 2*2:5 3:5 3*4:5 5*7:5 8*4:5 5*4:5 5:5 2*a:5 b*h:5 m*3:5 4*5:5 6*h:5 1x*2:j 7k*18:m 1c*2s:m 34*f:m h*f:m g*f:m g*11:m 1b*d:b d*4h:m 61*t:m 16*18:m 1c*9:m g*2:m g*6:m 4g*6z:m 6z*5:l 5*k9:m kc*h:m k*d:m g*62:m 68*c:m g:m g*c:m g*1k:m 1s*a:m g*14:m 1c*u:m w*c:m g*2:m g*9:j 1c*9k:m 9s*e:m g*d:m g*b:m e*1l:m 1m:m 5*g:m i*c:m g*a:m h*43:m 44*2k:m 2k*a:9 a:m sm*wyo:5 wzk*3dq:5 3ds*4ge:5 4gg*5rl:5 5s0*ha:5 2ds*f2:5 1kw*3t7:5 3tc*6ju:5 fcfl:r v*2o:r 68*6o:6 1edc*1eke:t 1ekg*1eke:t"
++priv const UNI_SC: str = "0*1t:g 1t*q:1 q*6:g 6*q:1 q*1b:g 1b:1 1*f:g f:1 1*5:g 5*n:1 n:g 1*v:1 v:g 1*ch:1 ch*13:g 13*5:1 5*5:g 5*2:r 2*k:g k*34:4s 34*4:2 4:g 1*3:2 5*4:2 4:g 1:2 5:2 1:g 1:2 1:g 1*3:2 4:2 2*k:2 l*1r:2 1r*e:4r e*g:2 g*3p:3 3p*2:4s 2*4p:3 4q*12:c 14*1e:c 1g*3:c 4*1j:9 1r*r:9 v*6:9 h*5:8 5:g 1*6:8 6:g 1*e:8 e:g 1*3:8 3:g 1*w:8 w:g 1*a:8 a*b:4s b*q:8 q:4s 1*30:8 30:g 1*y:8 y*e:42 f*1o:42 1q*3:42 3*1c:8 1c*1e:4c 1s*1n:2z 1p*3:2z 3*1a:3p 1c*f:3p g*s:2f u:2f 2*b:42 g*y:8 13*23:8 23:g 1*t:8 t*29:a 29*4:4s 4*f:a f*2:g 2*q:a q*4:e 5*8:e a*2:e 4*m:e n*7:e 8:e 4*4:e 6*9:e b*2:e 4*4:e c:e 5*2:e 3*5:e 7*p:e r*3:1l 4*6:1l a*2:1l 4*m:1l n*7:1l 8*2:1l 3*2:1l 3*2:1l 4:1l 2*5:1l 9*2:1l 4*3:1l 6:1l 8*4:1l 5:1l 8*h:1l r*3:1j 4*9:1j a*3:1j 4*m:1j n*7:1j 8*2:1j 3*5:1j 7*a:1j b*3:1j 4*3:1j 5:1j g*4:1j 6*c:1j j*7:1j 8*3:3e 4*8:3e a*2:3e 4*m:3e n*7:3e 8*2:3e 3*5:3e 7*9:3e b*2:3e 4*3:3e a*3:3e 7*2:3e 3*5:3e 7*i:3e s*2:f 3*6:f 9*3:f 4*4:f 7*2:f 3:f 2*2:f 5*2:f 5*3:f 6*c:f g*5:f 8*3:f 4*4:f 6:f 7:f f*l:f q*d:4b e*3:4b 4*n:4b o*g:4b i*9:4b a*3:4b 4*4:4b b*2:4b 3*3:4b 4*2:4b 4*4:4b 6*a:4b h*9:4b 9*d:1v e*3:1v 4*n:1v o*a:1v b*5:1v 7*9:1v a*3:1v 4*4:1v b*2:1v 7*3:1v 4*4:1v 6*a:1v b*3:1v f*d:2e e*3:2e 4*1f:2e 1g*3:2e 4*6:2e a*g:2e i*q:2e r*3:3v 4*i:3v l*o:3v p*9:3v a:3v 3*7:3v a:3v 5*6:3v 7:3v 2*8:3v e*a:3v c*3:3v f*1m:b 1q:g 1*s:b 1t*2:24 3:24 2*5:24 6*o:24 p:24 2*n:24 p*5:24 6:24 2*7:24 8*a:24 c*4:24 10*20:4d 21*10:4d 14*13:4d 14*10:4d 11*f:4d g*7:4d 7*4:g 4*2:4d 13*4g:2t 4g*12:d 13:d 6:d 3*17:d 17:g 1*4:d 4*74:7 74*21:1e 22*4:1e 6*7:1e 8:1e 2*4:1e 6*15:1e 16*4:1e 6*x:1e y*4:1e 6*7:1e 8:1e 2*4:1e 6*f:1e g*1l:1e 1m*4:1e 6*1v:1e 1x*w:1e z*q:1e w*2e:11 2g*6:11 8*hs:w hs*t:32 w*23:3o 23*3:g 3*b:3o i*m:43 v:43 1*l:1o l*2:g b*k:v w*d:44 e*3:44 4*2:44 e*2m:20 2o*a:20 g*a:20 g*2:2q 2*2:g 2:2q 1:g 1*k:2q q*2h:2q 2o*17:2q 1c*1y:w 28*v:26 w*c:26 g*c:26 g:26 4*c:26 c*u:45 w*5:45 g*18:2x 1c*q:2x w*b:2x e*2:2x 2*w:20 w*s:u u*2:u 2*1r:46 1s*t:46 v*b:46 h*a:46 g*e:46 g*1a:4s 1c*c:4s w*25:m 26*1e:m 1e*1s:3z 1s*1g:p 1o*4:p 4*1k:25 1n*f:25 i*3:25 3*1c:33 1c*b:3 g*17:d 19*3:d 3*8:3z g*3:4s 3:g 1*d:4s d:g 1*7:4s 7*4:g 4:4s 1*6:g 6:4s 1*3:g 3*2:4s 2:g 6*12:1 12*5:2 5:3 1*1d:1 1d*5:2 5*4:1 4*5:2 5*d:1 d:3 1*1y:1 1y:2 1*1s:4s 1s*74:1 74*m:2 o*6:2 8*12:2 14*6:2 8*8:2 9:2 2:2 2:2 2*v:2 x*1h:2 1i*f:2 g*e:2 g*6:2 7*j:2 l*3:2 4*9:2 a*c:g c*2:4s 2*2f:g 2g*b:g b:1 3*b:g b:1 1*f:g g*d:1 g*y:g 1c*x:4s 1c*12:g 12:2 1*3:g 3*2:1 2*6:g 6:1 1*r:g r:1 1*h:g h*15:1 15*3:g 7*ii:g j4*b:g w*ps:g ps*74:t 74*hg:g hi*3u:g 3u*2o:1g 2o*w:1 w*38:4r 3d*7:4r 7*12:d 13:d 6:d 3*1k:4e 1r*2:4e g:4e 1*n:1e w*7:1e 8*7:1e 8*7:1e 8*7:1e 8*7:1e 8*7:1e 8*7:1e 8*7:1e 8*w:3 w*2m:g 3k*q:4 r*2h:4 2t*5y:4 6o*l:g l:4 1:g 1:4 1*p:g p*9:4 9*4:4s 4*2:7 2*8:g 8*4:4 4*4:g 5*2e:5 2g*2:4s 2*2:g 2*3:5 3:g 1*2i:6 2i*2:g 2*3:6 8*17:r 18*2m:7 2n*g:g g*w:r w*12:g 1b:g 1*g:6 g*v:7 w*1s:g 1s*v:7 v*29:g 29*1b:6 1b:g 1*2g:6 2g*4o:g 4o*534:4 534*1s:g 1s*g74:4 g74*wd:4p wg*1j:4p 1s*1c:29 1c*8c:4k 8w*2o:3 2o*2g:n 2o*y:g y*2u:1 2u*3:g 3*2a:1 2u*f:1 f*19:41 1c*a:g g*1k:3k 1s*1y:3q 26*c:3q i*w:a w*1a:1x 1a:g 1:1x 1*10:3n 1b:3n 1*t:7 w*26:1t 27:g 1*a:1t e*2:1t 2*v:2t w*1j:10 1s*e:10 g*a:10 c*4:10 4*w:2t w*1v:47 2j*5:47 5*n:2k x*6:1e 8*6:1e 8*6:1e f*7:1e 8*7:1e 8*17:1 17:g 1*9:1 9:2 1*4:1 4*2:g 6*28:11 28*1a:2k 1c*a:2k g*8mc:7 8mo*n:7 r*1d:7 6k5*a6:4 a8*2y:4 40*7:1 j*5:c a*q:9 r*5:9 6:9 2*2:9 3*2:9 3*a:9 a*dq:8 dq*2:g 2*40:8 4w*g:8 g*g:4s g*a:g g*e:4s e*2:3 2*z:g 10*j:g k*4:g 8*5:8 6*3r:8 3t:g 2*w:g w*q:1 q*6:g 6*q:1 q*b:g b*a:6 a:g 1*19:6 19*2:g 2*v:7 y*6:7 8*6:7 8*6:7 8*3:7 6*7:g 8*7:g h*5:g 7*c:28 d*q:28 r*j:28 k*2:28 3*f:28 h*e:28 1c*3f:28 3k*3:g 7*19:g 1c*9:g 9*27:2 28*d:g g:2 1c*19:g 19:4s 3n*t:2a w*1d:x 1s:4s 1*r:g v*10:36 19*3:36 3*r:1h w*17:38 1c*u:4j v:4j 1*10:39 14*e:39 1k*28:17 28*1c:3s 1c*u:3g w*a:3g g*10:3f 14*10:3f 14*14:1c 1c*1g:y 1r:y 1*b:4l c*f:4l g*7:4l 8*2:4l 3*b:4l c*f:4l g*7:4l 8*2:4l 5*1g:4g 1s*8n:27 8w*m:27 w*8:27 w*6:1 7*16:1 17*9:1 26*6:15 8:15 2*18:15 19*2:15 5:15 3:15 1*m:1q n*9:1q 9*w:3i w*v:2u 13*9:2u 1l*j:1p k*2:1p 7*5:1p 5*s:3l v:3l 1*q:2b v:2b 1*q:4u 1s*w:2n w*o:2m s*k:2m m*1a:2m 1a*4:1y 5*2:1y 7*8:1y 9*3:1y 4*t:1y v*3:1y 7*a:1y h*9:1y g*w:3b w*w:37 1s*13:2g 17*c:2g l*1i:l 1l*7:l 7*m:1s o*8:1s 8*j:1r o*8:1r 8*i:3m p*4:3m g*7:3m 2f*21:3c 3k*1f:35 1s*1f:35 1m*6:35 6*14:1n 1c*a:1n g*12:1f 15*t:1f 11*2:1f 5u*v:8 w*16:4o 17*3:4o 5*2:4o i*6:8 e*9:8 16*6:8 6*14:3a 1c*16:3w 1s*q:3d 1s*s:12 1c*n:1d w*26:s 2a*10:s 19:s 1*1v:1u 25:1u 3*p:3x w*a:3x g*1h:z 1i*i:z q*13:2c 1c*2o:3r 2p*k:3v v*i:21 j*1b:21 31*7:2s 8:2s 2*4:2s 5*f:2s g*b:2s h*1n:22 1s*a:22 g*4:1i 5*8:1i a*2:1i 4*m:1i n*7:1i 8*2:1i 3*5:1i 6:4s 1*9:1i b*2:1i 4*3:1i 5:1i 7:1i 6*7:1i 9*7:1i a*5:1i g*a:4i b:4i 3:4i 2*12:4i 13*a:4i b:4i 3:4i 2*4:4i 5*a:4i b*2:4i a*2:4i v*2k:2y 2l*5:2y z*20:4f 28*a:4f 4w*1i:3t 1k*12:3t 20*1x:2p 28*a:2p g*d:2q w*1m:48 1s*a:48 g*k:2t 1c*r:j t*f:j j*n:j 5s*1o:19 4g*2b:4n 2n:4n 1*7:18 9:18 3*8:18 9*2:18 3*u:18 v*2:18 4*c:18 l*a:18 28*8:2w a*1a:2w 1c*b:2w 12*20:4q 28*2b:3y 2o*g:w g*1l:3j 1s*a:a 2o*8:3r 2o*y:40 1c*a:40 g*9:q a*19:q 1a*e:q o*t:q w*w:2h y*m:2h n*e:2h 2f*7:2i 8*2:2i 3*18:2i 1b:2i 2*2:2i 3*9:2i h*a:2i g*6:1k 7*2:1k 3*11:1k 12*2:1k 3*6:1k d*a:1k g*18:4w 1c*a:4w 74*p:2d w*h:1w i*15:1w 18*t:1w 36:29 g*1e:f 1r:f 1*pm:14 sg*33:14 34*5:14 g*5g:14 26o*2r:16 34*uu:1b v4*32z:1b 334*g7:k 5q8*1m:1m 1ds*ft:n g0*v:2r w*a:2r e*2:2r 2*27:49 28*a:49 g*u:o w*6:o g*1y:3h 28*a:3h b*7:3h 8*l:3h q*j:3h cj*1m:23 74*2j:2j 2o*p:4t r*p:4t 1x*23:2o 27*1l:2o 1s*h:2o 29:4a 1:30 1*2:4 2:1z c*7:4 g*5c0:4a 5c0*d2:1z e7:1z 1*v:4a 3k*37:4a 6sw*4:6 5*7:6 8*2:6 3:6 1*7z:5 7z*3:6 i:5 u*3:5 5:6 f*4:6 c*b0:30 234*2z:1a 34*d:1a g*9:1a g*a:1a c*4:1a 4*4:g 31c*71:g 74*c4:g ca*n:g 12*h:g w*1a:4s 1c*n:4s w*38:g 4w*6u:g 74*13:g 15*1q:g 1q*3:4s 3*h:g h*8:4s 8*2:g 2*7:4s 7*u:g u*4:4s 4*1p:g 2a*1y:2 5c*k:g w*k:g w*2f:g 2o*p:g 4g*2d:g 2e*1z:g 20*2:g 4:g 3*2:g 4*4:g 5*c:g d:g 2*7:g 8*1t:g 1u*4:g 6*8:g 9*7:g 8*s:g t*4:g 5*5:g 6:g 4*7:g 8*9g:g 9i*84:g 86*1e:g 1e*i4:3u ij*5:3u 6*f:3u v3*v:1 11*6:1 63*7:1g 8*h:1g j*7:1g 8*2:1g 3*5:1g a*1q:3 2n:3 35*19:31 1c*e:31 g*a:31 e*2:31 8y*v:4h 1c*1m:4m 1r:4m cx*16:2v 74*17:34 1b:34 5d*v:4v w*m:4v u*2:4v 6a*7:1e 8*4:1e 5*2:1e 3*f:1e g*5h:2l 5j*g:2l 1l*24:i 28*a:i e*2:i lv*1w:g 40*1p:g 73*4:8 5*r:8 s*2:8 3:8 3:8 2*a:8 b*4:8 5:8 2:8 7:8 5:8 2:8 2:8 2*3:8 4*2:8 3:8 3:8 2:8 2:8 2:8 2:8 2*2:8 3:8 3*4:8 5*7:8 8*4:8 5*4:8 5:8 2*a:8 b*h:8 m*3:8 4*5:8 6*h:8 1x*2:8 7k*18:g 1c*2s:g 34*f:g h*f:g g*f:g g*11:g 1b*4u:g 6e*q:g q:5 1*2:g f*18:g 1c*9:g g*2:g g*6:g 4g*rd:g rg*h:g k*d:g g*62:g 68*c:g g:g g*c:g g*1k:g 1s*a:g g*14:g 1c*u:g w*c:g g*2:g g*9:g 1c*9k:g 9s*e:g g*d:g g*b:g e*1l:g 1m:g 5*g:g i*c:g g*a:g h*43:g 44*2v:g vg*wyo:4 wzk*3dq:4 3ds*4ge:4 4gg*5rl:4 5s0*ha:4 2ds*f2:4 1kw*3t7:4 3tc*6ju:4 fcfl:g v*2o:g 68*6o:4s"
++priv const UNI_SCX: str = "53:1.2.4.d.l.x.13.1a.1c.1g.1h.1k.2b.2c.38.3s.4r ed:1.3.a.b.e.29.4h b:1.r 2*3:1.r 4:1.29 a:1.b 2:1.r 13:1.2.3.11.13.38.40.45.4r 1:1.2.3.11.3f.40.45.4g 1:1.3.11.4e 1:1.b.1g.40.42 1:1.2.3.y.11.13.1h.3f.42.4e.4g.4r 1:1.6.13.1c.1g.1h.4r 1:1.2.3.38.4e 1:1.9.13.1a.38.42.45.4e.4g.4r 1:1.2.3.9.c.1a.1h.38.42.45.4e 1:1.4e 1:1.1a.42 1:1.3.11.3f 1:1.11.45 1:1.40 1:1.1e 1:h.4s 1:1.40 1:1.3.4g 1:h.4s 1:1.2.38.4g 1*f:h.4s f:1.6.11.1a.42.4e 1:1.11.1a.42 1:1.42 1*7:h.4s 7:1.40.42 1:1.42 1:h.4s 1:1.11.42 1:1.b.y.11.1h.40.42 1*g:h.4s g:2 1*2:h.4s 2:2 1*i:h.4s i:1.3f 1*5:h.4s 5:1.y.4g 1*4:h.4s 4*d:1 h*2:2.13.4r 32*e:13.4r 4h:3.38 1:3.1g 1*2:1.3 2:3.1g 76:c.d.1g 3n:8.1f.1n.2z.42.4c.4o f:8.1f.1n.2z.42.4c.4o 1:8.42.4c 3:8.i.1f.1n.2z.42.4c.4o x:8.i.1n.2f.2g.3d.3m.3w.42 b*b:8.42 l*a:8.4c.4o g:8.42 2s:8.1n hp:1.a.e.f.1i.1j.1l.1v.2e.2w.2y.3e.3r.4b.4f 1:1.a.e.f.1i.1j.1l.1v.2e.2y.3e.4b.4f 1*2:h.4s h:a.e.f.19.1i.1j.1k.1l.1v.22.2c.2e.2i.2w.34.3e.3v.41.48.4b.4f 1:a.e.f.19.1i.1j.1k.1l.1m.1v.22.26.2c.2e.2i.2w.34.3e.3v.41.48.4b.4f 1*a:a.19.1u.2c 3k*a:e.z.41 3k*a:1l.2s 3k*a:1j.21 74*e:f.1i 74*a:1v.2w.4i nu*a:z.2t.45 57:1.d.1g 168*3:3o 22*2:v.1o.43.44 5p*2:2q.3k 3:2q.3k iz*1a:h.4s 1c*c:h.4s ds:a.e.1i.1v 1:a 1:a.e.1i.1v 1:a.1i.1v 1:a 1:a.e.2y.4b.4f 1:a.e.4b 1:a.2y.3r 1:a.e.2y.4b 1:a.3r 1:a.f.1v.2e.3e.4b 1:a 1*2:a.3r 2*2:a 2:a.3r 1:a.e 1:a.2y.4f 1*6:a 6:a.2w.2y 1:a.e.3r 1:a.2y 1:a 1:a.e.2y.3r 1*4:a 4:a.e.1i.1v.2e.2w.3e.3v.4b.4f.4i 1:a.1i 1:a.1i.1v.4i 1*2:a.e 2:e 1*2:a.1i 2:2w 5i*2:2 2*1i:h.4s 1i:1.3.42 1:h.4s 1:42 1*5:h.4s ep*2:h.4s z:1.2q.3k w:8.i b:d.x.1g.2a.35.3c 3:2.x.2n.35 37*w:h.4s w:1.a.1i 2a8*38:13.4r 3d*7:13.4r 7y:1.13.4r p:l.3c 1:d.l.x.1u.2b.35.3p b:1a 5:8.i.35 2:3.1g bx*g:4.4a h:4.5.6.7.r.2q.4p 1:4.5.6.7.r.2q.3k.4p 1:4.5.6.7.r 3:4 2*2:4.5.6.7.r.2q.4d.4p 2*2:4.5.6.7.r.29.2q.4d.4p 2*6:4.5.6.7.r.4p 7:4.5.6.7.r 1*8:4.5.6.7.r.4p 8*4:4.5.6.7.r e*4:4.r 6:4.5.6.7.r 1*5:5.6 6:4.5.6.7.r 5*2:4.5.6 2*2:4 2j*4:5.6 7:5.6 2j:4.5.6.7.r.4p 1:5.6 44*g:4 1c*12:4 1b:4.4a 1d*14:4 2o*1d:4 1s*c:4 1r:4 2h*p:4 z*5:4 2t*v:4 mmn:3.1g 41*8:1.4 8g*3:a.19.1j.1l.1u.1v.21.22.2c.2e.2p.2w.3r.48.4f.4i 3*3:a.19.1j.1l.1u.1v.21.22.2c.2p.2w.3r.48.4f.4i 3*2:a.19.1j.1l.1u.21.22.2c.2p.48.4f 2:a.19.1j.1l.1u.21.22.2c.2p.3r.48.4f 1:a.19.1j.1l.1u.21.22.2c.2p.48.4f 54:a.e.4i 2:a.f 1n:1.1x.2t 4h:u.1t ghb*2:8.2z 50:8.4c b:8.4c 3*g:h.4s w*e:h.4s 11*2:4.5.6.7.r 7w*5:4.5.6.7.r.4p f:5.6 1a*2:5.6 9u*2:15.16.28 2:15.28 5*19:15.27.28 1c*9:15.28 5i:h.4s 6b*s:8.13.4r 1le:2g.3d 1lb:f.1i 2:f.1i 1k*2:f.1i 2hh*2:f.1i 3:f.1i uz1*4:1a 3mo*1a:h.4s 1c*n:h.4s fr*3:h.4s k*8:h.4s a*7:h.4s 11*4:h.4s c6*i:4 640*2:4 gxps*6o:h.4s"
++priv const UNI_FOLD: str = "2p*q:1t 3j*n:5c o*7:60 9:74 2:76 2:78 2:7a 2:7c 2:7e 2:7g 2:7i 2:7k 2:7m 2:7o 2:7q 2:7s 2:7u 2:7w 2:7y 2:80 2:82 2:84 2:86 2:88 2:8a 2:8c 2:8e 4:8i 2:8k 2:8m 3:8p 2:8r 2:8t 2:8v 2:8x 2:8z 2:91 2:93 3:96 2:98 2:9a 2:9c 2:9e 2:9g 2:9i 2:9k 2:9m 2:9o 2:9q 2:9s 2:9u 2:9w 2:9y 2:a0 2:a2 2:a4 2:a6 2:a8 2:aa 2:ac 2:ae 1:73 2:ah 2:aj 2:al 5:aq 2:as 3:av 4:az 6:b5 7:bc 8:bk 2:bm 2:bo 3:br 5:bw 3:bz 4:c3 2:c5 3:c8 4:cc 8:ck 1:ck 2:cn 1:cn 2:cq 1:cq 2:ct 2:cv 2:cx 2:cz 2:d1 2:d3 2:d5 2:d7 1:b2 2:da 2:dc 2:de 2:dg 2:di 2:dk 2:dm 2:do 2:dq 3:dt 1:dt 2:dw 1:b9 1:cf 2:e0 2:e2 2:e4 2:e6 2:e8 2:ea 2:ec 2:ee 2:eg 2:ei 2:ek 2:em 2:eo 2:eq 2:es 2:eu 2:ew 2:ey 2:f0 2:f2 1:bi 3:f6 2:f8 2:fa 2:fc 2:fe 2:fg 2:fi 2:fk 2:fm 9:fv 1:be 5:g1 1:ao 4:g6 2:g8 2:ga 2:gc 2:ge 4:ap 1:au 2*2:ax 3:b3 2:b4 5:b7 3:b8 5:bb 1:ba 6:bg 3:bh 3:bj b:bq 3:bt 5:by 1:g4 1*2:c1 2:g5 6:c7 67:og 2:oi 4:om y:n9 3:51 g:p2 1*3:p4 4*8:pd 8:n9 1*2:pm 2:51 1*5:pp 5:pv 1*9:pv 9:p8 1*2:pa 3:pe 1:pk 4:py 1:ps 1:r3 2:rc 2:re 2:rg 2:ri 2:rk 2:rm 2:ro 2:rq 2:rs 2:ru 2:rw 2:ry 1:pm 1:pt 2:ov 2:ph 3:s7 1:s2 2:sa 2*3:or 1f*w:sw w*g:sg h:v4 2:v6 2:v8 2:va 2:vc 2:ve 2:vg 2:vi 2:vk 2:vm 2:vo 2:vq 2:vs 2:vu 2:vw 2:vy 2:w0 a:wa 2:wc 2:we 2:wg 2:wi 2:wk 2:wm 2:wo 2:wq 2:ws 2:wu 2:ww 2:wy 2:x0 2:x2 2:x4 2:x6 2:x8 2:xa 2:xc 2:xe 2:xg 2:xi 2:xk 2:xm 2:xo 2:xq 3:xt 2:xv 2:xx 2:xz 2:y1 2:y3 2:y5 1:xs 2:y8 2:ya 2:yc 2:ye 2:yg 2:yi 2:yk 2:ym 2:yo 2:yq 2:ys 2:yu 2:yw 2:yy 2:z0 2:z2 2:z4 2:z6 2:z8 2:za 2:zc 2:ze 2:zg 2:zi 2:zk 2:zm 2:zo 2:zq 2:zs 2:zu 2:zw 2:zy 2:100 2:102 2:104 2:106 2:108 2:10a 2:10c 2:10e 2:10g 2:10i 2:10k 2:10m 2:10o 2:10q 2:10s 2:10u 1e*12:10x 2vr*6:3xs 1oo:sy 1:t0 1:ta 1*2:td 2:te 1:tm 1:v6 3:5mx 6*17:3bk 19*3:3ct 90:5xc 2:5xe 2:5xg 2:5xi 2:5xk 2:5xm 2:5xo 2:5xq 2:5xs 2:5xu 2:5xw 2:5xy 2:5y0 2:5y2 2:5y4 2:5y6 2:5y8 2:5ya 2:5yc 2:5ye 2:5yg 2:5yi 2:5yk 2:5ym 2:5yo 2:5yq 2:5ys 2:5yu 2:5yw 2:5yy 2:5z0 2:5z2 2:5z4 2:5z6 2:5z8 2:5za 2:5zc 2:5ze 2:5zg 2:5zi 2:5zk 2:5zm 2:5zo 2:5zq 2:5zs 2:5zu 2:5zw 2:5zy 2:600 2:602 2:604 2:606 2:608 2:60a 2:60c 2:60e 2:60g 2:60i 2:60k 2:60m 2:60o 2:60q 2:60s 2:60u 2:60w 2:60y 2:610 2:612 2:614 2:616 2:618 2:61a 2:61c 2:61e 2:61g 6:600 6:61s 2:61u 2:61w 2:61y 2:620 2:622 2:624 2:626 2:628 2:62a 2:62c 2:62e 2:62g 2:62i 2:62k 2:62m 2:62o 2:62q 2:62s 2:62u 2:62w 2:62y 2:630 2:632 2:634 2:636 2:638 2:63a 2:63c 2:63e 2:63g 2:63i 2:63k 2:63m 2:63o 2:63q 2:63s 2:63u 2:63w 2:63y 2:640 2:642 2:644 2:646 2:648 2:64a 2:64c 2:64e 9*8:64g g*6:64w g*8:65c g*8:65s g*6:668 h:66p 2:66r 2:66t 2:66v 9*8:674 28*2:69c 2*2:67k 4:n9 a*4:67m g*2:6a8 2*2:67q e*2:6ao 2*2:67u 2:6at c*2:67s 2*2:67w 9g:6k2 y*g:6lc k:6mb ng*q:792 1gg*1c:8ow 1d:8rk 1:h7 1:5tp 1:hp 1:fu 1:fy 2:8rr 2:8rt 2:8rv 1:gh 1:hd 1:gg 1:gi 3:8s2 3:8s5 8*2:fz 3:8sg 2:8si 2:8sk 2:8sm 2:8so 2:8sq 2:8ss 2:8su 2:8sw 2:8sy 2:8t0 2:8t2 2:8t4 2:8t6 2:8t8 2:8ta 2:8tc 2:8te 2:8tg 2:8ti 2:8tk 2:8tm 2:8to 2:8tq 2:8ts 2:8tu 2:8tw 2:8ty 2:8u0 2:8u2 2:8u4 2:8u6 2:8u8 2:8ua 2:8uc 2:8ue 2:8ug 2:8ui 2:8uk 2:8um 2:8uo 2:8uq 2:8us 2:8uu 2:8uw 2:8uy 2:8v0 2:8v2 2:8v4 2:8v6 9:8vf 2:8vh 5:8vm d*12:3a8 13:3bb 6:3bh nx0:wu8 2:wua 2:wuc 2:wue 2:wug 1:5mw 1:5mw 2:wuk 2:wum 2:wuo 2:wuq 2:wus 2:wuu 2:wuw 2:wuy 2:wv0 2:wv2 2:wv4 2:wv6 2:wv8 2:wva 2:wvc 2:wve 2:wvg k:ww0 2:ww2 2:ww4 2:ww6 2:ww8 2:wwa 2:wwc 2:wwe 2:wwg 2:wwi 2:wwk 2:wwm 2:wwo 2:wwq 3s:x0i 2:x0k 2:x0m 2:x0o 2:x0q 2:x0s 2:x0u 4:x0y 2:x10 2:x12 2:x14 2:x16 2:x18 2:x1a 2:x1c 2:x1e 2:x1g 2:x1i 2:x1k 2:x1m 2:x1o 2:x1q 2:x1s 2:x1u 2:x1w 2:x1y 2:x20 2:x22 2:x24 2:x26 2:x28 2:x2a 2:x2c 2:x2e 2:x2g 2:x2i 2:x2k 2:x2m b:x2x 2:x2z 1:5tl 2:x32 2:x34 2:x36 2:x38 2:x3a 5:x3f 1:h1 4:x3k 2:x3m 4:x3q 2:x3s 2:x3u 2:x3w 2:x3y 2:x40 2:x42 2:x44 2:x46 2:x48 1:h2 1:gs 1:gx 1:h8 1:h6 2:im 1:hz 1:il 3:x4k 2:x4m 2:x4o 2:x4q 2:x4s 2:x4u 2:x4w 2:x4y 1:x3o 1:hu 1:5u6 2:x53 2:x55 1:h0 2:x58 2:x5a 2:x5c 2:x5e 2:x5g 2:x5i 2:x5k 2:x5m 1:bf q:x6d nx:x4j t*28:3vk gk1*q:1ee9"
++priv const UNI_FOLD_U: str = "2p*q:1t 3j*n:5c o*7:60 9:74 2:76 2:78 2:7a 2:7c 2:7e 2:7g 2:7i 2:7k 2:7m 2:7o 2:7q 2:7s 2:7u 2:7w 2:7y 2:80 2:82 2:84 2:86 2:88 2:8a 2:8c 2:8e 4:8i 2:8k 2:8m 3:8p 2:8r 2:8t 2:8v 2:8x 2:8z 2:91 2:93 3:96 2:98 2:9a 2:9c 2:9e 2:9g 2:9i 2:9k 2:9m 2:9o 2:9q 2:9s 2:9u 2:9w 2:9y 2:a0 2:a2 2:a4 2:a6 2:a8 2:aa 2:ac 2:ae 1:73 2:ah 2:aj 2:al 1:2b 4:aq 2:as 3:av 4:az 6:b5 7:bc 8:bk 2:bm 2:bo 3:br 5:bw 3:bz 4:c3 2:c5 3:c8 4:cc 8:ck 1:ck 2:cn 1:cn 2:cq 1:cq 2:ct 2:cv 2:cx 2:cz 2:d1 2:d3 2:d5 2:d7 1:b2 2:da 2:dc 2:de 2:dg 2:di 2:dk 2:dm 2:do 2:dq 3:dt 1:dt 2:dw 1:b9 1:cf 2:e0 2:e2 2:e4 2:e6 2:e8 2:ea 2:ec 2:ee 2:eg 2:ei 2:ek 2:em 2:eo 2:eq 2:es 2:eu 2:ew 2:ey 2:f0 2:f2 1:bi 3:f6 2:f8 2:fa 2:fc 2:fe 2:fg 2:fi 2:fk 2:fm 9:fv 1:be 5:g1 1:ao 4:g6 2:g8 2:ga 2:gc 2:ge 4:ap 1:au 2*2:ax 3:b3 2:b4 5:b7 3:b8 5:bb 1:ba 6:bg 3:bh 3:bj b:bq 3:bt 5:by 1:g4 1*2:c1 2:g5 6:c7 67:og 2:oi 4:om y:n9 3:51 g:p2 1*3:p4 4*8:pd 8:n9 1*2:pm 2:51 1*5:pp 5:pv 1*9:pv 9:p8 1*2:pa 3:pe 1:pk 4:py 1:ps 1:r3 2:rc 2:re 2:rg 2:ri 2:rk 2:rm 2:ro 2:rq 2:rs 2:ru 2:rw 2:ry 1:pm 1:pt 2:ov 1:pk 1:ph 3:s7 1:s2 2:sa 2*3:or 1f*w:sw w*g:sg h:v4 2:v6 2:v8 2:va 2:vc 2:ve 2:vg 2:vi 2:vk 2:vm 2:vo 2:vq 2:vs 2:vu 2:vw 2:vy 2:w0 a:wa 2:wc 2:we 2:wg 2:wi 2:wk 2:wm 2:wo 2:wq 2:ws 2:wu 2:ww 2:wy 2:x0 2:x2 2:x4 2:x6 2:x8 2:xa 2:xc 2:xe 2:xg 2:xi 2:xk 2:xm 2:xo 2:xq 3:xt 2:xv 2:xx 2:xz 2:y1 2:y3 2:y5 1:xs 2:y8 2:ya 2:yc 2:ye 2:yg 2:yi 2:yk 2:ym 2:yo 2:yq 2:ys 2:yu 2:yw 2:yy 2:z0 2:z2 2:z4 2:z6 2:z8 2:za 2:zc 2:ze 2:zg 2:zi 2:zk 2:zm 2:zo 2:zq 2:zs 2:zu 2:zw 2:zy 2:100 2:102 2:104 2:106 2:108 2:10a 2:10c 2:10e 2:10g 2:10i 2:10k 2:10m 2:10o 2:10q 2:10s 2:10u 1e*12:10x 2vr*6:3xs 1oo:sy 1:t0 1:ta 1*2:td 2:te 1:tm 1:v6 3:5mx 6*17:3bk 19*3:3ct 90:5xc 2:5xe 2:5xg 2:5xi 2:5xk 2:5xm 2:5xo 2:5xq 2:5xs 2:5xu 2:5xw 2:5xy 2:5y0 2:5y2 2:5y4 2:5y6 2:5y8 2:5ya 2:5yc 2:5ye 2:5yg 2:5yi 2:5yk 2:5ym 2:5yo 2:5yq 2:5ys 2:5yu 2:5yw 2:5yy 2:5z0 2:5z2 2:5z4 2:5z6 2:5z8 2:5za 2:5zc 2:5ze 2:5zg 2:5zi 2:5zk 2:5zm 2:5zo 2:5zq 2:5zs 2:5zu 2:5zw 2:5zy 2:600 2:602 2:604 2:606 2:608 2:60a 2:60c 2:60e 2:60g 2:60i 2:60k 2:60m 2:60o 2:60q 2:60s 2:60u 2:60w 2:60y 2:610 2:612 2:614 2:616 2:618 2:61a 2:61c 2:61e 2:61g 6:600 3:67 3:61s 2:61u 2:61w 2:61y 2:620 2:622 2:624 2:626 2:628 2:62a 2:62c 2:62e 2:62g 2:62i 2:62k 2:62m 2:62o 2:62q 2:62s 2:62u 2:62w 2:62y 2:630 2:632 2:634 2:636 2:638 2:63a 2:63c 2:63e 2:63g 2:63i 2:63k 2:63m 2:63o 2:63q 2:63s 2:63u 2:63w 2:63y 2:640 2:642 2:644 2:646 2:648 2:64a 2:64c 2:64e 9*8:64g g*6:64w g*8:65c g*8:65s g*6:668 h:66p 2:66r 2:66t 2:66v 9*8:674 w*8:680 g*8:68g g*8:68w g*2:69c 2*2:67k 2:69f 2:n9 a*4:67m 4:69v 7:pc 5*2:6a8 2*2:67q 9:q8 5*2:6ao 2*2:67u 2:6at c*2:67s 2*2:67w 2:6b7 8a:q1 4:23 1:5h z:6k2 y*g:6lc k:6mb ng*q:792 1gg*1c:8ow 1d:8rk 1:h7 1:5tp 1:hp 1:fu 1:fy 2:8rr 2:8rt 2:8rv 1:gh 1:hd 1:gg 1:gi 3:8s2 3:8s5 8*2:fz 3:8sg 2:8si 2:8sk 2:8sm 2:8so 2:8sq 2:8ss 2:8su 2:8sw 2:8sy 2:8t0 2:8t2 2:8t4 2:8t6 2:8t8 2:8ta 2:8tc 2:8te 2:8tg 2:8ti 2:8tk 2:8tm 2:8to 2:8tq 2:8ts 2:8tu 2:8tw 2:8ty 2:8u0 2:8u2 2:8u4 2:8u6 2:8u8 2:8ua 2:8uc 2:8ue 2:8ug 2:8ui 2:8uk 2:8um 2:8uo 2:8uq 2:8us 2:8uu 2:8uw 2:8uy 2:8v0 2:8v2 2:8v4 2:8v6 9:8vf 2:8vh 5:8vm d*12:3a8 13:3bb 6:3bh nx0:wu8 2:wua 2:wuc 2:wue 2:wug 1:5mw 1:5mw 2:wuk 2:wum 2:wuo 2:wuq 2:wus 2:wuu 2:wuw 2:wuy 2:wv0 2:wv2 2:wv4 2:wv6 2:wv8 2:wva 2:wvc 2:wve 2:wvg k:ww0 2:ww2 2:ww4 2:ww6 2:ww8 2:wwa 2:wwc 2:wwe 2:wwg 2:wwi 2:wwk 2:wwm 2:wwo 2:wwq 3s:x0i 2:x0k 2:x0m 2:x0o 2:x0q 2:x0s 2:x0u 4:x0y 2:x10 2:x12 2:x14 2:x16 2:x18 2:x1a 2:x1c 2:x1e 2:x1g 2:x1i 2:x1k 2:x1m 2:x1o 2:x1q 2:x1s 2:x1u 2:x1w 2:x1y 2:x20 2:x22 2:x24 2:x26 2:x28 2:x2a 2:x2c 2:x2e 2:x2g 2:x2i 2:x2k 2:x2m b:x2x 2:x2z 1:5tl 2:x32 2:x34 2:x36 2:x38 2:x3a 5:x3f 1:h1 4:x3k 2:x3m 4:x3q 2:x3s 2:x3u 2:x3w 2:x3y 2:x40 2:x42 2:x44 2:x46 2:x48 1:h2 1:gs 1:gx 1:h8 1:h6 2:im 1:hz 1:il 3:x4k 2:x4m 2:x4o 2:x4q 2:x4s 2:x4u 2:x4w 2:x4y 1:x3o 1:hu 1:5u6 2:x53 2:x55 1:h0 2:x58 2:x5a 2:x5c 2:x5e 2:x5g 2:x5i 2:x5k 2:x5m 1:bf q:x6d nx:x4j t*28:3vk fpy:1dl1 u3*q:1ee9 yv*14:1fcw 4w*10:1fhs 5b*b:1fn4 c*f:1fng g*7:1fnw 8*2:1fo4 1dx*1f:1h1c 4w*m:1h74 28g*w:1jfk gww*w:20cg 2j*p:20f4 o6f*y:2olc"
++priv const UNI_SCRIPTS: str = " Latin Latn Greek Grek Cyrillic Cyrl Han Hani Hiragana Hira Katakana Kana Hangul Hang Arabic Arab Hebrew Hebr Devanagari Deva Thai Thai Armenian Armn Georgian Geor Bengali Beng Tamil Taml Common Zyyy Inherited Zinh Adlam Adlm Ahom Ahom Anatolian_Hieroglyphs Hluw Avestan Avst Balinese Bali Bamum Bamu Bassa_Vah Bass Batak Batk Bhaiksuki Bhks Bopomofo Bopo Brahmi Brah Braille Brai Buginese Bugi Buhid Buhd Canadian_Aboriginal Cans Carian Cari Caucasian_Albanian Aghb Chakma Cakm Cham Cham Cherokee Cher Chorasmian Chrs Coptic Copt Cuneiform Xsux Cypriot Cprt Cypro_Minoan Cpmn Deseret Dsrt Dives_Akuru Diak Dogra Dogr Duployan Dupl Egyptian_Hieroglyphs Egyp Elbasan Elba Elymaic Elym Ethiopic Ethi Garay Gara Glagolitic Glag Gothic Goth Grantha Gran Gujarati Gujr Gunjala_Gondi Gong Gurmukhi Guru Gurung_Khema Gukh Hanifi_Rohingya Rohg Hanunoo Hano Hatran Hatr Imperial_Aramaic Armi Inscriptional_Pahlavi Phli Inscriptional_Parthian Prti Javanese Java Kaithi Kthi Kannada Knda Kawi Kawi Kayah_Li Kali Kharoshthi Khar Khitan_Small_Script Kits Khmer Khmr Khojki Khoj Khudawadi Sind Kirat_Rai Krai Lao Laoo Lepcha Lepc Limbu Limb Linear_A Lina Linear_B Linb Lisu Lisu Lycian Lyci Lydian Lydi Mahajani Mahj Makasar Maka Malayalam Mlym Mandaic Mand Manichaean Mani Marchen Marc Masaram_Gondi Gonm Medefaidrin Medf Meetei_Mayek Mtei Mende_Kikakui Mend Meroitic_Cursive Merc Meroitic_Hieroglyphs Mero Miao Plrd Modi Modi Mongolian Mong Mro Mroo Multani Mult Myanmar Mymr Nabataean Nbat Nag_Mundari Nagm Nandinagari Nand New_Tai_Lue Talu Newa Newa Nko Nkoo Nushu Nshu Nyiakeng_Puachue_Hmong Hmnp Ogham Ogam Ol_Chiki Olck Ol_Onal Onao Old_Hungarian Hung Old_Italic Ital Old_North_Arabian Narb Old_Permic Perm Old_Persian Xpeo Old_Sogdian Sogo Old_South_Arabian Sarb Old_Turkic Orkh Old_Uyghur Ougr Oriya Orya Osage Osge Osmanya Osma Pahawh_Hmong Hmng Palmyrene Palm Pau_Cin_Hau Pauc Phags_Pa Phag Phoenician Phnx Psalter_Pahlavi Phlp Rejang Rjng Runic Runr Samaritan Samr Saurashtra Saur Sharada Shrd Shavian Shaw Siddham Sidd SignWriting Sgnw Sinhala Sinh Sogdian Sogd Sora_Sompeng Sora Soyombo Soyo Sundanese Sund Sunuwar Sunu Syloti_Nagri Sylo Syriac Syrc Tagalog Tglg Tagbanwa Tagb Tai_Le Tale Tai_Tham Lana Tai_Viet Tavt Takri Takr Tangsa Tnsa Tangut Tang Telugu Telu Thaana Thaa Tibetan Tibt Tifinagh Tfng Tirhuta Tirh Todhri Todr Toto Toto Tulu_Tigalari Tutg Ugaritic Ugar Vai Vaii Vithkuqi Vith Wancho Wcho Warang_Citi Wara Yezidi Yezi Yi Yiii Zanabazar_Square Zanb Qaac Copt Qaai Zinh Beria_Erfe Berf Sidetic Sidt Tai_Yo Tayo Tolong_Siki Tols "
++priv const UNI_BINARY: str = " ASCII_Hex_Digit AHex Alphabetic Alpha Bidi_Control Bidi_C Bidi_Mirrored Bidi_M Case_Ignorable CI Cased Cased Changes_When_Casefolded CWCF Changes_When_Casemapped CWCM Changes_When_Lowercased CWL Changes_When_NFKC_Casefolded CWKCF Changes_When_Titlecased CWT Changes_When_Uppercased CWU Dash Dash Default_Ignorable_Code_Point DI Deprecated Dep Diacritic Dia Emoji Emoji Emoji_Component EComp Emoji_Modifier EMod Emoji_Modifier_Base EBase Emoji_Presentation EPres Extended_Pictographic ExtPict Extender Ext Grapheme_Base Gr_Base Grapheme_Extend Gr_Ext Hex_Digit Hex IDS_Binary_Operator IDSB IDS_Trinary_Operator IDST ID_Continue IDC ID_Start IDS Ideographic Ideo Join_Control Join_C Logical_Order_Exception LOE Lowercase Lower Math Math Noncharacter_Code_Point NChar Pattern_Syntax Pat_Syn Pattern_White_Space Pat_WS Quotation_Mark QMark Radical Radical Regional_Indicator RI Sentence_Terminal STerm Soft_Dotted SD Terminal_Punctuation Term Unified_Ideograph UIdeo Uppercase Upper Variation_Selector VS White_Space space XID_Continue XIDC XID_Start XIDS "
++priv const UNI_BINARY_RUNS: [str; 50] = [
++    "1c*a h*6 w*6",
++    "1t*q w*q 21 b 5 6*n o*v w*cq cu*c q*5 c 2 2f u*i j*2 4*4 5 7 2*3 4 2*k l*2b 2c*3v 43*4m 4n*12 14 7*15 28*e f 2*2 3*2 3 9*r v*4 x*b g*1k 1l*7 l*2u 2v*8 c*8 c*3 d*3 5 h*1c 1p*2t 3h*x 16*2 6 6*o q*j 12*p w*b g*o p*7 e 9*16 1g*c f*7 d*24 25*g h*3 7*f s*j k*8 a*2 4*m n*7 8 4*4 7*8 a*2 4*2 3 9 5*2 3*5 h*2 c 5*3 4*6 a*2 4*m n*7 8*2 3*2 3*2 6*5 9*2 4*2 6 8*4 5 i*6 h*3 4*9 a*3 4*m n*7 8*2 3*5 8*9 a*3 4*2 5 g*4 p*4 8*3 4*8 a*2 4*m n*7 8*2 3*5 8*8 a*2 4*2 b*2 6*2 3*5 i h*2 3*6 9*3 4*4 7*2 3 2*2 5*2 5*3 6*c g*5 8*3 4*3 6 7 15*d e*3 4*n o*g j*8 9*3 4*3 b*2 3*3 4*2 4*4 w*4 5*8 9*3 4*n o*a b*5 8*8 9*3 4*3 b*2 7*3 4*4 h*3 f*d e*3 4*15 17*8 9*3 4*3 4 6*4 b*5 r*6 7*3 4*i l*o p*9 a 3*7 f*6 7 2*8 q*2 f*1m 1r*7 d 1g*2 3 2*5 6*o p 2*j k*3 5*5 6 7 f*4 10 1s*8 9*10 14*j n*g h*10 2v*1j 1k 3*5 l*1s 22*4 6*12 13 6 3*17 18*99 9a*4 6*7 8 2*4 6*15 16*4 6*x y*4 6*7 8 2*4 6*f g*1l 1m*4 6*1v 2w*g w*2e 2g*6 9*h8 ha*h i*q v*23 26*b i*k v*l x*k w*d e*3 4*2 e*1g 1i*j x 5 1w*2h 2o*17 1c*1y 28*v w*c g*9 w*u w*5 g*18 1c*q 28*s w*1r 1t*k 1y o*2 d*3 1g*1g 1h*f g*8 1n*16 18*4 e*18 19*b p*1j 25*3 d*10 12*b g*17 19*3 18*4 5*6 7*2 5 6*5c 5v*y 19*7q 7s*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*7 8 4*3 4*7 a*4 6*6 a*d i*3 4*7 3f e h*d 36 5 3*a b 4*5 b 2 2 2*4 5*b d*4 9*5 9 i*15 nq*1g 1fu*6d 6j*4 7*2 e*12 13 6 3*1k 1r h*n w*7 8*7 8*7 8*7 8*7 8*7 8*7 8*7 8*w 27 d2*3 s*9 g*5 7*5 9*2e 2k*3 4*2i 2j*4 9*17 18*2m 33*w 28*g eo*534 54w*h3h h5c*1a 1c*7h 7k*g q*2 m*1b 1g*8 b*35 48*9 b*2v 2x*2a 2u*l m*x 1l*1g 1s*1w 1x 19*6 9 2*3 d*x 12*z 1c*t w*1f 1g*c r h*g q*5 6*1j 1s*e w*n q*1x 1y 2 p*3 5*g i*4 f*6 8*6 8*6 f*7 8*7 8*17 18*e k*3f 40*8mc 8mo*n r*1d 6k5*a6 a8*2y 40*7 j*5 a*c d*d e*5 6 2*2 3*2 3*30 3x*a3 al*1s 1u*1i 2m*c 3k*5 6*3r 4r*q w*q 11*2h 2k*6 8*6 8*6 8*3 12*c d*q r*j k*2 3*f h*e 1c*3f 5c*1h 8w*t w*1d 2o*w 19*u z*17 1c*u w*10 14*8 9*5 1b*4e 4w*10 14*10 14*14 1c*1g 1s*b c*f g*7 8*2 3*b c*f g*7 8*2 5*1g 1s*8n 8w*m w*8 w*6 7*16 17*9 26*6 8 2*18 19*2 5 3*n x*n w*v 2o*j k*2 c*m w*q w*q 1s*1k 1q*2 1u*4 5*2 7*8 9*3 4*t 1z*t w*t 1s*8 9*s 1j*1i 1s*m w*j w*i 3k*21 3k*1f 1s*1f 1s*14 22*s v 6*n 7l*16 17*2 5*2 i*6 1k*3 6*t 13 9*m 1s*i 1s*l 1c*n w*1y 35*5 f*1l 1u e*p 1c*1f 1w*4 c*z 12 a*1s 1t*4 d*2 c 2 10*i j*y 10 7*4 1u*7 8 2*4 5*f g*a h*1l 28*4 5*8 a*2 4*m n*7 8*2 3*5 8*8 a*2 4*2 5 7 6*7 z*a b 3 2*12 13*a b 3 2*4 5*2 5 2 19*1u 1v*3 4*4 o*3 x*1u 1w*2 3 55*1i 1k*7 w*6 14*1r 1s 4 1o*1i 1k 20*r t*e z*7 5c*1l 4g*1s 2n*8 a 3*8 9*2 3*u v*2 4*2 4*4 2p*8 a*1a 1c*6 7 2*2 t*1f 1h*a r*20 25 j*21 4w*8 2o*x 1s*9 a*19 1a*7 8 1e*u w*m n*e 2f*7 8*2 3*18 1b 2*2 3*3 4 3*2 q*6 7*2 3*11 12*2 3*4 5 o*18 8g*n w*h i*15 18*3 36 28*pm sg*33 3k*5g 26o*2p 34*ts u9*6 v*32z 334*g7 5q8*1b 1ds*ft g0*v 1c*27 2o*u 1c*1c 1s*4 z*l q*j cj*19 74*1s 2o*p r*p 1x*23 27*1l 1s*h 29*2 3 d*7 g*5p2 5q7*w 3l*37 6sw*4 5*7 8*2 3*83 8i u*3 5 f*4 c*b0 234*2z 34*d g*9 g*a e 4ma*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*p q*p q*v w*p q*v w*p q*v w*p q*v w*p q*8 1fg*v 11*6 63*7 8*h j*7 8*2 3*5 a*1q 2n 35*19 1j*7 n 8y*u 1c*18 eo*s 74*u w 5s*v w*m u*2 6a*7 8*4 5*2 3*f g*5h 74*1w 1z 4 xh*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h hx*q w*q w*q 2vk*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 2ds*f2 1kw*3t7 3tc*6ju",
++    "17g 54i*2 s*5 1o*4",
++    "14*2 k 2 t 2 u 2 1a g 2v3*4 1gh*2 1we*2 c*2 1k*2 g*2 4z 5d*4 7*6 9 4*2 5*4 5*4 5 2 5*9 e 2*i n*4 d*2 3 2*8 9*w y*4 9 a*2 4*j o*2 b*5 7*2 6*o q*g o*4 o*2 9*2 u7*e 2g 3*4 5*2 3*3 8*4 9*3 6*e bl*m o*6 7*e m 8*6 9 5*5 6*2 4*5 9 2*3 5*2 c*6 8*2 e*j k*4 6 2 3 2*4 9*2 8*3 r*2 d*2 6*4 5*2 4*2 6*17 19*8 9*14 19 2 4*5 a*3 7 4*5 6 75 ec*4 7*2 3*2 g*2 4*a 1h*8 c3*a c*8 14qt*6 b*2 4k*2 k 2 t 2 u 2 2*2 3*2 16k9 1m 1m 1m 1m",
++    "13 7 c 10 2 20 5 2 5 3*2 e1*5c 5g*2 6 a*2 3 70*7 5y 6 1e*19 1a 2*2 3*2 3 19 c*6 g*b c 10 b*l 11 2u*8 9*a b*4 11 2 v*r 3a*b 1x*b f 3 p*o 1v*3 1b 8*2 7*9 1e*1m 35 2 5*8 c 4*7 h*2 f g 1n 5*4 c l*2 s 3*2 1n 5*2 6*2 4*3 6 v*2 5 c*2 1n 5*5 6*2 6 l*2 o*6 7 1n 3 2*4 c 8*2 d*2 w 1q d 1f 4 1k 2*3 8*3 4*4 b*2 d*2 v 1n 3 7 6*2 m*2 u*2 1n*2 6*4 c l*2 v 21 8*3 4 2j 3*7 i*9 2z 3*9 i 2*7 28*2 t 2 2 1k*e f*5 6*2 7*b c*10 19 2v*4 5*6 7*2 4*2 r*2 6*3 j*4 h 3*2 8 g 2n gx*3 qd*3 w*2 w*2 w*2 1u*2 3*7 f 3*b e 6 1a*5 1k 1u*2 10 3b*3 7*2 b 7*3 66*2 4 1n 2*7 8 2 3*8 e*a c 14 9*1a 1c*c w*4 1g 2*5 6 6 15*9 l*2 y*4 6*2 3*3 1n 2*2 5 2*3 1p*8 a*2 1u*6 2g*3 4*d e*7 b 7 4*2 1g*1r 24 z*2t f6 2*3 e*3 g*3 g*3 g*2 e*5 d*2 c 3 3*5 1i*5 6*a b e h*d 1s*x 2b0*2 37*3 3k g 2p*w 27 d2 11*4 7*5 a 2m*6 2r*3 ly1 yr*6 7o 2r*4 5*a b t*4 2c*2 g*y 34 o*3 2x*4 7*2 a 4 5 q*2 7 48*2 s*i v 13*8 x*b 1l*3 1f 3*4 6*2 j m*2 1w*6 8*2 4*2 e 9 10 c 1g 2*3 5*2 7*2 3 s f*2 7*2 3 2t*5 e*3 3g 3 5 fn5 44*h ge*g j d*g 1e 3 4q 8 7 c 10 2 1c 1a*2 1x m*3 ec 6b 46*5 sq*6 7*16 17*9 gf*3 4*2 7*4 18*3 7 4m*2 fz*4 16 r*5 6 8s*2 q 1h*6 24*b 1o*4 3j 1j*f 1k 3*2 c*3 1g*4 6*2 4 5 b 1f*3 13*5 6*8 1y d*2 1i*9 j*4 6 2o*3 5 2*2 8 3 4e 4*8 t*2 1n*2 5 12*7 a*5 23*6 j 2 2 f*2 2f*8 a*3 4 o 2d*6 7 5*2 3*2 6o*4 a*2 3*2 t*2 2f*8 a 2*2 30 2 3*6 7 2u 2 3*4 5*5 7c*9 a*2 76*2 3 5 41*4 6*2 6 x*a 1e*6 8*4 c a*6 8*3 1d*d e*2 5k 2*3 4 5m*7 8*6 7 2b*m o*7 8*2 3*2 3g*6 9 2*2 3*7 8 21*2 5 2 1u 7u*2 d*2 1i*5 a 2 o 446*h n*f 8uv*c f*3 1xf*5 1s*7 g*4 e8*3 17*2 dg 1s*h 29*2 3*2 f*2 cn2*4 5*7 8*2 2hs*2 3*4 3mo*1a 1c*n fr*3 c*g i*7 11*4 48*3 1j2*1j 1n*1e 1m f n*5 6*f 127*7 8*h j*7 8*2 3*5 a*1q 2n 4h*e am 1q*4 e7*5 77*2 6t 3 8*2 7 a cx*7 38*8 247*5 gx6u v*2o 68*6o",
++    "1t*q w*q 21 b 5 6*n o*v w*5f 5g*4 8*5s 5u*z 16*2 w*5 2t 17*4 6*2 4*4 5 7 2*3 4 2*k l*2b 2c*3v 43*4m 4n*12 1b*15 280*12 13 6 3*17 18*4 is*2e 2g*6 1oo*b g*17 19*3 1v*5c 74*7q 7s*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*7 8 4*3 4*7 a*4 6*6 a*d i*3 4*7 3f e h*d 36 5 3*a b 4*5 b 2 2 2*4 5*6 a 3*4 9*5 9 i*w z*2 mr*1g 1fu*6d 6j*4 7*2 e*12 13 6 nwz*1a 1s*u 4i*2u 2x*4 5*25 2p*6 7*3 mw*17 18*e k*28 fps*7 j*5 su*q w*q xr*28 4w*10 14*10 48*b c*f g*7 8*2 3*b c*f g*7 8*2 cl 3*3 4*16 17*9 y6*1f 1s*1f 40*m w*m 27k*1s gww*1s 2o*p r*p k05*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*p q*p q*v w*p q*v w*p q*v w*p q*v w*p q*8 1fg*a b*k q*6 7f*1q 1qo*1w 1m8*q w*q w*q",
++    "1t*q 38 b*n o*8 14 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 2 2*2 3 2*2 3*3 5*4 5*2 3*3 6*2 3*2 3 2 2*2 3 3 2*2 3*3 4 2*2 5 8*2 3*2 3*2 3 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 3*2 3 2*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 8*2 3*2 4 2*4 5 2 2 2 6v 17 2 4 9 7 2*3 4 2*2 3*h i*9 v d*3 6*2 3 2 2 2 2 2 2 2 2 2 2 2 2*2 4*2 3 2*2 4*1f 2r 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3*12 2e 26x*12 13 6 mj*6 1oo*a g*17 19*3 8z 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 6*2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a*8 g*6 g*8 g*8 g*6 h 2 2 2 9*8 o*1c 1e*3 5*6 b*3 5*6 h*4 g*5 a*3 5*6 8f 4*2 8 1a*g z mr*q 1fu*1c 2o 2*3 5 2 2 2*4 5 3 9*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 9 2 5 nym 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 k 2 2 2 2 2 2 2 2 2 2 2 2 2 3s 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 b 2 2*2 3 2 2 2 5 2 3 2 4 2 2 2 2 2 2 2 2 2 2*5 6*5 6 2 2 2 2 2 2 2*4 5 2*2 3 2 2 2 2 2 2 2 p or*28 fps*7 j*5 su*q yn*14 4w*10 5c*b c*f g*7 8*2 1d8*1f 5s*m 28g*w gww*w 2o*p o68*y",
++    "1t*q w*q 2c b*n o*v w*1s 1t*2c 2d*s u*e g*2 3 5*2l 2m*i o*r s*2 3 2*2 5*2 3*4 5*5 7 2*2 4 8 3 2*2 5*6 b b*2 4o 17*4 6*2 5*3 4 7 2*3 4 2*k l*1b 1e*x y*5 6*3p 3x*4m 4n*12 1c*13 27z*12 13 6 3*17 19*3 ir*2e 2g*6 1oo*b g*17 19*3 58 4 h 36*4c 4e 2*3a 3c*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*7 8 4*3 4*7 a*4 6*6 a*d i*3 4*7 8g 4*2 8 s i*w z*2 mr*1g 1fu*35 36*2 3*2 9*2u 31*4 7*2 e*12 13 6 nwz*1a 1s*s 4i*e g*1q 1z*f i*3 5*5 6*p q*19 1x*2 ny t*28 fps*7 j*5 su*q w*q xr*28 4w*10 14*10 48*b c*f g*7 8*2 3*b c*f g*7 8*2 1c5*1f 1s*1f 40*m w*m 27k*1s gww*1s 2o*p r*p o5h*1w",
++    "1t*q 3j*n o*7 14 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 4*2 3 2*2 3*3 5*4 5*2 3*3 6*2 3*2 3 2 2*2 3 3 2*2 3*3 4 2*2 5 8*2 3*2 3*2 3 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 3*2 3 2*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 8*2 3*2 4 2*4 5 2 2 2 82 2 4 9 7 2*3 4 2*2 3*h i*9 18 9 2 2 2 2 2 2 2 2 2 2 2 6 3 2*2 4*1f 2r 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3*12 29b*12 13 6 k3*2e 1rd 7*17 19*3 8z 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a*8 g*6 g*8 g*8 g*6 h 2 2 2 9*8 w*8 g*8 g*8 g*5 g*5 g*4 g*5 g*5 8e 4*2 8 1a*g z mr*q 1fu*1c 2o 2*3 5 2 2 2*4 5 3 9*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 9 2 5 nym 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 k 2 2 2 2 2 2 2 2 2 2 2 2 2 3s 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 b 2 2*2 3 2 2 2 5 2 3 2 4 2 2 2 2 2 2 2 2 2 2*5 6*5 6 2 2 2 2 2 2 2*4 5 2*2 3 2 2 2 2 2 2 2 p h7w*q yn*14 4w*10 5c*b c*f g*7 8*2 1d8*1f 5s*m 28g*w gww*w 2o*p o68*y",
++    "1t*q 2n 8 2 3 2 3*4 6*3 4*3 4*n o*8 14 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*3 4 3 2 2 2*3 4 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 2 2*2 3 2*2 3*3 5*4 5*2 3*3 6*2 3*2 3 2 2*2 3 3 2*2 3*3 4 2*2 5 8*a b 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 3*4 5*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 8*2 3*2 4 2*4 5 2 2 2 2q*9 14*6 8*5 2o*2 3*3 c x 2 2 2 4 4*2 6*7 8 2*2 3*h i*9 v d*8 9 2 2 2 2 2 2 2 2 2 2 2 2*3 4*2 3 2*2 4*1f 2r 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3*12 2e 45 2h*4 kj*8 3o*2 3 2c 3 z*3 5 72*2 k7 3k 15*2 1c 1j a 5 5 5 d a 2*5 c i a 5 5 5 d 6f*12 13 6 1b 2r*2 ih*6 qk*2 2f*5 vp*a g*17 19*3 33*3 4*b c*i j*s 15 z*11 2t 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 6*2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a*8 g*6 g*8 g*8 g*6 h 2 2 2 9*8 9 2 2 2 2 2 2 3*1c 1e*3 5*e g*9 c 5*4 5*3 6 5*8 a*3 5*8 9*g h 6 d*3 6*6 9*2 3*2 6 2 9*3 g 8*j l*r s*d o 2g*4 5*3 4*b c*2 4*5 7*3 4 2 2 2*4 5*b c*6 a*5 b*1c 1f 6 4j*2 3*2 6y*2 8n*3v 14c 2w*3 2w 84*1c 2o 2*3 5 2 2 2*4 5 3 7*5 6 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 9 2 5 3h 8g 2c d*5y 74 1i 2*3 2r*2 4 2o 1e*2m 2p*e 32*v w*14 1c*1b 1c*ao mv4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 k 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3q 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 9 2 2*2 3 2 2 2 5 2 3 2 4 2 2 2 2 2 2 2 2 2 2*5 6*5 6 2 2 2 2 2 2 2*4 5 2*2 3 2 2 2 2 2 2 2 l*5 7*2 o4*4 d 7*28 fbk*7i 7k 2 3*a b 2 3*2 5*1w 1y*2y 40*7 j*5 a 2*o p*5 6 2*2 3*2 3*30 3x*a3 al*1s 1u*1i 2m*d g*q 1c*l n*c d*j k*4 8*3 4 2*3r 3t 2*5a 5d*6 8*6 8*6 8*3 6*7 8*7 8*9 sw*14 4w*10 5c*b c*f g*7 8*2 dp*5 6*16 17*9 y6*1f 5s*m 28g*w gww*w 2o*p feo*4 37a*10 w8*7 l*8 20*6 g5*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*84 86*1e 1nm*1q 1qo*y zk*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h gl*b g*v w*w 1m*3 12 34*3 g*18 1c*9 g*2 1wg*a 1dsg*f2 fhts*35s",
++    "2p*q 2c 16*o p*8 9 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2*3 5 2 3 4 6 3 4*3 5 3 2 2 3 5 3 4 2 3 4 2 5 2*2 3*2 3 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2*3 4 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 9 3*2 3 5 2 2 2 2*6 7*2 3 2*2 5*2 3*4 5*5 7 2*2 4 8 3 2*2 5*6 b b*2 4o 18 2 4 4*3 l s*z 10*2 5*3 4 2 2 2 2 2 2 2 2 2 2 2*5 6 3 3 1h*1c 1d 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 1e*13 2vr*6 1oo*9 a 6n 4 h 37 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*7 c 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*9 h*6 g*8 g*8 g*6 g*8 g*8 g*e g*8 g*8 g*8 g*5 6*2 8 4*3 4*2 a*4 6*2 a*8 i*3 4*2 9k y*g k ng*q 1gg*1c 1d 4*2 3 2 2 7 3 b 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 9 2 5 d*12 13 6 nx0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 k 2 2 2 2 2 2 2 2 2 2 2 2 2 3s 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 b 2 3 2 2 2 2 5 5 2*2 4 2 2 2 2 2 2 2 2 2 c 2 2 2 2 2 2 2 5 2 3 2 2 2 2 2 2 2 r nx t*28 fps*7 j*5 tq*q yv*14 4w*10 5b*b c*f g*7 8*2 1dx*1f 4w*m 28g*w gww*w 2j*p o6f*y",
++    "2p*q 2c 16*o p*8 9 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2*3 5 2 3 4 6 3 4*3 5 3 2 2 3 5 3 4 2 3 4 2 6*2 3*2 3*2 3 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2*2 3*2 3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 9 3*2 3 5 2 2 2 2*6 7*2 3 2*2 5*2 3*4 5*5 7 2*2 4 8 3 2*2 5*6 b b*2 4o 18 2 4 4*3 l s*z 10*2 5*3 4 2 2 2 2 2 2 2 2 2 2 2*5 6 3 3 1h*1c 1d 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 1e*13 29b*17 19*3 l7*6 1oo*9 a 6n 4 h 37 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*7 c 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*9 h*6 g*8 g*8 g*6 g*8 g*8 g*e g*1h 1i*2 6 2 4*3 4*2 6 4*4 6*2 a*8 i*3 4*2 6 9e y*g k ng*q 1gg*1c 1d 4*2 3 2 2 7 3 b 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 9 2 5 d*12 13 6 nx0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 k 2 2 2 2 2 2 2 2 2 2 2 2 2 3s 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 b 2 3 2 2 2 2 5 5 2*2 4 2 2 2 2 2 2 2 2 2 c 2 2 2 2 2 2 2 5 2 3 2 2 2 2 2 2 2 r nx t*28 fps*7 j*5 tq*q yv*14 4w*10 5b*b c*f g*7 8*2 1dx*1f 4w*m 28g*w gww*w 2j*p o6f*y",
++    "19 125 1g 2te sm 1l6*6 1v 14 g av 2dh 3 w*2 6 t cf k 34 14lt*2 13 b 4q 2u9 8v",
++    "4t iq jx 283*2 191*2 2f*5 1kw*5 v*5 1i*g 3d0 14f0*g 73 4h 28*9 119s*4 443*8 h40d*35s",
++    "95 10q 1s4 2 1m2*2 1qf*6 jj*2 jh08",
++    "2m 2 20 7 5 3*2 e1*4f 4g*8 d*6 n*2 6 a*2 73*5 5y 1k*19 1a 2*2 3*2 3 3o*8 c*2 3s*2 6*2 5*3 1y*r 3a*b 1x*b 19*2 3k*8 1d*a q*s 2h h 4*4 w 23 h 33 h 33 h 1c*3 1r h 8 3c 33 h 33 h 32*2 i 3h 34 d*6 7 30 e*5 28*2 t 2 2 5*2 1w*3 4*2 1s 35 2*2 16*2 6*5 u*7 8 b*2 jn*3 qf*2 w 45*b k 9o*3 87 l*8 a 1d*f h*b e*f h*c 2c g 13*9 1r*2 1o c*2 1w*2 1u*6 2g*p t 7 3*3 1h*1r 33*10 15*c 1d*b co 2*3 e*3 g*3 g*3 g*2 2k2*3 8w e3*6 33*4 2r n77 d*2 3 t*2 2c*2 g*y 3s*3 2x 7*2 e 12 48 s*i 23*4 14 2o d 11 46*3 1w*4 1j 2t*5 e*3 3n*2 fn6 le*g 7y 2 1c 1a*2 1x l9 ww*6 7*16 17*9 hy*3 7 4m*2 fx*6 18 r*5 b5 3*3 21*b 1o*4 5g 16 21*2 3e*2 1s 25 a*3 2z*2 50*2 2a*2 i p*7 a*5 2m*3 4*2 f*2 2p 4 3g*2 71*2 3k 3b*2 39 7i*2 78*2 6 4d 2c j 2a bq 77 2*2 2b 1u a0*2 p 44t*f 8vc 1xd*5 1s*7 fv*2 f8*h 2p*2 cn4*4 5*7 8*2 64j*1a 1c*n fr*3 6*6 e*8 a*7 11*4 2va*1q 74*7 am 1q*4 le*2 ki*7 38*3 4*3",
++    "z 7 6*a 3d 5 68e d 61 n 2j*6 l*2 a9*2 e 4n q*b f*3 5m 6g*2 c a 1n*4 5*5 e 3 3*2 4 5 3 2*2 4 4 4*2 a*3 8 2 6*c n*2 4 2*2 3 j 3*2 k*6 7 2*2 5*2 7 3*2 6*2 d*2 7*2 4 6*2 3 2*2 m*2 7*6 7*4 6 5 3 3*6 7 3 2 2 7 4 7 b*2 h 3 5 2 5*3 4 c*2 1e*3 c f f ad*2 cx*3 m*2 1h 5 yj d gq 2 2fzf 5n 4h*2 e*2 g 3*a 2d*q r*2 p l 3*9 u*2 4w*y 10*34 36*2 3*3 5*2b 2d*3 4*7b 7c*1r 22*6 7*o v*2 4*8 k 3*4 6 5*2 f*2 4 9*2 b 6*3 f*3 b*3 5 2 5 7 4 7*2e 3q*1y 23*8 a*4 7*a d 2*2 5 3*a 6l*c g 7w*1b 1c*a b*55 89*d g*b e*1l 1m 5*g i*c g*a",
++    "z 7 6*a 6al 5y 17os 1c5z*q et*5 14l*4 gw34*2o",
++    "2qrf*5",
++    "7j1 64 h*4 2iyj 1p*3 5 3*3 3c*2 4*b w*j m 5*3 4*3 a 2 p 5m*2 6 m 5*2 4w*3 6*5 2g h*3 c c g0 3 9*8 e a*a c*3 1n 1q*2 3*2 3 i*3 4*d 6q*3 19*9",
++    "6xm*2 5r*4 7 3 ei*2 n*2 1g*c 1j k e 9*2 j*2 7*2 a 6 m 8*2 3 5 3 8 5*2 u 10 2 5*3 4 1q*3 r f nw*2 1h 5 2hf3 5n 5b 3*a 2d*q r p l 3*5 6*3 o*2 4w*x 19*9 a*1y 1z*m y*17 1b*5 h*h k 4*1z 20 2*57 59*1r 24*4 5*o 16 r*2 f 2f*2d 3p*1y 24 4*3 5*4 7*4 f*2 9*9 6k*c g 7w*1b 1c*a b*55 89*d g*b e*1l 1m 5*g i*c g*a",
++    "4p 5 68e d 61 n 2j*6 l*2 a9*2 e 4n q*b f*3 5m 6g*2 c a 1n*4 5*5 e 3 3*2 4 5 3 2*2 4 4 4*2 a*3 8 2 6*c n*2 4 2*2 3 j 3*2 k*6 7 2*2 5*2 7 3*2 6*2 d*2 7*2 4 6*2 3 2*2 m*2 7*6 7*4 6 5 3 3*6 7 3 2 2 7 4 7 b*2 h 3 5 2 5*3 4 c*2 1e*3 c f f ad*2 cx*3 m*2 1h 5 yj d gq 2 2fzf 14*4 2w*c r*2 h f*2 13*a 3e*2 e*2 g 3*a t*1k 2b*f p l 3*9 a*4 d*n t*58 5a*34 36*2 3*3 5*2b 2d*3 4*4 9*72 73*1r 22*6 7*o v*2 4*8 k 3*4 6 5*2 f*2 4 9*2 b 6*3 f*3 b*3 5 2 5 7 4 7*2e 3q*1y 23*8 a*h k 2*6 8*d 6f*12 1e*4 1o*8 i*6 1a*8 12*2 e*4 6*e n*13 1f*1b 1c*a b*55 7l*8 m*42 b6*se",
++    "53 ex*2 og ca hj 3u 2i kx 3k 1tw 1l h0 b3 1x 3uy 18*5 30*2 2n*3 ly1 16f qr n 3u 31 m*2 got 1ld*2 159 s 5 y0 86 39*2 dw*3 ya n5 fah*2 wu*2 3 f*2 mdm*2 xf np*3",
++    "w*2n 3k*d e*gi jm*8 a*6 a*7 8 2*k l*68 6f*4m 4n*12 14*1e 1g*3 1d 2 3 3 a*r v*6 n*a l 2*1a 1v*g h*2t 31 7*2 4 5*w y 2*u 1n*2h 2s f*17 1g*7 a*o s a 4 8*f g*p u 2*b g*w 1c*16 2r*1j 1k 2*4 c*4 5*3 a*a c*t u*2 3*8 a*2 4*m n*7 8 4*4 7 2*2 8*2 4*2 3 e*2 3*3 7*o t 2*6 a*2 4*m n*7 8*2 3*2 3*2 6*3 r*4 5 8*a c*3 4 d 2*9 a*3 4*m n*7 8*2 3*5 8*4 c 2*2 5 g*2 6*c j 9*2 3*8 a*2 4*m n*7 8*2 3*5 8 3 7*2 4*2 h*2 3*3 7*i t 2*6 9*3 4*4 7*2 3 2*2 5*2 5*3 6*c h 2*2 5*3 4*3 6 m*l r*3 4*8 9*3 4*n o*g j 4*4 n*3 4*2 4*2 6*a h*a b*b c*3 4*n o*a b*5 8*2 4 2*2 p*3 4*2 6*a b*3 h*b c*3 4*15 17 2*2 7*3 4*3 4*2 6*3 4*a e*q s*2 3*i l*o p*9 a 3*7 g*2 8*7 e*a c*3 f*1c 1d*2 d*8 g*d 1e*2 3 2*5 6*o p 2*a b*2 b 3*5 6 a*a c*4 10*o q*r s 2 2*e f*10 1i 6 3*5 1i*8 9*6 7*d 1e*19 1d 7 3*2 4*p r*4 7*g k*d e*2 4*6 7*f g*14 15 6 3*ah ai*4 6*7 8 2*4 6*15 16*4 6*x y*4 6*7 8 2*4 6*f g*1l 1m*4 6*1v 20*t w*q w*2e 2g*6 8*il io*2h 2o*i v*j m*2 b*i w*d e*3 i*1g 1i 8*8 9*2 d*9 c*a g*a g*b g*a g*2h 2o*5 7*y z 6*1y 28*v z*4 6*3 7*2 3*6 d 4*16 18*5 g*18 1c*q w*b e*1l 1n*2 5*1k 1l a 2*2 a*6 j*a g*a g*e 2s*1c 1m*4 7*8 9*t 12*c e*w 10*2 8*1k 1l 3*3 4 e*1c 1k*2 7*f i*1q 1v*17 19*b m e 8*4 5*6 7*3 5 6*5c 74*7q 7s*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*f g*e g*6 7*j l*3 4*9 a*b g*o v*1d 1t*2 4*r s*d g*y 2o*3w 40*ii j4*b w*1ec 1ee*ah ak*2 7*19 1a 6 3*1k 1r*2 h*n w*7 8*7 8*7 8*7 8*7 8*7 8*7 8*7 14*2m 3k*q r*2h 2t*5y 6o*1m 1s*g h*2e 2i*2t 2y*17 18*2m 2n*2e 2n*1c 1d*mlp mls*1j 1s*9o a8*1b 1f b*w y*28 2a*6 e*65 6p*h i*3 4*4 5*p r*5 9*a g*1k 1s*1w 26*c 10*d e*12 1a*p 10 d*u 10*1c 1d*2 6*2 4*2 3*d e*b f*7 8*p q*15 1b*2 4*2 d*3 4*8 9 3*a c*w x*1f 1g 4*2 4*5 7 2 p*h j*8 j*6 8*6 8*6 f*7 8*7 8*1o 1s*39 3a*2 3*4 7*a g*8mc 8mo*n r*1d 6k5*a6 a8*2y 40*7 j*5 a 2*o p*5 6 2*2 3*2 3*i2 iy*g w*a w*z 10*j k*4 8*5 6*3r 3v*4d 4f*v y*6 8*6 8*6 8*3 6*7 8*7 k*2 4*c d*q r*j k*2 3*f h*e 1c*3f 3k*3 7*19 1c*2g 2h*d g 1c*19 4w*t w*1d 1t*r v*10 19*u z*12 1c*u v*11 15*e 1k*4e 4g*a g*10 14*10 14*14 1c*1g 1r*c d*f g*7 8*2 3*b c*f g*7 8*2 5*1g 1s*8n 8w*m w*8 w*6 7*16 17*9 26*6 8 2*18 19*2 5 3*n o*20 28*9 1l*j k*2 7*x 10*r w*r 1t*1k 1o*k m*1b 1q*4 5*3 4*t 13*9 g*9 g*1s 2o*11 17*c l*1i 1l*t v*r w*q x*4 g*7 2f*21 3k*1f 1s*1f 1m*16 1i*a g*12 1a*o w*2 5u*v w*16 19 3*2 i*6 e*9 1c*14 1c*m x*9 v*i m*4 16*s 1c*n w 2*1i 1x*7 b*u v*2 4 d*1d 1h*2 4*2 3*4 i*p w*a j*10 15 a*i q*z 10*3 e*1g 1p 2*8 c*2 3*g h*k v*i j*s v*2 6*6 7*2 1t*7 8 2*4 5*f g*b h*1b 1c*3 g*a i*2 3*8 a*2 4*m n*7 8*2 3*5 8 2 2*4 6*2 4*2 5 d*7 z*a b 3 2*12 13 2*2 h 2*2 5 2*3 4*2 15*1k 1s*2 5 2*l m 2*3 x*1c 1d*2 8 2*2 3 3 3*4 c*a 4w*1b 1c*2 8*4 6 3*r 1r*1f 1n*2 3 3*4 f*a g*d w*17 18 2*2 a*2 8*a g*k 1c*r u 2*2 6 a*n 5s*1b 1k 3 2t*2b 2n*8 a 3*8 9*2 3*o p*5 6*2 8*4 5*3 c*a 28*8 a*16 1e*4 5*4 v b*14 1a*2 6*8 h 7*2 5*1a 1n 3*9 m*21 28*a 2p 4 2 2h*y 1c*a g*9 a*12 1g 2*6 g*t w*w 1l 8 3 24*7 8*2 3*12 1n a*a g*6 7*2 3*11 15*2 3 2 8*a g*18 1c*a 74*j l*4 d*f g*10 18*2 5*n 31 g*1e 1r*pn sh*33 34*5 g*5g 26o*2r 34*ts u9*6 v*32z 334*g7 5q8*u 16*3 6*a 1cg*ft g0*v w*a e*29 2a*a g*u 11 b*1c 1j*f p*a b*7 8*l q*j cj*1m 74*2j 2o*p r*p 1x*23 28*1k 1v*d 25*4 i*5 e*5p2 5q7*w 3l*37 6sw*4 5*7 8*2 3*83 8i u*3 5 f*4 c*b0 234*2z 34*d g*9 g*a c 3 31d*71 74*c4 ca*n 12*h 34*38 4w*6u 74*13 15*1o 1t*3 p*2 9*u y*1p 2a*1u 1x 3f*k w*k w*2f 2o*p 4g*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*84 86*fm h5*4 1i*8 9*e f*7 vv*v 11*6 7f*1q 5s*19 1j*7 9*a e*2 8y*u 1c*18 1c*a f cx*s w*a 68*u w*b f 5d*v w*3 4*2 3*7 9*5 e*2 6a*7 8*4 5*2 3*f g*5h 5j*9 1l*1w 23 5*a e*2 lv*1w 40*1p 73*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h 1x*2 7k*18 1c*2s 34*f h*f g*f g*11 1b*4u 6e*t 16*18 1c*9 g*2 g*6 4g*rd rg*h k*d g*62 68*c g g*c g*1k 1s*a g*14 1c*u w*c g*2 g*9 1c*9k 9s*e g*d g*b e*1l 1m 5*g i*c g*a h*43 44*2v vg*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 2ds*f2 1kw*3t7 3tc*6ju",
++    "lc*34 ar*7 7i*19 1a 2*2 3*2 3 21*b 1n*l 11 2u*7 9*6 8*2 3*4 13 v*r 3a*b 1x*9 i p*4 5*9 a*3 4*5 1c*3 1q*9 1f*o p*w 2f 2 5*8 c 4*7 h*2 v 1n 2 3*4 c a b*2 s 3*2 1n 5*2 6*2 4*3 6 v*2 5 c*2 1n 5*5 6*2 6 l*2 o*6 7 1n 2*2 3*4 c 8*3 d*2 w 1o 2 d a 15 4 1k 2*3 8*3 4*4 b*2 d*2 v 1n 3*2 3 4*3 4*4 b*2 d*2 u*2 1n*2 3 3*4 c a b*2 v 21 5 3*3 4 9 2a 3*7 j*8 2y 3*9 k*7 28*2 t 2 2 1k*e f*5 6*2 7*b c*10 19 2v*4 5*6 7*2 4*2 r*2 6*3 j*4 h 3*2 8 g jk*3 qd*4 w*3 w*2 w*2 1u*2 3*7 f 3*b k 1a*3 4 3a*2 10 3b*3 7*2 b 7*3 66*2 4 1n 2*7 8 2 3*8 e*a c 1d*1a 1c*c w*4 1g*a e*3 15*9 l*2 y*4 6*6 1q 2*2 5 2*5 1p*8 a*2 4a*3 4*d e*7 b 7 4*2 5k*1s gc 5g*x 2e7*3 40 2p*w ga*6 33*2 n9y*4 5*a 16*2 2a*2 7m 4 5 q*2 7 48*2 s*i v 13*8 x*b c 19*3 1f 3*4 6*2 4 11 1w*6 8*2 4*2 e 9 1c 1g 2*3 5*2 7*2 3 17*2 a 6n 3 5 fn5 ki*g w*g am*2 gv 6b 46*5 1aj*3 4*2 7*4 18*3 7 4m*2 fz*4 1x*5 8y*2 27*6 24*b 1o*4 3j 1j*f 1k 3*2 c*3 1g*4 6*2 9 1q*3 13*5 6*8 1y d*2 1i*9 a 9*4 6 2o*3 5*4 a 3 4e 4*8 t*2 1n*2 3 2 d a f*7 a*5 20 3*6 7 3 2*3 7*3 4 f*2 2f*8 a*3 4 o 2a 3*6 7 3 2*2 3*2 6l 3*4 a*2 3*2 t*2 2f*8 a 2*2 30 2 3*8 31 2 3*4 5*5 7c*9 a*2 6v b*4 8 41*4 6*2 6 x*a 1e*6 8*4 c a*6 8*3 1d*d e*2 5k 2*3 4 5m*7 8*6 7 2b*m o*7 8*2 3*2 3g*6 9 2*2 3*7 8 21*2 5 2 9o*2 d*2 1i*5 a*3 q 44m 7*f 8uv*c f*3 1xf*5 1s*7 tb 1s*4 2d c*2 f59*2 3mr*1a 1c*n fp*5 8*6 e*8 a*7 11*4 48*3 1j2*1j 1n*1e 1m f n*5 6*f 127*7 8*h j*7 8*2 3*5 2x 4h*7 am 1q*4 e8*4 76*2 6t 3 8*2 7 d7*7 38*7 gzbw*2o 68*6o",
++    "1c*a h*6 w*6 1eb3*a h*6 w*6",
++    "9gw*2 4*a e3",
++    "9gy*2",
++    "1c*a h*q u 2*q 21 b 2 3 6*n o*v w*cq cu*c q*5 c 2 i*39 3a*2 4*4 5 7*5 6 2*k l*2b 2c*3v 3w*5 7*4m 4n*12 14 7*15 1d*19 1a 2*2 3*2 3 9*r v*4 x*b g*22 26*2u 2v*8 a*a b*j l h*1n 1p*2t 37*1i 1m 3 3*1a 1s*s w*b g*o p*7 e*23 24*3l 3n*a b*j k*8 a*2 4*m n*7 8 4*4 6*9 b*2 4*4 c 5*2 3*5 7*c m 2 3*3 4*6 a*2 4*m n*7 8*2 3*2 3*2 4 2*5 9*2 4*3 6 8*4 5 8*g r*3 4*9 a*3 4*m n*7 8*2 3*5 7*a b*3 4*3 5 g*4 6*a j*7 8*3 4*8 a*2 4*m n*7 8*2 3*5 7*9 b*2 4*3 a*3 7*2 3*5 7*a b h*2 3*6 9*3 4*4 7*2 3 2*2 5*2 5*3 6*c g*5 8*3 4*4 6 7 f*a q*d e*3 4*n o*g i*9 a*3 4*4 b*2 3*3 4*2 4*4 6*a q*4 5*8 9*3 4*n o*a b*5 7*9 a*3 4*4 b*2 7*3 4*4 6*a b*3 f*d e*3 4*1f 1g*3 4*5 a*4 b*5 7*a k*6 7*3 4*i l*o p*9 a 3*7 a 5*6 7 2*8 e*a c*2 f*1m 1r*f g*a 1d*2 3 2*5 6*o p 2*n p*5 6 2*7 8*a c*4 10 o*2 8*a l 2 2 5*a b*10 14*k l*i j*10 19 1m*22 28*26 28*12 13 6 3*17 18*99 9a*4 6*7 8 2*4 6*15 16*4 6*x y*4 6*7 8 2*4 6*f g*1l 1m*4 6*1v 1x*3 c*9 n*g w*2e 2g*6 9*h8 ha*h i*q v*23 26*b i*m v*m x*k w*d e*3 4*2 e*2c 2f 5*2 4*a 17*3 4*b h*2h 2o*17 1c*1y 28*v w*c g*c m*14 16*5 g*18 1c*q w*b 1c*s w*1r 1s*t v*b h*a n 9*e f*v x*c w*25 28*a r*9 l*38 3k*1k 1s*a d*1d 1f*b g*17 19*3 j*3 4*13 18*eu ew*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*7 8 4*3 4*7 a*4 6*6 a*d i*3 4*7 m*2 1f*2 l t e h*d 1s*d h 4*c t 5 3*a b 3*6 c 2 2 2*g i*4 9*5 9 i*15 23k*6d 6j*9 l*12 13 6 3*1k 1r g*o x*7 8*7 8*7 8*7 8*7 8*7 8*7 8*7 8*w f9*3 s*f g*5 7*5 9*2e 2g*7 8*2n 2s*17 18*2m 33*w 28*g eo*534 54w*h3h h5c*1a 1c*7h 7k*s 1c*1c 1g*a b*37 48*9 b*2v 2x*2a 2u*1j 1n k*1g 1s*1y 28*a g*o r 2*1d 1f*10 1c*t w*1t 27*b h*v w*1j 1s*e g*a g*n q*21 2p*3 5*g i*5 f*6 8*6 8*6 f*7 8*7 8*17 18*e k*3f 3g*2 4*a g*8mc 8mo*n r*1d 6k5*a6 a8*2y 40*7 j*5 a*c d*d e*5 6 2*2 3*2 3*30 3x*a3 al*1s 1u*1i 2m*c g*g w*g j*2 q*3 z*5 6*3r 4a*a h*q u 2*q 10*2i 2l*6 8*6 8*6 8*3 12*c d*q r*j k*2 3*f h*e 1c*3f 5c*1h 59 3n*t w*1d 1s w*w 19*u z*17 1c*u w*10 14*8 9*5 1b*4e 4g*a g*10 14*10 14*14 1c*1g 1s*b c*f g*7 8*2 3*b c*f g*7 8*2 5*1g 1s*8n 8w*m w*8 w*6 7*16 17*9 26*6 8 2*18 19*2 5 3*n x*n w*v 2o*j k*2 c*m w*q w*q 1s*1k 1q*2 1u*4 5*2 7*8 9*3 4*t v*3 7 x*t w*t 1s*8 9*u 1j*1i 1s*m w*j w*i 3k*21 3k*1f 1s*1f 1s*14 1c*a g*12 15*5 6*n 7l*16 17*2 5*2 i*6 1k*z 19 9*x 1s*m 1s*l 1c*n w*1z 2u*g p*1o 1v e*p w*a g*1h 1i*a e*4 c*10 12 a*1x 21*4 5*d e 10*i j*11 17*4 1u*7 8 2*4 5*f g*a h*1n 1s*a g*4 5*8 a*2 4*m n*7 8*2 3*5 6*a c*2 4*3 5 7 6*7 9*7 a*5 g*a b 3 2*12 13*a b 3 2*4 5*8 l*2 v*23 28*a e*4 y*1y 1z 9*a 4w*1i 1k*9 w*6 14*1t 1w c*a 1c*1l 1s*a g*k 1c*r t*f j*a g*7 5c*1n 4g*22 2n*8 a 3*8 9*2 3*u v*2 4*9 l*a 28*8 a*1a 1c*8 9*2 t*1r 1z 9*22 25 j*21 4w*8 2o*x 1c*a g*9 a*19 1a*9 o*a y*u w*m n*e 2f*7 8*2 3*18 1b 2*2 3*9 h*a g*6 7*2 3*11 12*2 3*6 d*a g*18 1c*a 74*n w*h i*15 18*5 i*b 2o 28*pm sg*33 3k*5g 26o*2p 34*ts u8*m w*32z 334*g7 5q8*1m 1ds*ft g0*v w*a g*27 28*a g*u w*5 g*1j 1s*4 g*a j*l q*j cj*19 1c*a 5s*1s 2o*p r*p 1x*23 27*1l 1s*h 29*2 3*2 d*7 g*5p2 5q7*w 3l*37 6sw*4 5*7 8*2 3*83 8i u*3 5 f*4 c*b0 234*2z 34*d g*9 g*a d*2 383*a eo*1a 1c*n fp*5 8*6 e*8 a*7 11*4 48*3 ce*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*p q*p q*v w*p q*v w*p q*v w*p q*v w*p q*8 a*1e fm*1j 1n*1e 1m f n*5 6*f v3*v 11*6 63*7 8*h j*7 8*2 3*5 a*1q 2n 35*19 1c*e g*a e 8y*v 1c*1m eo*16 74*17 6o*v w*m u*2 6a*7 8*4 5*2 3*f g*5h 5s*7 1c*24 28*a xc*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h 2md*a sw*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 2ds*f2 1kw*3t7 3tc*6ju fcmo*6o",
++    "1t*q w*q 21 b 5 6*n o*v w*cq cu*c q*5 c 2 3m*5 6*2 4*4 5 7 2*3 4 2*k l*2b 2c*3v 43*4m 4n*12 14 7*15 34*r v*4 1d*17 26*2 3*2r 2s g*2 9*2 c*3 5 h 2*u 1n*2h 2s p*x 16*2 6 6*m q a 4 o*p w*b g*o p*7 n*16 2s*1i 1l j 8*a p*g k*8 a*2 4*m n*7 8 4*4 7 h e*2 3*3 h*2 c 9*6 a*2 4*m n*7 8*2 3*2 3*2 x*4 5 k*3 j*9 a*3 4*m n*7 8*2 3*5 8 j g*2 p c*8 a*2 4*m n*7 8*2 3*5 8 v*2 3*3 i i 2*6 9*3 4*4 7*2 3 2*2 5*2 5*3 6*c y 1h*8 9*3 4*n o*g j r*3 4*2 4*2 w 5*8 9*3 4*n o*a b*5 8 v*3 4*2 h*2 j*9 a*3 4*15 17 h 6*3 b*3 r*6 b*i l*o p*9 a 3*7 1t*1c 1d*2 e*7 1t*2 3 2*5 6*o p 2*a b*2 b 3*5 6 m*4 10 1s*8 9*10 1r*5 3c*17 1r h*6 a*4 7 4*2 9*3 7*d p i*12 13 6 3*17 18*99 9a*4 6*7 8 2*4 6*15 16*4 6*x y*4 6*7 8 2*4 6*f g*1l 1m*4 6*1v 2w*g w*2e 2g*6 9*h8 ha*h i*q v*23 26*b i*i v*j x*i w*d e*3 i*1g 2f 5 1w*2h 2o*15 16 6*1y 28*v 28*u w*5 g*18 1c*q 28*n w*1h 3r 2m*1b 1s*8 1q*u 17*2 c*18 1y*10 25*3 d*10 12*b g*17 19*3 18*4 5*6 7*2 5 6*5c 74*7q 7s*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*7 8 4*3 4*7 a*4 6*6 a*d i*3 4*7 3f e h*d 36 5 3*a b 3*6 c 2 2 2*g i*4 9*5 9 i*15 23k*6d 6j*4 7*2 e*12 13 6 3*1k 1r h*n w*7 8*7 8*7 8*7 8*7 8*7 8*7 8*7 fh*3 s*9 g*5 7*5 9*2e 2i*5 6*2i 2j*4 9*17 18*2m 33*w 28*g eo*534 54w*h3h h5c*1a 1c*7h 7k*g q*2 m*1b 1r*v x*28 3b*9 b*2v 2x*2a 2u*h i*3 4*4 5*n 1g*1g 1u*1e 34*6 9 2*2 d*s 12*n 1c*t 10*1b 23 h*5 6*a k*5 6*15 1s*3 4*8 s*n q 4*1e 1f 4*2 4*5 7 2 p*3 5*b i*3 f*6 8*6 8*6 f*7 8*7 8*17 18*e k*37 40*8mc 8mo*n r*1d 6k5*a6 a8*2y 40*7 j*5 a 2*a b*d e*5 6 2*2 3*2 3*30 3x*a3 al*1s 1u*1i 2m*c 3k*5 6*3r 4r*q w*q 11*2h 2k*6 8*6 8*6 8*3 12*c d*q r*j k*2 3*f h*e 1c*3f 5c*1h 8w*t w*1d 2o*w 19*u z*12 1c*u w*10 14*8 9*5 1b*4e 4w*10 14*10 14*14 1c*1g 1s*b c*f g*7 8*2 3*b c*f g*7 8*2 5*1g 1s*8n 8w*m w*8 w*6 7*16 17*9 26*6 8 2*18 19*2 5 3*n x*n w*v 2o*j k*2 c*m w*q w*q 1s*1k 1q*2 1u g*4 5*3 4*t 1z*t w*t 1s*8 9*s 1j*1i 1s*m w*j w*i 3k*21 3k*1f 1s*1f 1s*10 22*s 11*n 7l*16 1c*2 i*6 1q*t 13 9*m 1s*i 1s*l 1c*n z*1h 32*2 4 e*19 25*p 1f*10 1t 3 9*z 12 d*1c 1q*4 p 2 10*i j*p 18*2 1t*7 8 2*4 5*f g*a h*1b 2d*8 a*2 4*m n*7 8*2 3*5 8 j d*5 z*a b 3 2*12 13 q 2 19*1h 1z*4 o*3 x*1c 1w*2 3 55*1b 2g*4 14*1c 1w 1o*17 1k 20*r 1s*7 5c*18 4g*1s 2n*8 a 3*8 9*2 3*o 13 2 2n*8 a*13 1j 2 t b*14 1b m c*1a 1t j*21 7k*x 1s*9 a*11 1i 1e*u 3y*7 8*2 3*12 1n q*6 7*2 3*w 1a o*18 8g*j y 2*d e*y 4e 28*pm sg*33 3k*5g 26o*2p 34*ts u9*6 v*32z 334*g7 5q8*u 1ds*ft g0*v 1c*27 2o*u 1c*1c 1s*4 z*l q*j cj*19 74*1s 2o*p r*p 1x*23 28 1v*d 25*2 3 f*5 e*5p2 5q7*w 3l*37 6sw*4 5*7 8*2 3*83 8i u*3 5 f*4 c*b0 234*2z 34*d g*9 g*a 4mo*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*p q*p q*v w*p q*v w*p q*v w*p q*v w*p q*8 1fg*v 11*6 7f*1q 5s*19 1j*7 n 8y*u 1c*18 eo*s 74*u w 5s*v w*3 4*2 3*7 9*5 e*2 6a*7 8*4 5*2 3*f g*5h 74*1w 23 xh*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h 3f9*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 2ds*f2 1kw*3t7 3tc*6ju",
++    "9hi*2 r*9 n*3 qw*534 54w*g74 xs0*a6 a8*2y n78 e*5 e*5p2 5q7*w 3l*37 73k*b0 fio*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 2ds*f2 1kw*3t7 3tc*6ju",
++    "6bw*2",
++    "2tc*5 3k*5 25x*3 5 smz*2 4 2*2",
++    "2p*q 21 b 5 11*o p*8 9 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2*3 5 2 3 4*2 6 3 4*3 5 3 2 2 3 2*2 3 3 4 2 3*2 4*3 9 3 3 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2*2 4 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*7 9 3*2 3 5 2 2 2 2*1x 1z*z 16*2 w*5 2t 18 2 4 3*4 m s*z 10*2 5*3 4 2 2 2 2 2 2 2 2 2 2 2*5 6 3 3*2 1h*1c 1d 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2*2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 1d*15 29c*17 18*4 l8*6 1oo*9 a 3a*5c 75 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*9 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*9 h*6 g*8 g*8 g*6 g*8 g*8 g*e g*8 g*8 g*8 g*5 6*2 8 4*3 4*2 a*4 6*2 a*8 i*3 4*2 3f e h*d 3e 4*2 5 s 5 5 3*2 a*4 8 y*g k ng*q 1gg*1c 1d 4*2 3 2 2 5 2*2 3*8 b 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 9 2 5 d*12 13 6 nx0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 k 2 2 2 2 2 2 2 2 2 2 2 2 2*3 3s 2 2 2 2 2 2*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*a b 2 3 2 2 2 2 5 2 3 2*3 4 2 2 2 2 2 2 2 2 2 6 6 2 2 2 2 2 2 2 5 2 3 2 2 2 2 2 2 2 m*4 5 2*3 mw*17 18*e k*28 fps*7 j*5 tq*q yv*14 4w*10 5b*b c*f g*7 8*2 cl 3*3 4*16 17*9 zy*1f 4w*m 28g*w gww*w 2j*p k0v*q 1g*7 8*i 18*q 1g*4 5 2*7 8*b 11*q 1g*q 1g*q 1g*q 1g*q 1g*q 1g*q 1g*q 1g*s 1k*p q*6 w*p q*6 w*p q*6 w*p q*6 w*p q*6 7 1f9*a b*k q*6 7f*1q 1rm*y",
++    "17 h*3 y u 2 1a 5 12 w k9*3 5 r*2 4*3 eq*3 55c s*3 e 4 e f*4 p*5 g*5 1y*d h 4*2 6*5 n 5 3*a b 3*6 c 4*2 4*2 3*3 4*6 9*e f 1x*o p*6 7*2 6*2 6*w x 7*2 g*7g 7o*4 o*2 2k v*r s p c*7 ck*2 e*a e*6 a*2 4*2 5*5 j 2 3*6 h*8 d*2 1n 2 u*4 d*3 9f*1s 8w*e8 fk*l n*6 152a mw*6 7 4j h*3 w 2 u 2 3o 7*4 2p1*2 1276 100*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*84 86*1e 4du*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h 1x*2 1y8*9",
++    "1e4w*w fi*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2 1ekg*2",
++    "x*f p*7 x*4 5 r*4 12*7 8 2*2 3 2*2 6 5 4 o w 655*o w*f h*j k*a 8r*k0 og*hi ic*vg 19o*3k e9*3 7*p 14 14i6*2 7b*2",
++    "9*5 n 2t 689*2 q*2",
++    "y 5 3o g 671*8 x*2 2rt cq*4 h*3 14pw*4 5d 5 2j*2",
++    "96o*q r*2h 2t*5y",
++    "2qcm*q",
++    "x d h 11m 44*3 53 18*3 6x 1q 2 4*2 87*2 1d2*2 m0 5*2 lj 5j*2 4f*2 1b 6 8r*2 9w*4 4m*2 c*2 4*2 v*3 5a*2 1v*2 py o*2 b*3 2ia*3 8l e n*2 bz n3x 7j*2 6d 4 an*2 2g*2 2p 49*2 45*3 43*2 6z g87 3*2 1p 4*2 4r d h 1u 25x*2 zj*5 1d*4 5d*2 3b*4 3n*3 3o*2 8 h*2 2i*2 3*2 32 8b*2 3b*2 af*2 7*f 3c*2 6z*3 eg 2 70*2 2h*2 bq*2 ja*2 24*2 euj*2 3r 1u*2 d fe*2 8a fev 5wp",
++    "2x*2 5i 7u v 1h l 8x 2r 2 4y2 1g e 4 3p 4e bq 5z*2 27o 2bom*2 1g*2 1g*2 1g*2 1g*2 1g*2 1g*2 1g*2 1g*2 1g*2 1g*2 1g*2 1g*2 1oo 8i*2 s",
++    "x b 2 c*2 5 n3 9 ea 1m 21 f 2*3 53 18*b c 6k*2 1k*6 7*8 13 7a*2 za*2 4u 5*6 8t*2 lz*8 lp 3h*3 22*2 4f*3 6 14*4 6*2 8s*2 9w*4 4m*2 c*2 3*3 w*3 5a*5 1v*2 py o*2 b*3 2ia*3 8l e 5 b 2*2 5*2 by*2 n3x*2 7j*3 6e*5 ar*2 2g*2 2p 48*3 46*3 3m h*2 6z g87 3*2 1n*3 4*4 4t b 2 c*2 5 1u 3 u3 1d w7 5k 8n*2 4a*6 22*6 2n*4 qk*5 1d*4 5d*7 3b*4 3n*3 3o*2 8 h*2 2i*5 35 8b*2 3b*3 f*2 a0*4 7*f 3c*2 6z*3 eg 2 70*2 2h*2 6*2 bk*3 1c hy*2 24*2 10t*5 dtq*2 3r 1u*3 d fe*2 89*2 few 5wo*4",
++    "a9s*534 54w*g74 xzi*2 3 2*2 c 2 2*2 4*3 1fq1*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 3yo*3t7 3tc*6ju",
++    "1t*q 3j*n o*7 14 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 4*2 3 2*2 3*3 5*4 5*2 3*3 6*2 3*2 3 2 2*2 3 3 2*2 3*3 4 2*2 5 8 3 3 3 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 3 3 2*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 8*2 3*2 4 2*4 5 2 2 2 82 2 4 9 7 2*3 4 2*2 3*h i*9 18 3*3 6 2 2 2 2 2 2 2 2 2 2 2 6 3 2*2 4*1f 2r 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2*2 3 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3*12 29b*12 13 6 k3*2e 1rd 7*17 19*3 8z 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 a*8 g*6 g*8 g*8 g*6 h 2 2 2 9*8 28*4 g*4 g*4 g*5 g*4 7e 5 4*3 5*3 5 4*5 b 2 2 2*4 6*4 e*2 7 r*g z mr*q 1fu*1c 2o 2*3 5 2 2 2*4 5 3 9*3 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 9 2 5 nym 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 k 2 2 2 2 2 2 2 2 2 2 2 2 2 3s 2 2 2 2 2 2 4 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 b 2 2*2 3 2 2 2 5 2 3 2 4 2 2 2 2 2 2 2 2 2 2*5 6*5 6 2 2 2 2 2 2 2*4 5 2*2 3 2 2 2 2 2 2 2 p h7w*q yn*14 4w*10 5c*b c*f g*7 8*2 1d8*1f 5s*m 28g*w gww*w 2o*p k0w*q 1g*q 1g*q 1g 2*2 4 3*2 4*4 5*8 y*q 1g*2 3*4 6*8 9*7 y*2 3*4 5*5 6 4*7 y*q 1g*q 1g*q 1g*q 1g*q 1g*q 1k*p 1m*p 1m*p 1m*p 1m*p 1m 3ee*y 1m8*q w*q w*q",
++    "4qz*3 4 19f5*g i9z4*6o",
++    "9*5 n 2t r 4bk 1vk*b 14*2 7 1c 335",
++    "1c*a h*q u 2*q 21 b 2 3 6*n o*v w*cq cu*c q*5 c 2 i*39 3a*2 5*3 4 7*5 6 2*k l*2b 2c*3v 3w*5 7*4m 4n*12 14 7*15 1d*19 1a 2*2 3*2 3 9*r v*4 x*b g*22 26*2u 2v*8 a*a b*j l h*1n 1p*2t 37*1i 1m 3 3*1a 1s*s w*b g*o p*7 e*23 24*3l 3n*a b*j k*8 a*2 4*m n*7 8 4*4 6*9 b*2 4*4 c 5*2 3*5 7*c m 2 3*3 4*6 a*2 4*m n*7 8*2 3*2 3*2 4 2*5 9*2 4*3 6 8*4 5 8*g r*3 4*9 a*3 4*m n*7 8*2 3*5 7*a b*3 4*3 5 g*4 6*a j*7 8*3 4*8 a*2 4*m n*7 8*2 3*5 7*9 b*2 4*3 a*3 7*2 3*5 7*a b h*2 3*6 9*3 4*4 7*2 3 2*2 5*2 5*3 6*c g*5 8*3 4*4 6 7 f*a q*d e*3 4*n o*g i*9 a*3 4*4 b*2 3*3 4*2 4*4 6*a q*4 5*8 9*3 4*n o*a b*5 7*9 a*3 4*4 b*2 7*3 4*4 6*a b*3 f*d e*3 4*1f 1g*3 4*5 a*4 b*5 7*a k*6 7*3 4*i l*o p*9 a 3*7 a 5*6 7 2*8 e*a c*2 f*1m 1r*f g*a 1d*2 3 2*5 6*o p 2*n p*5 6 2*7 8*a c*4 10 o*2 8*a l 2 2 5*a b*10 14*k l*i j*10 19 1m*22 28*26 28*12 13 6 3*17 18*99 9a*4 6*7 8 2*4 6*15 16*4 6*x y*4 6*7 8 2*4 6*f g*1l 1m*4 6*1v 1x*3 c*9 n*g w*2e 2g*6 9*h8 ha*h i*q v*23 26*b i*m v*m x*k w*d e*3 4*2 e*2c 2f 5*2 4*a 17*3 4*b h*2h 2o*17 1c*1y 28*v w*c g*c m*14 16*5 g*18 1c*q w*b 1c*s w*1r 1s*t v*b h*a n 9*e f*v x*c w*25 28*a r*9 l*38 3k*1k 1s*a d*1d 1f*b g*17 19*3 j*3 4*13 18*eu ew*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*7 8 4*3 4*7 a*4 6*6 a*d i*3 4*7 m*2 1f*2 l t e h*d 1s*d h 4*c t 5 3*a b 3*6 c 2 2 2*g i*4 9*5 9 i*15 23k*6d 6j*9 l*12 13 6 3*1k 1r g*o x*7 8*7 8*7 8*7 8*7 8*7 8*7 8*7 8*w f9*3 s*f g*5 7*5 9*2e 2g*2 4*3 4*2n 2s*17 18*2m 33*w 28*g eo*534 54w*h3h h5c*1a 1c*7h 7k*s 1c*1c 1g*a b*37 48*9 b*2v 2x*2a 2u*1j 1n k*1g 1s*1y 28*a g*o r 2*1d 1f*10 1c*t w*1t 27*b h*v w*1j 1s*e g*a g*n q*21 2p*3 5*g i*5 f*6 8*6 8*6 f*7 8*7 8*17 18*e k*3f 3g*2 4*a g*8mc 8mo*n r*1d 6k5*a6 a8*2y 40*7 j*5 a*c d*d e*5 6 2*2 3*2 3*30 3x*3v 41*62 6k*1s 1u*1i 2m*a g*g w*g j*2 q*3 10 2 4 2 2 2 2*3i 41*a h*q u 2*q 10*2i 2l*6 8*6 8*6 8*3 12*c d*q r*j k*2 3*f h*e 1c*3f 5c*1h 59 3n*t w*1d 1s w*w 19*u z*17 1c*u w*10 14*8 9*5 1b*4e 4g*a g*10 14*10 14*14 1c*1g 1s*b c*f g*7 8*2 3*b c*f g*7 8*2 5*1g 1s*8n 8w*m w*8 w*6 7*16 17*9 26*6 8 2*18 19*2 5 3*n x*n w*v 2o*j k*2 c*m w*q w*q 1s*1k 1q*2 1u*4 5*2 7*8 9*3 4*t v*3 7 x*t w*t 1s*8 9*u 1j*1i 1s*m w*j w*i 3k*21 3k*1f 1s*1f 1s*14 1c*a g*12 15*5 6*n 7l*16 17*2 5*2 i*6 1k*z 19 9*x 1s*m 1s*l 1c*n w*1z 2u*g p*1o 1v e*p w*a g*1h 1i*a e*4 c*10 12 a*1x 21*4 5*d e 10*i j*11 17*4 1u*7 8 2*4 5*f g*a h*1n 1s*a g*4 5*8 a*2 4*m n*7 8*2 3*5 6*a c*2 4*3 5 7 6*7 9*7 a*5 g*a b 3 2*12 13*a b 3 2*4 5*8 l*2 v*23 28*a e*4 y*1y 1z 9*a 4w*1i 1k*9 w*6 14*1t 1w c*a 1c*1l 1s*a g*k 1c*r t*f j*a g*7 5c*1n 4g*22 2n*8 a 3*8 9*2 3*u v*2 4*9 l*a 28*8 a*1a 1c*8 9*2 t*1r 1z 9*22 25 j*21 4w*8 2o*x 1c*a g*9 a*19 1a*9 o*a y*u w*m n*e 2f*7 8*2 3*18 1b 2*2 3*9 h*a g*6 7*2 3*11 12*2 3*6 d*a g*18 1c*a 74*n w*h i*15 18*5 i*b 2o 28*pm sg*33 3k*5g 26o*2p 34*ts u8*m w*32z 334*g7 5q8*1m 1ds*ft g0*v w*a g*27 28*a g*u w*5 g*1j 1s*4 g*a j*l q*j cj*19 1c*a 5s*1s 2o*p r*p 1x*23 27*1l 1s*h 29*2 3*2 d*7 g*5p2 5q7*w 3l*37 6sw*4 5*7 8*2 3*83 8i u*3 5 f*4 c*b0 234*2z 34*d g*9 g*a d*2 383*a eo*1a 1c*n fp*5 8*6 e*8 a*7 11*4 48*3 ce*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*p q*p q*v w*p q*v w*p q*v w*p q*v w*p q*8 a*1e fm*1j 1n*1e 1m f n*5 6*f v3*v 11*6 63*7 8*h j*7 8*2 3*5 a*1q 2n 35*19 1c*e g*a e 8y*v 1c*1m eo*16 74*17 6o*v w*m u*2 6a*7 8*4 5*2 3*f g*5h 5s*7 1c*24 28*a xc*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h 2md*a sw*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 2ds*f2 1kw*3t7 3tc*6ju fcmo*6o",
++    "1t*q w*q 21 b 5 6*n o*v w*cq cu*c q*5 c 2 3m*5 6*2 5*3 4 7 2*3 4 2*k l*2b 2c*3v 43*4m 4n*12 14 7*15 34*r v*4 1d*17 26*2 3*2r 2s g*2 9*2 c*3 5 h 2*u 1n*2h 2s p*x 16*2 6 6*m q a 4 o*p w*b g*o p*7 n*16 2s*1i 1l j 8*a p*g k*8 a*2 4*m n*7 8 4*4 7 h e*2 3*3 h*2 c 9*6 a*2 4*m n*7 8*2 3*2 3*2 x*4 5 k*3 j*9 a*3 4*m n*7 8*2 3*5 8 j g*2 p c*8 a*2 4*m n*7 8*2 3*5 8 v*2 3*3 i i 2*6 9*3 4*4 7*2 3 2*2 5*2 5*3 6*c y 1h*8 9*3 4*n o*g j r*3 4*2 4*2 w 5*8 9*3 4*n o*a b*5 8 v*3 4*2 h*2 j*9 a*3 4*15 17 h 6*3 b*3 r*6 b*i l*o p*9 a 3*7 1t*1c 1d e*7 1t*2 3 2*5 6*o p 2*a b b 3*5 6 m*4 10 1s*8 9*10 1r*5 3c*17 1r h*6 a*4 7 4*2 9*3 7*d p i*12 13 6 3*17 18*99 9a*4 6*7 8 2*4 6*15 16*4 6*x y*4 6*7 8 2*4 6*f g*1l 1m*4 6*1v 2w*g w*2e 2g*6 9*h8 ha*h i*q v*23 26*b i*i v*j x*i w*d e*3 i*1g 2f 5 1w*2h 2o*15 16 6*1y 28*v 28*u w*5 g*18 1c*q 28*n w*1h 3r 2m*1b 1s*8 1q*u 17*2 c*18 1y*10 25*3 d*10 12*b g*17 19*3 18*4 5*6 7*2 5 6*5c 74*7q 7s*6 8*12 14*6 8*8 9 2 2 2*v x*1h 1i*7 8 4*3 4*7 a*4 6*6 a*d i*3 4*7 3f e h*d 36 5 3*a b 3*6 c 2 2 2*g i*4 9*5 9 i*15 23k*6d 6j*4 7*2 e*12 13 6 3*1k 1r h*n w*7 8*7 8*7 8*7 8*7 8*7 8*7 8*7 fh*3 s*9 g*5 7*5 9*2e 2k*3 4*2i 2j*4 9*17 18*2m 33*w 28*g eo*534 54w*h3h h5c*1a 1c*7h 7k*g q*2 m*1b 1r*v x*28 3b*9 b*2v 2x*2a 2u*h i*3 4*4 5*n 1g*1g 1u*1e 34*6 9 2*2 d*s 12*n 1c*t 10*1b 23 h*5 6*a k*5 6*15 1s*3 4*8 s*n q 4*1e 1f 4*2 4*5 7 2 p*3 5*b i*3 f*6 8*6 8*6 f*7 8*7 8*17 18*e k*37 40*8mc 8mo*n r*1d 6k5*a6 a8*2y 40*7 j*5 a 2*a b*d e*5 6 2*2 3*2 3*30 3x*3v 41*62 6k*1s 1u*1i 2m*a 3l 2 4 2 2 2 2*3i 4i*q w*q 11*1k 1m*v y*6 8*6 8*6 8*3 12*c d*q r*j k*2 3*f h*e 1c*3f 5c*1h 8w*t w*1d 2o*w 19*u z*12 1c*u w*10 14*8 9*5 1b*4e 4w*10 14*10 14*14 1c*1g 1s*b c*f g*7 8*2 3*b c*f g*7 8*2 5*1g 1s*8n 8w*m w*8 w*6 7*16 17*9 26*6 8 2*18 19*2 5 3*n x*n w*v 2o*j k*2 c*m w*q w*q 1s*1k 1q*2 1u g*4 5*3 4*t 1z*t w*t 1s*8 9*s 1j*1i 1s*m w*j w*i 3k*21 3k*1f 1s*1f 1s*10 22*s 11*n 7l*16 1c*2 i*6 1q*t 13 9*m 1s*i 1s*l 1c*n z*1h 32*2 4 e*19 25*p 1f*10 1t 3 9*z 12 d*1c 1q*4 p 2 10*i j*p 18*2 1t*7 8 2*4 5*f g*a h*1b 2d*8 a*2 4*m n*7 8*2 3*5 8 j d*5 z*a b 3 2*12 13 q 2 19*1h 1z*4 o*3 x*1c 1w*2 3 55*1b 2g*4 14*1c 1w 1o*17 1k 20*r 1s*7 5c*18 4g*1s 2n*8 a 3*8 9*2 3*o 13 2 2n*8 a*13 1j 2 t b*14 1b m c*1a 1t j*21 7k*x 1s*9 a*11 1i 1e*u 3y*7 8*2 3*12 1n q*6 7*2 3*w 1a o*18 8g*j y 2*d e*y 4e 28*pm sg*33 3k*5g 26o*2p 34*ts u9*6 v*32z 334*g7 5q8*u 1ds*ft g0*v 1c*27 2o*u 1c*1c 1s*4 z*l q*j cj*19 74*1s 2o*p r*p 1x*23 28 1v*d 25*2 3 f*5 e*5p2 5q7*w 3l*37 6sw*4 5*7 8*2 3*83 8i u*3 5 f*4 c*b0 234*2z 34*d g*9 g*a 4mo*2d 2e*1z 20*2 4 3*2 4*4 5*c d 2*7 8*1t 1u*4 6*8 9*7 8*s t*4 5*5 6 4*7 8*9g 9i*p q*p q*v w*p q*v w*p q*v w*p q*v w*p q*8 1fg*v 11*6 7f*1q 5s*19 1j*7 n 8y*u 1c*18 eo*s 74*u w 5s*v w*3 4*2 3*7 9*5 e*2 6a*7 8*4 5*2 3*f g*5h 74*1w 23 xh*4 5*r s*2 3 3 2*a b*4 5 2 7 5 2 2 2*3 4*2 3 3 2 2 2 2 2*2 3 3*4 5*7 8*4 5*4 5 2*a b*h m*3 4*5 6*h 3f9*wyo wzk*3dq 3ds*4ge 4gg*5rl 5s0*ha 2ds*f2 1kw*3t7 3tc*6ju",
++]
+diff --git a/src/hostile_tests.blood b/src/hostile_tests.blood
+index 4a09566..5ead88a 100644
+--- a/src/hostile_tests.blood
++++ b/src/hostile_tests.blood
+@@ -203,35 +203,35 @@ test "hostile: catastrophic RegExp, malformed JSON seal, 65 paths, 129 steps, ov
+ 
+ test "hostile: RegExp compiled memory cap, object limit, inline (?-u), and lastIndex setter GC" {
+     provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, ps.NoOs, std.sys.Clock.Live } {
+-        // Per-VM PcreMatcher cache stays strictly bounded (<= 32 entries and <= cache_cap) and
+-        // skips caching oversized / {,n} / (?|...) / wide-class patterns without false OOM.
++        // The per-VM cache of compiled patterns stays bounded (<= 32 entries and <= cache_cap). A
++        // counted group is one loop in the compiled form, so these are small enough to keep.
+         let lim_mem: VmLimits = diag_limits_default()
+         lim_mem.has_max_heap_bytes = true
+         lim_mem.max_heap_bytes = 2_097_152u64
+         lim_mem.has_max_steps = true
+         lim_mem.max_steps = 1_000_000u64
+         let rt_quant: Runtime = thost_session(lim_mem, "const keep = []; const p = '(?:a{1000}){32}'; for (let i = 0; i < 5; i++) keep.push(new RegExp(p)); return { n: keep.length };")
+-        assert rt_quant.active_vm.re_cache.len() == 0u64 && rt_quant.active_vm.re_cache_bytes == 0u64
++        assert rt_quant.active_vm.re_cache.len() <= 1u64 && rt_quant.active_vm.re_cache_bytes <= 128_000u64
+         let rt_alt: Runtime = thost_session(lim_mem, "const keep = []; for (let i = 0; i < 5; i++) keep.push(new RegExp('(?:a|b){2000}')); return { n: keep.length };")
+-        assert rt_alt.active_vm.re_cache.len() == 0u64 && rt_alt.active_vm.re_cache_bytes == 0u64
+-        let rt_brace: Runtime = thost_session(lim_mem, "const keep = []; for (let i = 0; i < 5; i++) keep.push(new RegExp('(a){,8000}')); if (!keep[0].test('aaa')) throw Error('miss'); return {};")
+-        assert rt_brace.active_vm.re_cache.len() == 0u64 && rt_brace.active_vm.re_cache_bytes == 0u64
+-        let rt_branch: Runtime = thost_session(lim_mem, "const keep = []; const sp = '(?|(?<a>x)|(?<' + 'b'.repeat(500) + '>y))'; const lp = '(?|(?<a>x)|(?<' + 'b'.repeat(10000) + '>y))'; for (let i = 0; i < 10; i++) { keep.push(new RegExp(sp)); keep.push(new RegExp(lp)); } return {};")
++        assert rt_alt.active_vm.re_cache.len() <= 1u64 && rt_alt.active_vm.re_cache_bytes <= 128_000u64
++        let rt_brace: Runtime = thost_session(lim_mem, "const keep = []; for (let i = 0; i < 5; i++) keep.push(new RegExp('(a){,8000}')); if (keep[0].test('aaa') || !keep[0].test('a{,8000}')) throw Error('a brace with no first number is text'); return {};")
++        assert rt_brace.active_vm.re_cache.len() <= 1u64 && rt_brace.active_vm.re_cache_bytes <= 128_000u64
++        // PCRE's branch reset is no JavaScript syntax, however long its names are.
++        let rt_branch: Runtime = thost_session(lim_mem, "let bad = 0; const sp = '(?|(?<a>x)|(?<' + 'b'.repeat(500) + '>y))'; const lp = '(?|(?<a>x)|(?<' + 'b'.repeat(10000) + '>y))'; for (let i = 0; i < 10; i++) { for (const p of [sp, lp]) { try { new RegExp(p); } catch (e) { if (e instanceof SyntaxError) bad++; } } } if (bad !== 20) throw Error('taken ' + bad); return {};")
+         assert rt_branch.active_vm.re_cache.len() == 0u64 && rt_branch.active_vm.re_cache_bytes == 0u64
+ 
+-        // Wide-scalar classes charge conservatively per byte; valid uncached repeats like /x{1,30000}/
+-        // compile transiently without falsely tripping max_heap_bytes.
++        // Sets of wide characters and long repeats stay inside the cache's share of a small heap.
+         let lim_small: VmLimits = diag_limits_default()
+         lim_small.has_max_heap_bytes = true
+         lim_small.max_heap_bytes = 262_144u64
+         lim_small.has_max_steps = true
+         lim_small.max_steps = 1_000_000u64
+         let rt_wide_big: Runtime = thost_session(lim_small, "let b = ''; for (let i = 0; i < 400; i++) b += String.fromCodePoint(0x10000 + i * 2); const p = '[' + b + ']'; for (let i = 0; i < 10; i++) new RegExp(p); return {};")
+-        assert rt_wide_big.active_vm.re_cache.len() == 0u64 && rt_wide_big.active_vm.re_cache_bytes == 0u64
++        assert rt_wide_big.active_vm.re_cache.len() <= 1u64 && rt_wide_big.active_vm.re_cache_bytes <= 65_536u64
+         let rt_wide_fit: Runtime = thost_session(lim_small, "let b = ''; for (let i = 0; i < 100; i++) b += String.fromCodePoint(0x10000 + i * 2); const r = new RegExp('[' + b + ']'); if (!r.test(String.fromCodePoint(0x10000))) throw Error('miss'); return {};")
+-        assert rt_wide_fit.active_vm.re_cache.len() == 1u64 && rt_wide_fit.active_vm.re_cache_bytes >= 12_800u64 && rt_wide_fit.active_vm.re_cache_bytes <= 65_536u64
++        assert rt_wide_fit.active_vm.re_cache.len() == 1u64 && rt_wide_fit.active_vm.re_cache_bytes >= 800u64 && rt_wide_fit.active_vm.re_cache_bytes <= 65_536u64
+         let rt_bare_rep: Runtime = thost_session(lim_small, "const r = /x{1,30000}/; if (!r.test('xxx') || r.test('yyy')) throw Error('bad'); return {};")
+-        assert rt_bare_rep.active_vm.re_cache.len() == 0u64 && rt_bare_rep.active_vm.re_cache_bytes == 0u64
++        assert rt_bare_rep.active_vm.re_cache.len() <= 1u64 && rt_bare_rep.active_vm.re_cache_bytes <= 65_536u64
+ 
+         // Word boundaries, case-insensitive backreferences, and distinct-pattern churn stay under
+         // cache_cap and the 32-entry LRU bound, and GC clears the cache completely.
+@@ -241,16 +241,16 @@ test "hostile: RegExp compiled memory cap, object limit, inline (?-u), and lastI
+         lim_folds.has_max_steps = true
+         lim_folds.max_steps = 1_000_000u64
+         let rt_wb1: Runtime = thost_session(lim_folds, "const r = /\\b/; if (!r.test('a')) throw Error('miss'); return {};")
+-        assert rt_wb1.active_vm.re_cache.len() == 1u64 && rt_wb1.active_vm.re_cache_bytes >= BI_RE_PROP_SET_BYTES
++        assert rt_wb1.active_vm.re_cache.len() == 1u64 && rt_wb1.active_vm.re_cache_bytes > 0u64
+         let rt_wb: Runtime = thost_session(lim_folds, "for (let i = 0; i < 60; i++) { const r = new RegExp('\\\\b' + i); if (!r.test('' + i)) throw Error('miss'); } return {};")
+-        assert rt_wb.active_vm.re_cache.len() <= 3u64 && rt_wb.active_vm.re_cache_bytes <= 128_000u64
++        assert rt_wb.active_vm.re_cache.len() <= BI_RE_CACHE_MAX_ENTRIES && rt_wb.active_vm.re_cache_bytes <= 128_000u64
+         let rt_lru: Runtime = thost_session(lim_folds, "for (let i = 0; i < 80; i++) new RegExp('pat_' + i); return {};")
+         assert rt_lru.active_vm.re_cache.len() == BI_RE_CACHE_MAX_ENTRIES && rt_lru.active_vm.re_cache_bytes <= 128_000u64
+         let _ = rt_gc_collect(mut rt_lru)
+         assert rt_lru.active_vm.re_cache.len() == 0u64 && rt_lru.active_vm.re_cache_bytes == 0u64
+         let rt_folds: Runtime = thost_session(lim_folds, "const keep = []; for (let i = 0; i < 200; i++) keep.push(/(a)\\1/i); return {};")
+         assert rt_folds.active_vm.re_cache.len() <= 1u64 && rt_folds.active_vm.re_cache_bytes <= 128_000u64
+-        let rt_inline_i: Runtime = thost_session(lim_folds, "const keep = []; for (let i = 0; i < 200; i++) keep.push(new RegExp('(?i)(a)\\\\1')); return {};")
++        let rt_inline_i: Runtime = thost_session(lim_folds, "const keep = []; for (let i = 0; i < 200; i++) keep.push(new RegExp('(?i:(a)\\\\1)')); return {};")
+         assert rt_inline_i.active_vm.re_cache.len() <= 1u64 && rt_inline_i.active_vm.re_cache_bytes <= 128_000u64
+         let rt_lazy: Runtime = thost_session(lim_folds, "const base = /(a)\\1/i; const keep = []; for (let i = 0; i < 200; i++) { const c = structuredClone(base); if (!c.test('aa')) throw Error('miss'); keep.push(c); } return {};")
+         assert rt_lazy.active_vm.re_cache.len() <= 1u64 && rt_lazy.active_vm.re_cache_bytes <= 128_000u64
+@@ -305,7 +305,7 @@ test "hostile: RegExp compiled memory cap, object limit, inline (?-u), and lastI
+                 && new RegExp('[(?-u)]').test('(')
+                 && new RegExp('(?-i:a)').test('a')
+                 && !new RegExp('(?-i:a)').test('A')
+-                && new RegExp('(?u:a)').test('a');
++                && isSyn(() => new RegExp('(?u:a)'));
+         ")
+         assert o_flags.ok && o_flags.value_json == "true"
+         let o_lit_raw: OutcomeData = thost_run(lim_step, "return /(?-u)a/;")

@@ -3,7 +3,7 @@ namespace script
 
 priv fn call(mut t: Transaction, path: str, args: [u8]) needs { real.Libm } fails { val.Fail } {
     let name: view str = path["world.".len()..]
-    let given = val.parse(unshift(std.text.from_utf8_lossy(args), prologue().len()))?
+    let given = val.parse(unshift(std.text.from_utf8_lossy(args), prologue(handle("")).len()))?
     widen(mut given, FIRST_FLOAT)
     let a = given.take_items()
     let arity = arity_of(name)

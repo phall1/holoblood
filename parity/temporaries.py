@@ -157,7 +157,7 @@ String.raw`${t()}\n${S()}${P()}`
 String.fromCharCode(65,V(),66)+String.fromCodePoint(128512,65)
 [...t('😀a')]
 t('😀a').split('').map(x=>x.charCodeAt(0))
-encodeURIComponent(S())+encodeURI(t('é '))
+encodeURIComponent(String(S()))+encodeURI(t('é '))
 decodeURIComponent(encodeURIComponent(t('é&')))
 btoa(t())+atob(btoa(t()))
 (12.5+k).toString()+(255+k).toString(16)+(1.255+k).toFixed(2)+(1234.5+k).toPrecision(3)+(1234.5+k).toExponential(2)

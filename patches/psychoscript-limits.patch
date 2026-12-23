@@ -1,0 +1,1358 @@
+Memory, time and depth limits that hold. Text and elements a built-in makes are charged to the meter,
+a due collection happens at the next instruction instead of up to 4,096 later (the step count stays
+exact), the clock is read inside long built-ins, and recursion and nesting stop with an error before
+the stack ends. A promise's resolver keeps its promise alive through a collection.
+Applies with the other patches: they use each other's helpers.
+
+diff --git a/src/compiler.blood b/src/compiler.blood
+index 205d6e5..44e2c9f 100644
+--- a/src/compiler.blood
++++ b/src/compiler.blood
+@@ -202,7 +202,7 @@ priv const COMP_MAX_ARGS: u32 = 250u32
+ 
+ /// Deepest AST recursion one compile takes. Every expression and statement level costs
+ /// several native frames, so a source that nests deeper is refused instead of crashing.
+-priv const COMP_MAX_DEPTH: u32 = 300u32
++priv const COMP_MAX_DEPTH: u32 = 1_000u32
+ 
+ /// An instruction budget per source byte, plus a base, ceilings the whole program.
+ priv const COMP_INSTS_PER_BYTE: u64 = 64u64
+@@ -570,7 +570,10 @@ priv fn comp_push_num(mut c: Comp, x: f64, pos: u32) {
+ 
+ /// Interns text that may contain lone surrogates (string literals, templates).
+ priv fn comp_intern_text(mut strs: StrTable, text: str, utf16: Vec<u16>, wide: bool) -> u32 {
+-    if wide { return str_alloc_utf16(mut strs, utf16.clone()) }
++    if wide {
++        let id: u32 = str_alloc_utf16(mut strs, utf16.clone())
++        return str_intern_id(mut strs, id)
++    }
+     str_intern(mut strs, text)
+ }
+ 
+diff --git a/src/host.blood b/src/host.blood
+index 5ff7628..fcfcff8 100644
+--- a/src/host.blood
++++ b/src/host.blood
+@@ -353,7 +353,7 @@ priv fn host_ns_call(mut vm: Vm, ns_obj_id: u32, args: Vec<Slot>) -> Option<Slot
+             user_data: user_data,
+         })
+     }
+-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++    if vm_too_deep(vm) {
+         vm_throw_range(mut vm, "Maximum call stack size exceeded")
+         return .None
+     }
+diff --git a/src/parser/expr.blood b/src/parser/expr.blood
+index 2de4d2e..6522bf0 100644
+--- a/src/parser/expr.blood
++++ b/src/parser/expr.blood
+@@ -59,7 +59,7 @@ namespace ps
+ // only the ?? / || / && mixing rule reads that bit.
+ 
+ priv const AST_NONE: u32 = 0xffff_ffffu32
+-priv const MAX_PARSE_DEPTH: u32 = 256u32
++priv const MAX_PARSE_DEPTH: u32 = 1_000u32
+ 
+ // Expr kinds
+ priv const EXPR_NUM: u8             = 0u8
+diff --git a/src/runtime.blood b/src/runtime.blood
+index 42808cd..8ddded2 100644
+--- a/src/runtime.blood
++++ b/src/runtime.blood
+@@ -790,7 +790,7 @@ priv fn rt_measure(mut vm: Vm) -> u64 {
+ /// Collects `vm`'s garbage and returns the measured heap size afterwards.
+ priv fn rt_gc_vm(mut vm: Vm) -> u64 {
+     let roots: Vec<Slot> = vm_collect_roots(vm)
+-    gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, vm.cells, roots)
++    gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, mut vm.cells, mut vm.free_cells, roots)
+     vm.ns_last_oid = 0xffff_ffffu32
+     bi_re_cache_clear(mut vm)
+     let again: Vec<Slot> = vm_collect_roots(vm)
+diff --git a/src/strings.blood b/src/strings.blood
+index ac82dd4..975d184 100644
+--- a/src/strings.blood
++++ b/src/strings.blood
+@@ -116,6 +116,8 @@ priv struct StrEntry {
+ priv struct StrTable {
+     entries: Vec<StrEntry>,
+     intern: Map<str, u32>,
++    /// Keys that hold a lone surrogate, by the hexadecimal of their units.
++    lone_keys: Map<str, u32>,
+     free_ids: Vec<u32>,
+     base_count: u32,
+     /// The grow buffer each entry reads its text from, `STR_NO_GROW` for an entry that stores its
+@@ -127,6 +129,8 @@ priv struct StrTable {
+     grow_bufs: Vec<std.bytes.Bytes>,
+     /// Buffer ids that hold no live entry and can be handed out again.
+     grow_free: Vec<u32>,
++    /// Bytes of text given storage of its own so far: what natives are charged for.
++    text_bytes: u64,
+     /// The shared block small concatenations append to, or `STR_NO_GROW` before the first one.
+     arena_id: u32,
+ 
+@@ -150,11 +154,13 @@ priv fn str_table_new() -> StrTable {
+     let tbl: StrTable = StrTable {
+         entries: Vec.new<StrEntry>(),
+         intern: std.Map.new<str, u32>(),
++        lone_keys: std.Map.new<str, u32>(),
+         free_ids: Vec.new<u32>(),
+         base_count: 0u32,
+         grow_refs: Vec.new<StrGrowRef>(),
+         grow_bufs: Vec.new<std.bytes.Bytes>(),
+         grow_free: Vec.new<u32>(),
++        text_bytes: 0u64,
+         arena_id: STR_NO_GROW,
+         ascii_chars: Vec.filled<u32>(128u64, STR_NO_GROW),
+         grow_allocs_since_gc: 0u32,
+@@ -238,11 +244,11 @@ priv fn str_seed_atoms(mut tbl: StrTable) {
+ /// Property keys compare by text, so a key spelled at run time (`o[k]`, `o[3]`, `{[expr]: v}`)
+ /// must reach the same id a literal key of the same text already holds; allocating a fresh id per
+ /// key would create a property no lookup by that text ever finds. A string with a lone surrogate
+-/// is never a key (its UTF-8 spelling is lossy), so it keeps its own id.
++/// has no exact UTF-8 spelling, so `lone_keys` holds those.
+ priv fn str_intern_id(mut tbl: StrTable, id: u32) -> u32 {
+     if !str_entry_ok(tbl, id) { return ATOM_EMPTY }
+     if str_len_utf16(tbl, id) == 0u64 { return ATOM_EMPTY }
+-    if tbl.entries[id].has_lone_surrogates { return id }
++    if tbl.entries[id].has_lone_surrogates { return str_intern_lone(mut tbl, id) }
+     let at: u64 = id.to_u64()
+     if tbl.entries[at].interned { return id }
+     str_sync_meta(mut tbl)
+@@ -262,6 +268,16 @@ priv fn str_intern_id(mut tbl: StrTable, id: u32) -> u32 {
+     id
+ }
+ 
++/// The canonical id for a key that holds a lone surrogate.
++priv fn str_intern_lone(mut tbl: StrTable, id: u32) -> u32 {
++    let units: Vec<u16> = str_to_utf16(tbl, id)
++    let spelled: str = std.text.with_capacity(units.len() * 4u64)
++    for u in units { std.text.push_hex_u64(mut spelled, u.to_u64(), 4u64) }
++    if tbl.lone_keys.lookup_str(spelled) is .Some(hit) { return hit }
++    tbl.lone_keys.insert(spelled, id)
++    id
++}
++
+ /// The id of `s`, sharing the id of equal text already in the table.
+ ///
+ /// Only well-formed text is a key: a `str` cannot hold a lone surrogate, so the map key is
+@@ -710,6 +726,7 @@ priv fn str_arena_ensure(mut tbl: StrTable) -> u32 {
+ /// A cleared grow buffer with room for at least `hint` bytes: a recycled one when the free list
+ /// has one, else a fresh block.
+ priv fn str_grow_take_buf(mut tbl: StrTable, hint: u64) -> u32 {
++    tbl.text_bytes += hint / 2u64
+     while !tbl.grow_free.is_empty() {
+         let last: u64 = tbl.grow_free.len() - 1u64
+         let g: u32 = tbl.grow_free[last]
+@@ -1541,6 +1558,7 @@ priv fn str_alloc_adopt_ascii_bytes(mut tbl: StrTable, move buf: std.bytes.Bytes
+         if b0 < 0x80u8 { return str_from_ascii_byte(mut tbl, b0) }
+     }
+     if n >= STR_GROW_MIN && n <= MAX_STRING_LEN {
++        tbl.text_bytes += n
+         str_grow_maybe_gc(mut tbl)
+         let g: u32 = 0u32
+         if !tbl.grow_free.is_empty() {
+@@ -1688,6 +1706,7 @@ priv fn str_push_entry(
+     lone: bool,
+     h: u64,
+ ) -> u32 {
++    tbl.text_bytes += utf8.len() + utf16.len() * 2u64
+     let id: u32 = str_take_slot(mut tbl)
+     let at: u64 = id.to_u64()
+     tbl.entries[id].utf8 = utf8
+diff --git a/src/vm.blood b/src/vm.blood
+index 93fb1aa..cb98573 100644
+--- a/src/vm.blood
++++ b/src/vm.blood
+@@ -230,7 +230,15 @@ priv struct Vm {
+     program_result: Slot
+     program_rejected: bool
+     metadata_json: str
++    /// Instructions run since the heap was last walked.
++    unwalked: u64
++    /// Cells the collector released.
++    free_cells: Vec<u32>
++    /// How much of `heap.bigint_bytes` the meter was charged for.
++    billed_bigints: u64
+     native_depth: u32
++    /// Counts natives, so the clock is read on every 16th: one may walk a string of 16 MB.
++    native_ticks: u32
+     /// How many dispatch loops are running, one inside another. Above one, something in between
+     /// holds values in its own locals, which no root names.
+     loops: u32
+@@ -339,6 +347,8 @@ priv struct Vm {
+     /// Bounded LRU cache of compiled PCRE matchers (transient; never serialized, cleared on GC).
+     re_cache: Vec<ReCacheEntry>
+     re_cache_bytes: u64
++    re_hay: BiReHay
++    uni: UniTables
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -348,10 +358,12 @@ priv struct Vm {
+ /// Deepest JavaScript call stack the VM allows before a catchable `RangeError`.
+ priv const VM_MAX_CALL_DEPTH: u64 = 10_000u64
+ 
+-/// Deepest built-in re-entry (a native calling program code that calls a native again). A native
+-/// callback costs real host stack frames, so this stays far below the host's own budget: the
+-/// RangeError arrives while there is still room to unwind.
+-priv const VM_MAX_NATIVE_DEPTH: u32 = 120u32
++/// Deepest re-entry: nested interpreter loops (a callback, a getter, a `toString`) plus nested
++/// natives. Each costs at most about 11 KB of an 8 MiB host stack, so the RangeError arrives with
++/// more than 1 MiB left for whatever the innermost built-in does and for unwinding.
++priv const VM_MAX_NATIVE_DEPTH: u32 = 600u32
++priv const VM_REENTRY_BYTES: u64 = 11_000u64
++priv const VM_STACK_BYTES: u64 = 7_340_032u64
+ 
+ /// Instructions between limit and collector checks.
+ priv const FUEL_CHECK_INTERVAL: u64 = 4096u64
+@@ -532,7 +544,11 @@ priv fn vm_new(limits: VmLimits, translate: TranslateCfg) -> Vm needs { std.sys.
+         program_result: SLOT_UNDEF
+         program_rejected: false
+         metadata_json: ""
++        unwalked: 0u64
++        free_cells: []
++        billed_bigints: 0u64
+         native_depth: 0u32
++        native_ticks: 0u32
+         loops: 0u32
+         pending_new_target: SLOT_UNDEF
+         session_exports: SLOT_UNDEF
+@@ -602,6 +618,8 @@ priv fn vm_new(limits: VmLimits, translate: TranslateCfg) -> Vm needs { std.sys.
+         global_obj: 0xffff_ffffu32
+         re_cache: []
+         re_cache_bytes: 0u64
++        re_hay: bi_re_no_hay()
++        uni: uni_empty()
+     }
+ }
+ 
+@@ -839,6 +857,7 @@ priv fn vm_load_program(mut vm: Vm, move prog: ProgramData) {
+     vm.frames.clear()
+     vm.handlers.clear()
+     vm.cells.clear()
++    vm.free_cells.clear()
+     vm.jobs.clear()
+     vm.jobs_head = 0u64
+     vm.coroutines.clear()
+@@ -1389,9 +1408,18 @@ priv fn vm_merge_module_program(mut vm: Vm, move prog: ProgramData, mod_name: st
+     proto_base
+ }
+ 
++/// Whether one more nested loop or native would come too close to the end of the host stack.
++@inline
++priv fn vm_too_deep(vm: Vm) -> bool { vm.loops + vm.native_depth >= VM_MAX_NATIVE_DEPTH }
++
++/// How many levels a recursive walk over data may take here, at `bytes` of host stack a level.
++priv fn vm_levels_left(vm: Vm, bytes: u64) -> u64 {
++    (VM_STACK_BYTES - (vm.loops + vm.native_depth).to_u64() * VM_REENTRY_BYTES) / bytes
++}
++
+ /// Evaluates merged module entry prototype `entry_proto` synchronously and returns its completion value.
+ priv fn vm_exec_module_sync(mut vm: Vm, entry_proto: u32) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++    if vm_too_deep(vm) {
+         vm_throw_range(mut vm, "Maximum call stack size exceeded")
+         return .None
+     }
+@@ -1706,8 +1734,7 @@ priv fn vm_push_closure_frame(mut vm: Vm, callee: Slot, this_val: Slot, args: Ve
+             this_final = vm.heap.closures[payload].bound_this
+         }
+     } else if vm.program.protos[at].class_kind == CLASS_DERIVED {
+-        tcell = vm.cells.len().to_i32()
+-        vm.cells.push(this_final)
++        tcell = vm_new_cell(mut vm, this_final).to_i32()
+     }
+     let args_obj: i32 = -1i32
+     if has_arguments {
+@@ -1836,7 +1863,7 @@ priv fn vm_call1(mut vm: Vm, callee: Slot, this_val: Slot, arg0: Slot) -> Option
+         vm.stack.push(this_val)
+         vm.stack.push(callee)
+         vm.stack.push(arg0)
+-        if vm_push_hot_frame(mut vm, callee, this_val, (mark + 2u64).to_u32(), 1u32, 2u32) {
++        if !vm_too_deep(vm) && vm_push_hot_frame(mut vm, callee, this_val, (mark + 2u64).to_u32(), 1u32, 2u32) {
+             vm_resume_loop(mut vm)
+             if vm.has_exception || vm.has_fatal {
+                 while vm.frames.len() > fmark {
+@@ -1969,7 +1996,7 @@ priv fn vm_call_fast_argc(mut vm: Vm, cb: VmFastCb, argc: u64, a0: Slot, a1: Slo
+     }
+     // The general path answers the call depth limit with its own trace, so a call at the limit
+     // takes that path instead of this one's frame push.
+-    if vm.frames.len() > VM_MAX_CALL_DEPTH {
++    if vm.frames.len() > VM_MAX_CALL_DEPTH || vm_too_deep(vm) {
+         vm_throw_range(mut vm, "Maximum call stack size exceeded")
+         return .None
+     }
+@@ -2855,6 +2882,10 @@ priv fn vm_unwind_to(mut vm: Vm, floor: u64) {
+ 
+ /// Runs a normal (non-async, non-generator) closure to its return; `.None` on an exception.
+ priv fn vm_invoke_closure(mut vm: Vm, callee: Slot, this_val: Slot, args: Vec<Slot>, is_ctor: bool, ctor_obj: Slot) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    if vm_too_deep(vm) {
++        vm_throw_range(mut vm, "Maximum call stack size exceeded")
++        return .None
++    }
+     let mark: u64 = vm.stack.len()
+     let frame_index: u64 = vm.frames.len()
+     if !vm_push_closure_frame(mut vm, callee, this_val, args, FRAME_NORMAL, 0u32, is_ctor, ctor_obj) {
+@@ -2882,7 +2913,7 @@ priv fn vm_invoke_closure(mut vm: Vm, callee: Slot, this_val: Slot, args: Vec<Sl
+ /// synchronous run up to the first `await`. Always returns the promise. The first run is a host
+ /// call, so it counts against the native re-entry budget.
+ priv fn vm_call_async(mut vm: Vm, callee: Slot, this_val: Slot, args: Vec<Slot>) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++    if vm_too_deep(vm) {
+         vm_throw_range(mut vm, "Maximum call stack size exceeded")
+         return .None
+     }
+@@ -2967,7 +2998,7 @@ priv fn vm_call_async_1(mut vm: Vm, callee: Slot, payload: u64, proto_id: u32, t
+         vm_throw_range(mut vm, "Maximum call stack size exceeded")
+         return SLOT_UNDEF
+     }
+-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++    if vm_too_deep(vm) {
+         vm_throw_range(mut vm, "Maximum call stack size exceeded")
+         return SLOT_UNDEF
+     }
+@@ -3210,7 +3241,7 @@ priv fn vm_call_dispatch(mut vm: Vm, target: Slot, recv: Slot, call_args: Vec<Sl
+         let is_host: bool = vm.heap.natives[payload].is_host
+         let host_idx: u32 = vm.heap.natives[payload].host_fn_idx
+         if is_host {
+-            if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++            if vm_too_deep(vm) {
+                 vm_throw_range(mut vm, "Maximum call stack size exceeded")
+                 return .None
+             }
+@@ -3222,7 +3253,7 @@ priv fn vm_call_dispatch(mut vm: Vm, target: Slot, recv: Slot, call_args: Vec<Sl
+             }
+             return .Some(out)
+         }
+-        if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++        if vm_too_deep(vm) {
+             vm_throw_range(mut vm, "Maximum call stack size exceeded")
+             return .None
+         }
+@@ -3250,7 +3281,7 @@ priv fn vm_call_dispatch(mut vm: Vm, target: Slot, recv: Slot, call_args: Vec<Sl
+     }
+     if kind == KIND_NAMESPACE {
+         if host_ns_is_blood_obj(vm, id) {
+-            if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++            if vm_too_deep(vm) {
+                 vm_throw_range(mut vm, "Maximum call stack size exceeded")
+                 return .None
+             }
+@@ -3381,6 +3412,11 @@ priv fn vm_construct(mut vm: Vm, ctor: Slot, args: Vec<Slot>) -> Option<Slot> ne
+             }
+             return .None
+         }
++        if vm_too_deep(vm) {
++            vm_throw_range(mut vm, "Maximum call stack size exceeded")
++            return .None
++        }
++        vm.native_depth += 1u32
+         let nroot: u64 = vm.stack.len()
+         vm.stack.push(target)
+         let nargc: u64 = call_args.len()
+@@ -3394,6 +3430,7 @@ priv fn vm_construct(mut vm: Vm, ctor: Slot, args: Vec<Slot>) -> Option<Slot> ne
+         } else {
+             vm_dispatch_native(mut vm, native_id, data, SLOT_UNDEF, call_args, true)
+         }
++        vm.native_depth -= 1u32
+         vm.stack.truncate(nroot)
+         if vm.has_exception || vm.has_fatal {
+             return .None
+@@ -3431,6 +3468,10 @@ priv fn vm_construct(mut vm: Vm, ctor: Slot, args: Vec<Slot>) -> Option<Slot> ne
+         }
+         this_arg = inst
+     }
++    if vm_too_deep(vm) {
++        vm_throw_range(mut vm, "Maximum call stack size exceeded")
++        return .None
++    }
+     let mark: u64 = vm.stack.len()
+     if !vm_push_closure_frame(mut vm, target, this_arg, call_args, FRAME_NORMAL, 0u32, true, target) {
+         return .None
+@@ -3558,22 +3599,18 @@ priv fn vm_next_rand_u64(mut vm: Vm) -> u64 {
+ // Limits, collector and heap accounting
+ // ---------------------------------------------------------------------------
+ 
+-/// Every `Slot` still reachable outside the heap: stack, cells, globals, frames, coroutine resumes,
+-/// jobs, the pending exception, the program result and the constant pool.
++/// Every `Slot` still reachable outside the heap: stack, globals, frames, coroutine resumes, jobs,
++/// the pending exception, the program result and the constant pool. A cell counts only through a
++/// closure or through the number that names it in a stack slot (`gc_mark_local`).
+ priv fn vm_collect_roots(vm: Vm) -> Vec<Slot> {
+     let roots: Vec<Slot> = []
++    roots.reserve(vm.stack.len() + (vm.jobs.len() - vm.jobs_head) * 7u64 + vm.program.consts.len() + 1024u64)
+     let i: u64 = 0u64
+     let n: u64 = vm.stack.len()
+     while i < n {
+         roots.push(vm.stack[i])
+         i += 1u64
+     }
+-    i = 0u64
+-    n = vm.cells.len()
+-    while i < n {
+-        roots.push(vm.cells[i])
+-        i += 1u64
+-    }
+     for v in vm.globals.values() {
+         roots.push(v)
+     }
+@@ -3592,6 +3629,8 @@ priv fn vm_collect_roots(vm: Vm) -> Vec<Slot> {
+         roots.push(vm.frames[i].this_val)
+         roots.push(vm.frames[i].callee_val)
+         roots.push(vm.frames[i].ctor_obj)
++        if vm.frames[i].this_cell >= 0i32 { roots.push(val_u32(vm.frames[i].this_cell.to_u32())) }
++        if vm.frames[i].args_obj >= 0i32 { roots.push(val_obj(vm.frames[i].args_obj.to_u32())) }
+         i += 1u64
+     }
+     i = 0u64
+@@ -3616,6 +3655,7 @@ priv fn vm_collect_roots(vm: Vm) -> Vec<Slot> {
+         roots.push(vm.coroutines[i].saved.this_val)
+         roots.push(vm.coroutines[i].saved.callee_val)
+         roots.push(vm.coroutines[i].saved.ctor_obj)
++        if vm.coroutines[i].saved.args_obj >= 0i32 { roots.push(val_obj(vm.coroutines[i].saved.args_obj.to_u32())) }
+         i += 1u64
+     }
+     i = vm.jobs_head
+@@ -3737,7 +3777,7 @@ priv fn vm_live_strs(vm: Vm) -> u64 {
+ /// for a VM that is not running: `vm_gc_between_instructions` says why.
+ priv fn vm_gc_force(mut vm: Vm) {
+     let roots: Vec<Slot> = vm_collect_roots(vm)
+-    let _ = gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, vm.cells, roots)
++    let _ = gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, mut vm.cells, mut vm.free_cells, roots)
+     vm.ns_last_oid = 0xffff_ffffu32
+     bi_re_cache_clear(mut vm)
+     let recount: u64 = prom_pending_recount(vm)
+@@ -3930,18 +3970,33 @@ priv fn vm_str_concat_checked(mut vm: Vm, a: u32, b: u32) -> Option<u32> {
+     .Some(str_concat(mut vm.strs, a, b))
+ }
+ 
++/// The slots in use in every arena a collection can give back, apart from strings. Slots on a free
++/// list do not count, or garbage alone would let the arenas grow by half at every collection.
++@inline
++priv fn vm_live_slots(vm: Vm) -> u64 {
++    let all: u64 = vm.heap.objs.len() + vm.heap.bigints.len() + vm.cells.len()
++    all - vm.heap.free_objs.len() - vm.heap.free_bigints.len() - vm.free_cells.len()
++}
++
++/// A cell holding `v`: one the collector released, or a new one.
++priv fn vm_new_cell(mut vm: Vm, v: Slot) -> u32 {
++    let id: u32 = std.num.min(heap_pop_id(mut vm.free_cells), vm.cells.len().to_u32())
++    heap_side_put(mut vm.cells, id, v)
++    id
++}
++
+ /// Collects when the meter says the heap grew enough to be worth a walk.
+ priv fn vm_gc_between_instructions(mut vm: Vm) {
+     if vm.loops > 1u32 {
+         vm_gc_if_needed(mut vm)
+         return
+     }
+-    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) && !gc_meter_wants_collect(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
++    if !gc_meter_needs_measure(vm.meter, vm_live_slots(vm), vm_live_strs(vm)) && !gc_meter_wants_collect(vm.meter, vm_live_slots(vm), vm_live_strs(vm)) {
+         return
+     }
+     let roots: Vec<Slot> = vm_collect_roots(vm)
+-    gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, vm.cells, roots)
+-    gc_meter_collected(mut vm.meter, vm.heap.objs.len(), vm.strs.entries.len())
++    gc_collect(mut vm.gc, mut vm.heap, mut vm.strs, mut vm.cells, mut vm.free_cells, roots)
++    gc_meter_collected(mut vm.meter, vm_live_slots(vm), vm_live_strs(vm))
+     vm.ns_last_oid = 0xffff_ffffu32
+     bi_re_cache_clear(mut vm)
+     // A pending promise the collector just freed would otherwise leave the incremental counter
+@@ -3953,14 +4008,15 @@ priv fn vm_gc_between_instructions(mut vm: Vm) {
+     // the collection is recorded with no measured size and the walk the collector just did is the
+     // last one. With a budget the full measurement stays exactly as it was.
+     if !vm.limits.has_max_heap_bytes {
+-        let _: bool = gc_meter_record(mut vm.meter, 0u64, vm.heap.objs.len(), vm.strs.entries.len())
++        let _: bool = gc_meter_record(mut vm.meter, 0u64, vm_live_slots(vm), vm_live_strs(vm))
+         return
+     }
+     let again: Vec<Slot> = vm_collect_roots(vm)
+     let queued: u64 = vm_job_queue_bytes(vm)
+     let lbytes: u64 = if vm.labels.live { vm.labels.table.bytes } else { 0u64 }
++    vm.unwalked = 0u64
+     let measured: u64 = gc_measure_bytes(vm.heap, vm.strs, vm.cells, again, vm.log_bytes + queued + lbytes)
+-    let over: bool = gc_meter_record(mut vm.meter, measured, vm.heap.objs.len(), vm.strs.entries.len())
++    let over: bool = gc_meter_record(mut vm.meter, measured, vm_live_slots(vm), vm_live_strs(vm))
+     if over {
+         vm_set_heap_fatal(mut vm)
+     }
+@@ -3971,7 +4027,7 @@ priv fn vm_gc_between_instructions(mut vm: Vm) {
+ /// there would hand their ids to the next value allocated.
+ priv fn vm_gc_if_needed(mut vm: Vm) {
+     if !vm.limits.has_max_heap_bytes { return }
+-    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) { return }
++    if !gc_meter_needs_measure(vm.meter, vm_live_slots(vm), vm_live_strs(vm)) { return }
+     let _: bool = vm_check_heap_limit(mut vm)
+ }
+ 
+@@ -4007,7 +4063,7 @@ priv fn vm_budget_point_slow(mut vm: Vm) -> bool needs { std.sys.Clock } {
+ priv fn vm_heap_point_slot(mut vm: Vm, val: Slot) -> bool {
+     if !vm.limits.has_max_heap_bytes { return true }
+     if vm.has_fatal { return false }
+-    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) { return true }
++    if !gc_meter_needs_measure(vm.meter, vm_live_slots(vm), vm_live_strs(vm)) { return true }
+     let mark: u64 = vm.stack.len()
+     vm.stack.push(val)
+     let ok: bool = vm_check_heap_limit(mut vm)
+@@ -4024,8 +4080,9 @@ priv fn vm_check_heap_limit(mut vm: Vm) -> bool {
+     let lbytes: u64 = if vm.labels.live { vm.labels.table.bytes } else { 0u64 }
+     let log_bytes: u64 = vm.log_bytes + queued + lbytes
+     let roots: Vec<Slot> = vm_collect_roots(vm)
++    vm.unwalked = 0u64
+     let measured: u64 = gc_measure_bytes(vm.heap, vm.strs, vm.cells, roots, log_bytes)
+-    let over: bool = gc_meter_record(mut vm.meter, measured, vm.heap.objs.len(), vm.strs.entries.len())
++    let over: bool = gc_meter_record(mut vm.meter, measured, vm_live_slots(vm), vm_live_strs(vm))
+     if over || measured > vm.limits.max_heap_bytes {
+         vm_set_heap_fatal(mut vm)
+         return false
+@@ -4091,11 +4148,23 @@ priv fn vm_check_limits(mut vm: Vm, step_cost: u64) -> bool needs { std.sys.Cloc
+     true
+ }
+ 
++/// Whether the heap is due a walk even though little was charged. The walk visits everything alive,
++/// so a program with a large heap runs proportionally longer between two of them.
++@inline
++priv fn vm_walk_due(vm: Vm) -> bool { vm.unwalked >= std.num.max(65_536u64, vm.meter.measured / 8u64) }
++
++/// Whether the outermost loop has charged enough since the last collection to run another now.
++@inline
++priv fn vm_collect_due(vm: Vm) -> bool { vm.loops <= 1u32 && vm.meter.unfreed >= gc_meter_slack(vm.meter) }
++
+ /// How many instructions the dispatch loop runs before it charges the step budget and asks for a
+ /// collection. With `maxSteps` set the batch is cut to the exact remaining budget, so the fatal
+ /// lands on the very instruction a per-instruction check would have stopped at.
+ @overflow(wrap)
+ priv fn vm_fuel_batch(vm: Vm) -> u32 {
++    // A collection that is due waits for one more instruction, not for a whole batch: a loop over
++    // one large native would otherwise reach the heap limit on garbage alone.
++    if vm_collect_due(vm) { return 1u32 }
+     if !vm.limits.has_max_steps {
+         return FUEL_CHECK_INTERVAL.to_u32()
+     }
+@@ -4135,6 +4204,19 @@ priv fn vm_fuel_settle(mut vm: Vm, fuel_batch: u32, fuel: u32) -> (u32, u32) {
+ 
+ /// Routes a built-in call to the module that owns its native-id range.
+ priv fn vm_dispatch_native(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    let text: u64 = vm.strs.text_bytes
++    let paid: u64 = vm.meter.unfreed
++    let out: Slot = vm_run_native(mut vm, native_id, data, this_val, args, is_ctor)
++    // Whatever text the native made and did not charge for itself is charged here.
++    let made: u64 = vm.strs.text_bytes - text
++    let charged: u64 = if vm.meter.unfreed > paid { vm.meter.unfreed - paid } else { 0u64 }
++    if made > charged && vm.limits.has_max_heap_bytes { gc_meter_charge(mut vm.meter, made - charged) }
++    out
++}
++
++priv fn vm_run_native(mut vm: Vm, native_id: u32, data: i64, this_val: Slot, args: Vec<Slot>, is_ctor: bool) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    vm.native_ticks = (vm.native_ticks + 1u32) & 15u32
++    if vm.native_ticks == 0u32 && !vm_check_limits(mut vm, 0u64) { return SLOT_UNDEF }
+     if native_id >= 800u32 {
+         return std_host_dispatch(mut vm, native_id, data, this_val, args, is_ctor)
+     }
+@@ -4957,7 +5039,6 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
+     let frame_dirty: bool = true
+     let fuel_batch: u32 = vm_fuel_batch(vm)
+     let fuel: u32 = fuel_batch
+-    let heap_round: u64 = vm.steps >> 16u64
+     // The three Float32 views the last element accesses touched, and the generator the last
+     // `OP_ITER_STEP` stepped into, kept in this loop's own registers. Every entry is dropped
+     // wherever program code, a collection or a buffer operation can run behind the loop's back.
+@@ -5048,13 +5129,10 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
+                 fuel = fuel_batch
+                 break
+             }
+-            let round: u64 = vm.steps >> 16u64
+-            if round != heap_round {
+-                heap_round = round
+-                if !vm_check_heap_limit(mut vm) {
+-                    fuel = fuel_batch
+-                    break
+-                }
++            vm.unwalked += fuel_batch.to_u64()
++            if vm_walk_due(vm) && !vm_check_heap_limit(mut vm) {
++                fuel = fuel_batch
++                break
+             }
+             fuel_batch = vm_fuel_batch(vm)
+             fuel = fuel_batch
+@@ -8173,6 +8251,15 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
+         if vm.has_fatal {
+             break
+         }
++        if vm.heap.bigint_bytes != vm.billed_bigints {
++            if vm.limits.has_max_heap_bytes { gc_meter_charge(mut vm.meter, vm.heap.bigint_bytes - vm.billed_bigints) }
++            vm.billed_bigints = vm.heap.bigint_bytes
++        }
++        // End the batch at the next instruction when a collection is due; the step count stays exact.
++        if fuel > 1u32 && vm_collect_due(vm) {
++            fuel_batch -= fuel - 1u32
++            fuel = 1u32
++        }
+         if vm.frames.len() != fi + 1u64 {
+             frame_dirty = true
+         }
+@@ -8193,7 +8280,7 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
+     }
+     // A program of short async steps leaves the outermost loop before any batch ends, and natives
+     // keep moving the watermark below, so what they allocated is looked at on every way out.
+-    if vm.loops <= 1u32 && !vm.has_fatal && gc_meter_wants_collect(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) {
++    if vm.loops <= 1u32 && !vm.has_fatal && gc_meter_wants_collect(vm.meter, vm_live_slots(vm), vm_live_strs(vm)) {
+         vm_gc_between_instructions(mut vm)
+     }
+     if vm.steps - vm.last_limit_steps >= FUEL_CHECK_INTERVAL {
+@@ -8201,7 +8288,8 @@ priv fn vm_exec_loop(mut vm: Vm, stop: u64) needs { ps.Host, ps.Secrets, ps.OsAb
+         if !vm.has_fatal {
+             vm_gc_between_instructions(mut vm)
+         }
+-        if !vm.has_fatal && (vm.steps >> 16u64) != heap_round {
++        vm.unwalked += FUEL_CHECK_INTERVAL
++        if !vm.has_fatal && vm_walk_due(vm) {
+             let _: bool = vm_check_heap_limit(mut vm)
+         }
+     }
+@@ -8960,8 +9048,7 @@ priv fn vm_exec_cold(mut vm: Vm, ins: Inst, fi: u64, base: u64) -> u8 needs { ps
+         let slot: u64 = base + a.to_u64()
+         if slot < vm.stack.len() {
+             let cur: Slot = vm.stack[slot]
+-            let cid: u32 = vm.cells.len().to_u32()
+-            vm.cells.push(cur)
++            let cid: u32 = vm_new_cell(mut vm, cur)
+             vm.stack[slot] = val_u32(cid)
+         }
+     } else if op == OP_GET_CELL {
+@@ -9391,8 +9478,7 @@ priv fn vm_exec_cold(mut vm: Vm, ins: Inst, fi: u64, base: u64) -> u8 needs { ps
+             vm.stack[slot] = inst
+         }
+         if a != 0u32 {
+-            let cid: u32 = vm.cells.len().to_u32()
+-            vm.cells.push(inst)
++            let cid: u32 = vm_new_cell(mut vm, inst)
+             if slot < vm.stack.len() {
+                 vm.stack[slot] = val_u32(cid)
+             }
+diff --git a/src/vm/gc.blood b/src/vm/gc.blood
+index a35d84a..f7d0386 100644
+--- a/src/vm/gc.blood
++++ b/src/vm/gc.blood
+@@ -147,20 +147,33 @@ priv fn gc_new() -> GcState {
+ /// through `ClosureObj.upvals`, which is exactly JavaScript's captured-variable lifetime.
+ ///
+ /// Returns how many objects this collection freed.
+-priv fn gc_collect(mut gc: GcState, mut heap: Heap, mut strs: StrTable, cells: Vec<Slot>, roots: Vec<Slot>) -> u64 {
++priv fn gc_collect(mut gc: GcState, mut heap: Heap, mut strs: StrTable, mut cells: Vec<Slot>, mut free_cells: Vec<u32>, roots: Vec<Slot>) -> u64 {
+     strs.sole_grow_id = STR_NO_GROW
+     gc_reset_marks(mut gc, heap, strs, cells)
+-    let big_marks: Vec<u8> = []
++    let big_count: u64 = heap.bigints.len()
++    let big_marks: Vec<u8> = gc_zeroes(big_count)
+     let grey: Vec<u32> = []
+     gc_mark_builtins(mut gc, heap, mut grey, strs)
+     for r in roots {
+-        gc_mark_slot(mut gc, mut grey, mut big_marks, 0u64, r)
++        gc_mark_local(mut gc, mut grey, mut big_marks, big_count, cells, r)
+     }
+-    gc_ephemerons(mut gc, heap, mut grey, cells, 0u64, mut big_marks)
+-    let stores: Vec<u32> = gc_live_stores(gc, heap)
++    gc_ephemerons(mut gc, heap, mut grey, cells, big_count, mut big_marks)
++    let stores: Vec<u8> = gc_live_stores(gc, heap)
+     gc_weak_sweep(mut heap, gc)
+     let freed: u64 = gc_sweep_objs(mut gc, mut heap, stores)
+     gc_sweep_strs(mut gc, mut strs)
++    free_cells.clear()
++    for i in 0..cells.len() {
++        if gc.cell_marked[i] != GC_WHITE { continue }
++        cells[i] = SLOT_UNDEF
++        free_cells.push(i.to_u32())
++    }
++    heap.free_bigints.clear()
++    for i in 0..big_count {
++        if big_marks[i] != 0u8 { continue }
++        if !heap.bigints[i].limbs.is_empty() { heap.bigints[i] = big_zero() }
++        heap.free_bigints.push(i.to_u32())
++    }
+     let live: u64 = gc.live_objs
+     if live > gc.peak_objs { gc.peak_objs = live }
+     gc.collections += 1u64
+@@ -178,9 +191,7 @@ priv fn gc_collect(mut gc: GcState, mut heap: Heap, mut strs: StrTable, cells: V
+ /// * each live non-base `StrId` exactly once: `HEAP_STRING_BYTES + utf8 bytes + 2 * utf16_units`;
+ /// * each grow buffer a live pinned string still reads exactly once, at its whole length, because
+ ///   the pin list keeps every byte of it alive however short the slice that reaches it;
+-/// * every bigint in the bigint arena whose limbs are wider than the inline value: its
+-///   `heap_bigint_bytes`. The arena has no free list, so a dead bigint still occupies memory and
+-///   must still count, or dead-BigInt churn would never respect `max_heap_bytes`.
++/// * each live bigint whose limbs are wider than the inline value: its `heap_bigint_bytes`.
+ ///
+ /// Built-in objects (below `heap.builtin_watermark` or flagged `OBJ_BUILTIN`), built-in prototypes,
+ /// and the base atoms count zero: they are the runtime's fixed cost, identical for every program.
+@@ -192,11 +203,11 @@ priv fn gc_measure_bytes(heap: Heap, strs: StrTable, cells: Vec<Slot>, roots: Ve
+     let grey: Vec<u32> = []
+     gc_mark_builtins(mut marks, heap, mut grey, strs)
+     for r in roots {
+-        gc_mark_slot(mut marks, mut grey, mut big_marks, big_count, r)
++        gc_mark_local(mut marks, mut grey, mut big_marks, big_count, cells, r)
+     }
+     gc_ephemerons(mut marks, heap, mut grey, cells, big_count, mut big_marks)
+     let total: u64 = log_bytes
+-    let counted: Vec<u32> = []
++    let counted: Vec<u8> = gc_zeroes(heap.storages.len())
+     // Built-ins count zero whether they are below the watermark or pinned above it, so the cheap
+     // index compare comes first and the arena reads are left to the user objects behind it.
+     let wm: u64 = heap.builtin_watermark.to_u64()
+@@ -238,7 +249,7 @@ priv fn gc_measure_bytes(heap: Heap, strs: StrTable, cells: Vec<Slot>, roots: Ve
+     }
+     for i in 0..big_count {
+         let bytes: u64 = heap_bigint_bytes(heap.bigints[i])
+-        if bytes <= HEAP_BIGINT_BYTES { continue }
++        if big_marks[i] == 0u8 || bytes <= HEAP_BIGINT_BYTES { continue }
+         total = gc_add_saturating(total, bytes)
+     }
+     total
+@@ -485,6 +496,19 @@ priv fn gc_mark_cell(mut gc: GcState, mut grey: Vec<u32>, mut big_marks: Vec<u8>
+     gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, s)
+ }
+ 
++/// Mark a slot of a stack or of saved locals. A captured variable's slot holds its cell's index as a
++/// plain number, so any number that could be one keeps that cell: at worst a cell outlives its use.
++priv fn gc_mark_local(mut gc: GcState, mut grey: Vec<u32>, mut big_marks: Vec<u8>, big_count: u64, cells: Vec<Slot>, s: Slot) {
++    if !val_is_num(s) {
++        gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, s)
++        return
++    }
++    let x: f64 = val_as_num(s)
++    if x >= 0.0f64 && x < cells.len().to_f64() {
++        gc_mark_cell(mut gc, mut grey, mut big_marks, big_count, cells, x.to_u32())
++    }
++}
++
+ /// Mark an accessor record reached from a `PROP_ACCESSOR` property. `val` holds the arena index as a
+ /// raw `u32` payload rather than a tagged `Slot`.
+ priv fn gc_mark_accessor(mut gc: GcState, heap: Heap, mut grey: Vec<u32>, mut big_marks: Vec<u8>, big_count: u64, slot: Slot) {
+@@ -561,6 +585,8 @@ priv fn gc_trace_kind(mut gc: GcState, heap: Heap, mut grey: Vec<u32>, mut big_m
+                 let cell: u32 = heap.closures[p].upvals[j]
+                 gc_mark_cell(mut gc, mut grey, mut big_marks, big_count, cells, cell)
+             }
++            let this_cell: i32 = heap.closures[p].bound_this_cell
++            if this_cell >= 0i32 { gc_mark_cell(mut gc, mut grey, mut big_marks, big_count, cells, this_cell.to_u32()) }
+             let bound_this: Slot = heap.closures[p].bound_this
+             if !val_is_uninit(bound_this) { gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, bound_this) }
+             let home: Slot = heap.closures[p].home
+@@ -644,7 +670,7 @@ priv fn gc_trace_kind(mut gc: GcState, heap: Heap, mut grey: Vec<u32>, mut big_m
+             let nl: u64 = heap.generators[p].saved.locals.len()
+             for j in 0..nl {
+                 let s: Slot = heap.generators[p].saved.locals[j]
+-                gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, s)
++                gc_mark_local(mut gc, mut grey, mut big_marks, big_count, cells, s)
+             }
+             let nu: u64 = heap.generators[p].saved.upvals.len()
+             for j in 0..nu {
+@@ -654,7 +680,7 @@ priv fn gc_trace_kind(mut gc: GcState, heap: Heap, mut grey: Vec<u32>, mut big_m
+             let ns: u64 = heap.generators[p].saved.stack.len()
+             for j in 0..ns {
+                 let s: Slot = heap.generators[p].saved.stack[j]
+-                gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, s)
++                gc_mark_local(mut gc, mut grey, mut big_marks, big_count, cells, s)
+             }
+             let this_val: Slot = heap.generators[p].saved.this_val
+             gc_mark_slot(mut gc, mut grey, mut big_marks, big_count, this_val)
+@@ -734,7 +760,12 @@ priv fn gc_trace_kind(mut gc: GcState, heap: Heap, mut grey: Vec<u32>, mut big_m
+         return
+     }
+     if kind == KIND_NATIVE {
+-        if p < heap.natives.len() { gc_mark_str(mut gc, heap.natives[p].name) }
++        if p < heap.natives.len() {
++            gc_mark_str(mut gc, heap.natives[p].name)
++            // A resolver may be all that still knows its promise, and so everything waiting on it.
++            let pid: i64 = if heap.natives[p].native_id == PROM_NATIVE_RESOLVER { prom_resolver_target(heap.natives[p].data) } else { -1i64 }
++            if pid >= 0i64 { gc_mark_obj(mut gc, mut grey, pid.to_u32()) }
++        }
+         return
+     }
+     if kind == KIND_URL {
+@@ -885,8 +916,8 @@ priv fn gc_weak_sweep(mut heap: Heap, gc: GcState) {
+ /// clear bytes that an aliasing view can still read, and a storage shared by several views must not
+ /// be counted twice. With no view in the heap the answer is empty, which skips the object scan for
+ /// every program that never touched a typed array.
+-priv fn gc_live_stores(gc: GcState, heap: Heap) -> Vec<u32> {
+-    let out: Vec<u32> = []
++priv fn gc_live_stores(gc: GcState, heap: Heap) -> Vec<u8> {
++    let out: Vec<u8> = gc_zeroes(heap.storages.len())
+     // Without a typed-array view arena there is no buffer a swept storage could still feed, so the
+     // object scan would find nothing.
+     if heap.typed_views.len() == 0u64 { return out }
+@@ -898,7 +929,7 @@ priv fn gc_live_stores(gc: GcState, heap: Heap) -> Vec<u32> {
+         let p: u64 = heap.objs[oid].payload.to_u64()
+         if p >= heap.typed_views.len() { continue }
+         let store: u32 = heap.typed_views[p].store_id
+-        if !out.contains(store) { out.push(store) }
++        if store.to_u64() < out.len() { out[store.to_u64()] = 1u8 }
+     }
+     out
+ }
+@@ -909,7 +940,7 @@ priv fn gc_live_stores(gc: GcState, heap: Heap) -> Vec<u32> {
+ ///
+ /// The survivors are counted here rather than in a second pass, because this loop already visits
+ /// every id: a collection that freed nothing would otherwise walk the whole arena twice.
+-priv fn gc_sweep_objs(mut gc: GcState, mut heap: Heap, stores: Vec<u32>) -> u64 {
++priv fn gc_sweep_objs(mut gc: GcState, mut heap: Heap, stores: Vec<u8>) -> u64 {
+     let freed: u64 = 0
+     let alive: u64 = 0
+     let n: u64 = heap.objs.len()
+@@ -928,7 +959,7 @@ priv fn gc_sweep_objs(mut gc: GcState, mut heap: Heap, stores: Vec<u32>) -> u64
+         heap.objs[oid].alive = false
+         heap.objs[oid].props = Vec.new<Prop>()
+         heap_drop_prop_idx(mut heap, oid)
+-        gc_release_kind(mut heap, kind, payload, stores)
++        if gc_release_kind(mut heap, kind, payload, stores) { heap_side_free(mut heap, kind, payload.to_u32()) }
+         heap.free_objs.push(oid.to_u32())
+         gc.colors[oid] = GC_FREE
+         freed += 1u64
+@@ -939,10 +970,11 @@ priv fn gc_sweep_objs(mut gc: GcState, mut heap: Heap, stores: Vec<u32>) -> u64
+ 
+ /// Hand a dead object's side arena back. A fresh owner (rather than `.clear()`) is what actually
+ /// returns the buffer; `.clear()` would keep the capacity reserved for a value nobody can reach.
+-priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
++/// Answers whether the index may serve the next object of this kind.
++priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u8>) -> bool {
+     if kind == KIND_ARRAY || kind == KIND_ARGUMENTS {
+         if p < heap.arrays.len() { heap.arrays[p] = Vec.new<Slot>() }
+-        return
++        return true
+     }
+     if kind == KIND_MAP || kind == KIND_SET || kind == KIND_WEAKMAP || kind == KIND_WEAKSET {
+         if p < heap.maps.len() {
+@@ -950,7 +982,7 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
+             heap.maps[p].buckets = Vec.new<i32>()
+             heap.maps[p].live_count = 0u64
+         }
+-        return
++        return true
+     }
+     if kind == KIND_CLOSURE {
+         if p < heap.closures.len() {
+@@ -960,7 +992,7 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
+             heap.closures[p].fields_proto = -1i32
+             heap.closures[p].class_parent = -1i32
+         }
+-        return
++        return true
+     }
+     if kind == KIND_BOUND {
+         if p < heap.bounds.len() {
+@@ -968,7 +1000,7 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
+             heap.bounds[p].target = SLOT_UNDEF
+             heap.bounds[p].this_arg = SLOT_UNDEF
+         }
+-        return
++        return true
+     }
+     if kind == KIND_PROMISE {
+         if p < heap.promises.len() {
+@@ -980,11 +1012,11 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
+             heap_prom_clear_r0(mut heap, p)
+             heap.free_promises.push(p.to_u32())
+         }
+-        return
++        return false
+     }
+     if kind == KIND_COMBINATOR {
+         if p < heap.combinators.len() { heap.combinators[p].results = Vec.new<Slot>() }
+-        return
++        return true
+     }
+     if kind == KIND_GENERATOR || kind == KIND_ASYNC_GENERATOR {
+         if p < heap.generators.len() {
+@@ -994,16 +1026,15 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
+             heap.generators[p].queue = Vec.new<AsyncGenReq>()
+             heap.generators[p].delegate_iter = SLOT_UNDEF
+         }
+-        return
++        return true
+     }
+     if kind == KIND_STORAGE {
+         if p < heap.storages.len() {
+-            if !stores.contains(p.to_u32()) {
+-                heap.storages[p].data = Vec.new<u8>()
+-                heap.storages[p].detached = true
+-            }
++            if stores[p] != 0u8 { return false }
++            heap.storages[p].data = Vec.new<u8>()
++            heap.storages[p].detached = true
+         }
+-        return
++        return true
+     }
+     if kind == KIND_ITER {
+         if p < heap.iters.len() {
+@@ -1012,15 +1043,15 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
+             heap.iters[p].callback = SLOT_UNDEF
+             heap.iters[p].inner_iter = SLOT_UNDEF
+         }
+-        return
++        return true
+     }
+     if kind == KIND_REGEXP {
+         if p < heap.regexps.len() { heap.regexps[p].last_index = SLOT_UNDEF }
+-        return
++        return true
+     }
+     if kind == KIND_BOXED_PRIM {
+         if p < heap.boxed_prims.len() { heap.boxed_prims[p] = SLOT_UNDEF }
+-        return
++        return true
+     }
+     if kind == KIND_LABELED {
+         if p < heap.labeled.len() {
+@@ -1029,14 +1060,31 @@ priv fn gc_release_kind(mut heap: Heap, kind: u8, p: u64, stores: Vec<u32>) {
+             heap.labeled[p].op = ""
+             heap.labeled[p].inputs = []
+         }
+-        return
++        return true
+     }
+     if kind == KIND_HOST_ITEMS {
+         if p < heap.host_items.len() {
+             heap.host_items[p] = SLOT_UNDEF
+         }
+-        return
++        return true
+     }
++    if kind == KIND_URL {
++        if p < heap.urls.len() { heap.urls[p] = heap_url_blank() }
++        return true
++    }
++    if kind == KIND_SEARCH_PARAMS {
++        if p < heap.search_params.len() { heap.search_params[p].entries = Vec.new<KeyValPair>() }
++        return true
++    }
++    if kind == KIND_HEADERS {
++        if p < heap.headers.len() { heap.headers[p].entries = Vec.new<KeyValPair>() }
++        return true
++    }
++    if kind == KIND_TEXT_DECODER {
++        if p < heap.text_decoders.len() { heap.text_decoders[p].pending = Vec.new<u8>() }
++        return true
++    }
++    kind == KIND_DATE || kind == KIND_ERROR || kind == KIND_TYPED_VIEW || kind == KIND_NATIVE
+ }
+ 
+ /// Recycle unmarked strings. Base atoms and interned atoms stay alive forever: `str_intern` can hand
+@@ -1078,13 +1126,14 @@ priv fn gc_mark_interned(mut gc: GcState, strs: StrTable) {
+     for i in 0..n {
+         gc_mark_str(mut gc, ids[i])
+     }
++    for id in strs.lone_keys.values_view() { gc_mark_str(mut gc, id) }
+ }
+ 
+ // --- measurement -------------------------------------------------------------------------------
+ 
+ /// The side-arena bytes one object's kind owns. Storages are counted through `counted`, so a buffer
+ /// shared by several views costs its bytes once no matter which view is visited first.
+-priv fn gc_kind_bytes(heap: Heap, kind: u8, p: u64, mut counted: Vec<u32>) -> u64 {
++priv fn gc_kind_bytes(heap: Heap, kind: u8, p: u64, mut counted: Vec<u8>) -> u64 {
+     // An ordinary object owns no side arena, and it is the commonest kind by far: answering here
+     // saves walking the whole comparison chain once per counted object on every measurement.
+     if kind == KIND_ORDINARY { return 0u64 }
+@@ -1149,15 +1198,33 @@ priv fn gc_kind_bytes(heap: Heap, kind: u8, p: u64, mut counted: Vec<u32>) -> u6
+         return 0u64
+     }
+     if kind == KIND_HOST_ITEMS { return HEAP_ELEMENT_BYTES }
++    if kind == KIND_URL {
++        if p >= heap.urls.len() { return 0u64 }
++        // `href` spells every other part once more.
++        return heap.urls[p].href.len() * 2u64
++    }
++    if kind == KIND_SEARCH_PARAMS {
++        return if p < heap.search_params.len() { gc_pairs_bytes(heap.search_params[p].entries) } else { 0u64 }
++    }
++    if kind == KIND_HEADERS {
++        return if p < heap.headers.len() { gc_pairs_bytes(heap.headers[p].entries) } else { 0u64 }
++    }
+     0u64
+ }
+ 
++/// The bytes a list of name and value texts holds.
++priv fn gc_pairs_bytes(pairs: Vec<KeyValPair>) -> u64 {
++    let total: u64 = pairs.len() * HEAP_ENTRY_BYTES
++    for pair in pairs { total += pair.key.len() + pair.val.len() }
++    total
++}
++
+ /// The bytes of storage `store`, or zero when an earlier view already counted it.
+-priv fn gc_store_bytes(heap: Heap, store: u32, mut counted: Vec<u32>) -> u64 {
++priv fn gc_store_bytes(heap: Heap, store: u32, mut counted: Vec<u8>) -> u64 {
+     let at: u64 = store.to_u64()
+     if at >= heap.storages.len() { return 0u64 }
+-    if counted.contains(store) { return 0u64 }
+-    counted.push(store)
++    if counted[at] != 0u8 { return 0u64 }
++    counted[at] = 1u8
+     heap.storages[at].data.len()
+ }
+ 
+diff --git a/src/vm/heap.blood b/src/vm/heap.blood
+index 43a4129..5a3661c 100644
+--- a/src/vm/heap.blood
++++ b/src/vm/heap.blood
+@@ -451,6 +451,12 @@ priv struct Heap {
+     prop_idxs: Vec<Map<u64, u32>>,
+     /// Recycled indices into `prop_idxs`.
+     free_prop_idxs: Vec<u32>,
++    /// Side-arena indices the collector released, by the kind that owned them (see `heap_side`).
++    free_side: Vec<Vec<u32>>,
++    /// Indices of `bigints` no live value names.
++    free_bigints: Vec<u32>,
++    /// Bytes of wide bigints made so far; the interpreter loop charges the meter for the growth.
++    bigint_bytes: u64,
+ }
+ 
+ // -- construction -------------------------------------------------------------------------
+@@ -492,9 +498,52 @@ priv fn heap_new() -> Heap {
+         builtin_extra: [],
+         prop_idxs: [],
+         free_prop_idxs: [],
++        free_side: [],
++        free_bigints: [],
++        bigint_bytes: 0u64,
+     }
+ }
+ 
++/// The last id of a free list, removed, or `u32`'s maximum when the list is empty.
++@inline
++priv fn heap_pop_id(mut ids: Vec<u32>) -> u32 {
++    if ids.is_empty() { return 0xffff_ffffu32 }
++    let last: u64 = ids.len() - 1u64
++    let id: u32 = ids[last]
++    ids.truncate(last)
++    id
++}
++
++/// Writes a new side-arena record at `idx`, a released index or the end of the arena.
++@inline
++priv fn heap_side_put<T>(mut arena: Vec<T>, idx: u32, move item: T) {
++    if idx.to_u64() == arena.len() { arena.push(item) } else { arena[idx.to_u64()] = item }
++}
++
++/// The kind that stands for every kind sharing its side arena.
++priv fn heap_side(kind: u8) -> u8 {
++    if kind == KIND_ARGUMENTS { return KIND_ARRAY }
++    if kind == KIND_SET || kind == KIND_WEAKMAP || kind == KIND_WEAKSET { return KIND_MAP }
++    if kind == KIND_ASYNC_GENERATOR { return KIND_GENERATOR }
++    kind
++}
++
++/// Publishes side-arena index `idx`, whose owner died, for the next object of the same kind.
++priv fn heap_side_free(mut heap: Heap, kind: u8, idx: u32) {
++    let at: u64 = heap_side(kind).to_u64()
++    while heap.free_side.len() <= at { heap.free_side.push(Vec.new<u32>()) }
++    heap.free_side[at].push(idx)
++}
++
++/// A released index below `len` for a new object of `kind`, or `len`: append there.
++@inline
++priv fn heap_side_take(mut heap: Heap, kind: u8, len: u64) -> u32 {
++    let at: u64 = heap_side(kind).to_u64()
++    if at >= heap.free_side.len() { return len.to_u32() }
++    let idx: u32 = heap_pop_id(mut heap.free_side[at])
++    if idx.to_u64() < len { idx } else { len.to_u32() }
++}
++
+ /// Releases an object's out-of-line property hash index back to `free_prop_idxs`, if it has one.
+ @inline
+ priv fn heap_drop_prop_idx(mut heap: Heap, oid: u64) {
+@@ -586,22 +635,22 @@ priv fn heap_free_obj(mut heap: Heap, id: u32) {
+ 
+ /// An array whose element list (in `heap.arrays`) is empty.
+ priv fn heap_alloc_array(mut heap: Heap, proto: i32) -> u32 {
+-    let idx: u32 = heap.arrays.len().to_u32()
+-    heap.arrays.push(Vec.new<Slot>())
++    let idx: u32 = heap_side_take(mut heap, KIND_ARRAY, heap.arrays.len())
++    heap_side_put(mut heap.arrays, idx, Vec.new<Slot>())
+     heap_alloc_obj(mut heap, KIND_ARRAY, proto, idx)
+ }
+ 
+ /// An `arguments` object; it keeps its indexed elements in `heap.arrays`, like an array.
+ priv fn heap_alloc_arguments(mut heap: Heap, proto: i32) -> u32 {
+-    let idx: u32 = heap.arrays.len().to_u32()
+-    heap.arrays.push(Vec.new<Slot>())
++    let idx: u32 = heap_side_take(mut heap, KIND_ARRAY, heap.arrays.len())
++    heap_side_put(mut heap.arrays, idx, Vec.new<Slot>())
+     heap_alloc_obj(mut heap, KIND_ARGUMENTS, proto, idx)
+ }
+ 
+ /// A function object for `FuncProto` `proto_id`; the caller sets `upvals` / `bound_this` after.
+ priv fn heap_alloc_closure(mut heap: Heap, proto: i32, proto_id: u32) -> u32 {
+-    let idx: u32 = heap.closures.len().to_u32()
+-    heap.closures.push(ClosureObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_CLOSURE, heap.closures.len())
++    heap_side_put(mut heap.closures, idx, ClosureObj {
+         proto_id: proto_id,
+         upvals: [],
+         bound_this: SLOT_UNINIT,
+@@ -615,8 +664,8 @@ priv fn heap_alloc_closure(mut heap: Heap, proto: i32, proto_id: u32) -> u32 {
+ 
+ /// A builtin (`native_id` selects it) or host (`is_host`, `host_fn_idx`) function object.
+ priv fn heap_alloc_native(mut heap: Heap, proto: i32, native_id: u32, name: u32, length: u8, is_ctor: bool, is_host: bool, host_fn_idx: u32) -> u32 {
+-    let idx: u32 = heap.natives.len().to_u32()
+-    heap.natives.push(NativeObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_NATIVE, heap.natives.len())
++    heap_side_put(mut heap.natives, idx, NativeObj {
+         native_id: native_id,
+         data: 0i64,
+         name: name,
+@@ -630,8 +679,8 @@ priv fn heap_alloc_native(mut heap: Heap, proto: i32, native_id: u32, name: u32,
+ 
+ /// A bound function: `target.bind(this_arg, ...args)`, owning its leading argument list.
+ priv fn heap_alloc_bound(mut heap: Heap, proto: i32, target: Slot, this_arg: Slot, move args: Vec<Slot>) -> u32 {
+-    let idx: u32 = heap.bounds.len().to_u32()
+-    heap.bounds.push(BoundObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_BOUND, heap.bounds.len())
++    heap_side_put(mut heap.bounds, idx, BoundObj {
+         target: target,
+         this_arg: this_arg,
+         args: args,
+@@ -653,8 +702,8 @@ priv fn heap_alloc_accessor(mut heap: Heap, get: Slot, set: Slot) -> u32 {
+ /// A Map, Set, WeakMap or WeakSet object over a fresh `OrderedMapObj`. A weak one is recorded in
+ /// `heap.weak_objs`, the collector's index of the objects whose keys do not keep their values alive.
+ priv fn heap_alloc_omap(mut heap: Heap, kind: u8, proto: i32) -> u32 {
+-    let idx: u32 = heap.maps.len().to_u32()
+-    heap.maps.push(omap_new())
++    let idx: u32 = heap_side_take(mut heap, kind, heap.maps.len())
++    heap_side_put(mut heap.maps, idx, omap_new())
+     let id: u32 = heap_alloc_obj(mut heap, kind, proto, idx)
+     if kind == KIND_WEAKMAP || kind == KIND_WEAKSET {
+         heap.weak_objs.push(id)
+@@ -840,8 +889,8 @@ priv fn heap_alloc_combinator(mut heap: Heap, kind: u8, promise_id: u32) -> u32
+ 
+ /// A generator whose frame is still at `GEN_SUSPENDED_START`; `is_async` picks the object kind.
+ priv fn heap_alloc_generator(mut heap: Heap, proto: i32, is_async: bool) -> u32 {
+-    let idx: u32 = heap.generators.len().to_u32()
+-    heap.generators.push(GenObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_GENERATOR, heap.generators.len())
++    heap_side_put(mut heap.generators, idx, GenObj {
+         state: GEN_SUSPENDED_START,
+         is_async: is_async,
+         saved: heap_saved_frame_blank(),
+@@ -854,8 +903,8 @@ priv fn heap_alloc_generator(mut heap: Heap, proto: i32, is_async: bool) -> u32
+ 
+ /// Storage for the bytes an ArrayBuffer (or a Buffer) owns.
+ priv fn heap_alloc_storage(mut heap: Heap, proto: i32, move data: Vec<u8>) -> u32 {
+-    let idx: u32 = heap.storages.len().to_u32()
+-    heap.storages.push(BytesStorage {
++    let idx: u32 = heap_side_take(mut heap, KIND_STORAGE, heap.storages.len())
++    heap_side_put(mut heap.storages, idx, BytesStorage {
+         data: data,
+         detached: false,
+         buffer_obj: -1i32,
+@@ -866,8 +915,8 @@ priv fn heap_alloc_storage(mut heap: Heap, proto: i32, move data: Vec<u8>) -> u3
+ /// A TypedArray/Buffer/DataView object viewing
+ /// `store_id[byte_offset .. byte_offset + byte_len]` as `elem_len` elements of `elem_kind`.
+ priv fn heap_alloc_typed(mut heap: Heap, proto: i32, store_id: u32, elem_kind: u8, elem_len: u64, byte_offset: u64, byte_len: u64, buffer_obj: i32) -> u32 {
+-    let idx: u32 = heap.typed_views.len().to_u32()
+-    heap.typed_views.push(TypedViewObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_TYPED_VIEW, heap.typed_views.len())
++    heap_side_put(mut heap.typed_views, idx, TypedViewObj {
+         store_id: store_id,
+         byte_offset: byte_offset,
+         byte_len: byte_len,
+@@ -936,23 +985,23 @@ priv fn heap_store_u64_le(mut data: [u8], at: u64, v: u64) {
+ 
+ /// A BigInt value. Returns the *bigint arena index* (a `TAG_BIG` payload), not an object id.
+ priv fn heap_alloc_bigint(mut heap: Heap, move b: BigIntVal) -> u32 {
+-    let idx: u32 = heap.bigints.len().to_u32()
+-    heap.bigints.push(b)
++    if b.limbs.len() > 8u64 { heap.bigint_bytes += b.limbs.len() * 4u64 }
++    let idx: u32 = std.num.min(heap_pop_id(mut heap.free_bigints), heap.bigints.len().to_u32())
++    heap_side_put(mut heap.bigints, idx, b)
+     idx
+ }
+ 
+ /// The bytes one BigInt costs in the bigint arena: the value header plus four bytes per limb.
+ ///
+-/// The heap has no bigint free list, so a bigint's limbs live until the run ends; the meter charges
+-/// them here so dead-BigInt churn still counts against `max_heap_bytes`.
++/// The collector zeroes a dead bigint and puts its index on `free_bigints`.
+ @overflow(wrap)
+ priv fn heap_bigint_bytes(b: BigIntVal) -> u64 {
+     16u64 + b.limbs.len() * 4u64
+ }
+ 
+ priv fn heap_alloc_regexp(mut heap: Heap, proto: i32, pattern: u32, flags: u8) -> u32 {
+-    let idx: u32 = heap.regexps.len().to_u32()
+-    heap.regexps.push(RegExpObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_REGEXP, heap.regexps.len())
++    heap_side_put(mut heap.regexps, idx, RegExpObj {
+         pattern: pattern,
+         flags: flags,
+         last_index: SLOT_ZERO,
+@@ -962,15 +1011,15 @@ priv fn heap_alloc_regexp(mut heap: Heap, proto: i32, pattern: u32, flags: u8) -
+ 
+ /// A Date whose time value (ms since the epoch, `NaN` when invalid) is `time`.
+ priv fn heap_alloc_date(mut heap: Heap, proto: i32, time: f64) -> u32 {
+-    let idx: u32 = heap.dates.len().to_u32()
+-    heap.dates.push(time)
++    let idx: u32 = heap_side_take(mut heap, KIND_DATE, heap.dates.len())
++    heap_side_put(mut heap.dates, idx, time)
+     heap_alloc_obj(mut heap, KIND_DATE, proto, idx)
+ }
+ 
+ /// An Error with no stack yet and no host failure kind.
+ priv fn heap_alloc_error(mut heap: Heap, proto: i32, kind_name: u32, message: u32) -> u32 {
+-    let idx: u32 = heap.errors.len().to_u32()
+-    heap.errors.push(ErrorObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_ERROR, heap.errors.len())
++    heap_side_put(mut heap.errors, idx, ErrorObj {
+         kind_name: kind_name,
+         message: message,
+         stack_str: ATOM_EMPTY,
+@@ -992,8 +1041,8 @@ priv fn heap_alloc_host_items(mut heap: Heap, proto: i32, handler: Slot) -> u32
+ 
+ /// An iterator cursor at index 0 over `target`, not yet done.
+ priv fn heap_alloc_iter(mut heap: Heap, proto: i32, kind: u8, target: Slot) -> u32 {
+-    let idx: u32 = heap.iters.len().to_u32()
+-    heap.iters.push(IterObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_ITER, heap.iters.len())
++    heap_side_put(mut heap.iters, idx, IterObj {
+         kind: kind,
+         target: target,
+         index: 0u64,
+@@ -1030,9 +1079,8 @@ priv fn heap_alloc_iter_result(mut heap: Heap, proto: u32, key_value: u32, val:
+ }
+ 
+ /// A URL with every component empty and no coupled `URLSearchParams` object.
+-priv fn heap_alloc_url(mut heap: Heap, proto: i32) -> u32 {
+-    let idx: u32 = heap.urls.len().to_u32()
+-    heap.urls.push(UrlObj {
++priv fn heap_url_blank() -> UrlObj {
++    UrlObj {
+         href: "",
+         protocol: "",
+         username: "",
+@@ -1043,14 +1091,19 @@ priv fn heap_alloc_url(mut heap: Heap, proto: i32) -> u32 {
+         search: "",
+         hash: "",
+         params_obj: -1i32,
+-    })
++    }
++}
++
++priv fn heap_alloc_url(mut heap: Heap, proto: i32) -> u32 {
++    let idx: u32 = heap_side_take(mut heap, KIND_URL, heap.urls.len())
++    heap_side_put(mut heap.urls, idx, heap_url_blank())
+     heap_alloc_obj(mut heap, KIND_URL, proto, idx)
+ }
+ 
+ /// `URLSearchParams`; `url_obj` is the URL it stays in sync with, or `-1`.
+ priv fn heap_alloc_search_params(mut heap: Heap, proto: i32, url_obj: i32) -> u32 {
+-    let idx: u32 = heap.search_params.len().to_u32()
+-    heap.search_params.push(SearchParamsObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_SEARCH_PARAMS, heap.search_params.len())
++    heap_side_put(mut heap.search_params, idx, SearchParamsObj {
+         entries: [],
+         url_obj: url_obj,
+     })
+@@ -1058,8 +1111,8 @@ priv fn heap_alloc_search_params(mut heap: Heap, proto: i32, url_obj: i32) -> u3
+ }
+ 
+ priv fn heap_alloc_headers(mut heap: Heap, proto: i32) -> u32 {
+-    let idx: u32 = heap.headers.len().to_u32()
+-    heap.headers.push(HeadersObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_HEADERS, heap.headers.len())
++    heap_side_put(mut heap.headers, idx, HeadersObj {
+         entries: [],
+     })
+     heap_alloc_obj(mut heap, KIND_HEADERS, proto, idx)
+@@ -1076,8 +1129,8 @@ priv fn heap_alloc_namespace(mut heap: Heap, proto: i32, ns_idx: u32) -> u32 {
+ }
+ 
+ priv fn heap_alloc_text_decoder(mut heap: Heap, proto: i32, move encoding: str, fatal: bool, ignore_bom: bool) -> u32 {
+-    let idx: u32 = heap.text_decoders.len().to_u32()
+-    heap.text_decoders.push(TextDecoderObj {
++    let idx: u32 = heap_side_take(mut heap, KIND_TEXT_DECODER, heap.text_decoders.len())
++    heap_side_put(mut heap.text_decoders, idx, TextDecoderObj {
+         encoding: encoding,
+         fatal: fatal,
+         ignore_bom: ignore_bom,
+@@ -1089,8 +1142,8 @@ priv fn heap_alloc_text_decoder(mut heap: Heap, proto: i32, move encoding: str,
+ 
+ /// A `new Number(...)`-style wrapper: `val` is the primitive it boxes.
+ priv fn heap_alloc_boxed_prim(mut heap: Heap, proto: i32, val: Slot) -> u32 {
+-    let idx: u32 = heap.boxed_prims.len().to_u32()
+-    heap.boxed_prims.push(val)
++    let idx: u32 = heap_side_take(mut heap, KIND_BOXED_PRIM, heap.boxed_prims.len())
++    heap_side_put(mut heap.boxed_prims, idx, val)
+     heap_alloc_obj(mut heap, KIND_BOXED_PRIM, proto, idx)
+ }
+ 
+diff --git a/src/vm/promise.blood b/src/vm/promise.blood
+index d182b66..fc7e4d4 100644
+--- a/src/vm/promise.blood
++++ b/src/vm/promise.blood
+@@ -39,7 +39,7 @@ priv const PROM_REJECT_TAG: u64 = 0x4f4d_5254_4b31u64
+ priv const PROM_BAD: u32 = 0xffff_ffffu32
+ 
+ /// How many promises may be pending at once (mirrors MAX_PENDING_PROMISES in the reference).
+-priv const PROM_MAX_PENDING: u64 = 10_000u64
++priv const PROM_MAX_PENDING: u64 = 1_000_000u64
+ 
+ // -- combinator kinds ---------------------------------------------------------------------
+ 
+@@ -399,7 +399,7 @@ priv fn prom_collect_elements(mut vm: Vm, kind: u8, aux: u32, iterable: Slot, ou
+                 // is one pending promise, so a giant input is refused instead of exhausting memory.
+                 if seen >= PROM_MAX_PENDING.to_u32() {
+                     iter_close(mut vm, it)
+-                    let limit_err: Slot = prom_range_error(mut vm, "Too many elements in a promise combinator input (limit 10000).")
++                    let limit_err: Slot = prom_range_error(mut vm, "Too many elements in a promise combinator input (limit 1000000).")
+                     prom_reject(mut vm, out, limit_err)
+                     ok = false
+                     more = false
+@@ -449,7 +449,7 @@ priv fn prom_collect_elements(mut vm: Vm, kind: u8, aux: u32, iterable: Slot, ou
+ /// Inlined: an unbounded run answers with one flag load per collected element.
+ @inline
+ priv fn prom_heap_room(mut vm: Vm) -> bool {
+-    if !vm.limits.has_max_heap_bytes { return true }
++    if !vm.limits.has_max_heap_bytes || vm.meter.spent < gc_meter_slack(vm.meter) { return true }
+     vm_check_heap_limit(mut vm)
+ }
+ 
+@@ -491,7 +491,7 @@ priv fn prom_collect_dense(mut vm: Vm, kind: u8, aux: u32, id: u32, out: u32) ->
+         // The combinator arena is bounded exactly like the pending-promise set: one element is one
+         // pending promise, so a giant input is refused instead of exhausting memory.
+         if seen >= PROM_MAX_PENDING.to_u32() {
+-            let limit_err: Slot = prom_range_error(mut vm, "Too many elements in a promise combinator input (limit 10000).")
++            let limit_err: Slot = prom_range_error(mut vm, "Too many elements in a promise combinator input (limit 1000000).")
+             prom_reject(mut vm, out, limit_err)
+             ok = false
+             break
+@@ -499,7 +499,8 @@ priv fn prom_collect_dense(mut vm: Vm, kind: u8, aux: u32, id: u32, out: u32) ->
+         // The loop condition just checked i against the length, which is re-read every step so a
+         // then getter that grows or shrinks the array is seen exactly as a cursor would see it; the
+         // slot therefore needs no second check.
+-        let item: Slot = vm.heap.arrays[store][i]
++        let raw: Slot = vm.heap.arrays[store][i]
++        let item: Slot = if val_is_uninit(raw) { SLOT_UNDEF } else { raw }
+         // One object-table read answers both questions the general path asked one after the other:
+         // "is this a promise" (prom_element's prom_is_promise) and "which heap.promises index" (the
+         // prom_payload call prom_element's caller made right after it). An element of Promise.all is a
+@@ -712,6 +713,12 @@ priv fn prom_make_resolver_pair(mut vm: Vm, pid: u32) -> (Slot, Slot) {
+     (val_obj(resolve_fn), val_obj(reject_fn))
+ }
+ 
++/// The promise a resolver with this data word can still settle, or -1 once it is claimed.
++priv fn prom_resolver_target(data: i64) -> i64 {
++    if (data & 1i64) != 0i64 { return -1i64 }
++    (data >> 1i64) & 0xffff_ffffi64
++}
++
+ /// A resolve or reject call: the first call claims the promise, every later one is ignored. The
+ /// reject side is recognised by the token it carries, bound both as its first argument and as its
+ /// receiver so either half of the bind implementation alone is enough.
+@@ -782,7 +789,7 @@ priv fn prom_native_data(vm: Vm, fn_slot: Slot) -> i64 {
+ /// each allocation, which made a long promise chain quadratic.
+ priv fn prom_new(mut vm: Vm) -> u32 {
+     if vm.pending_promises >= PROM_MAX_PENDING {
+-        vm_throw_range(mut vm, "Too many pending promises (limit 10000); await promises before creating more.")
++        vm_throw_range(mut vm, "Too many pending promises (limit 1000000); await promises before creating more.")
+         return PROM_BAD
+     }
+     let proto: i32 = vm.protos.promise_proto.to_i32()

@@ -1,0 +1,1333 @@
+Built-ins read and wrote an array's elements as if it always kept them in one block. Past 65,536
+elements, or after a write far beyond the end, an array is sparse: writes were dropped and reads gave
+nothing, with no error. `new Array(70000).fill(0.5).map(x => x * 2)` was 70,000 holes, and
+`structuredClone`, `Object.assign`, `Object.values` and `Object.entries` lost everything.
+Every built-in now handles both forms, fails loudly, and treats an explicit `undefined` as absent.
+Also here: listing keys takes a set instead of a search per key, sealed and frozen objects are
+checked as the standard says, and `Object.assign`, `values` and `entries` charge what they allocate.
+Applies with the other patches: they use each other's helpers.
+
+diff --git a/src/builtin/array.blood b/src/builtin/array.blood
+index 9ea34e2..e5cd2f2 100644
+--- a/src/builtin/array.blood
++++ b/src/builtin/array.blood
+@@ -184,8 +184,11 @@ priv fn bi_arr_dispatch(mut vm: Vm, native_id: u32, _data: i64, this_val: Slot,
+     if native_id == BI_ARR_CTOR { return bi_arr_construct(mut vm, args) }
+     if native_id == BI_ARR_FROM_ASYNC { return bi_arr_static_from_async(mut vm, args) }
+     if native_id == BI_ARR_TO_STRING { return bi_arr_to_string(mut vm, this_val, args) }
+-    let ok_recv: bool = bi_arr_is_array(vm, this_val) || ((native_id == BI_ARR_VALUES || native_id == BI_ARR_KEYS || native_id == BI_ARR_ENTRIES) && val_is_obj(this_val) && ops_obj_kind(vm, val_as_id(this_val)) == KIND_ARGUMENTS)
+-    if !ok_recv {
++    if native_id == BI_ARR_VALUES && val_is_obj(this_val) && ops_obj_kind(vm, val_as_id(this_val)) == KIND_ARGUMENTS {
++        if iter_arguments(mut vm, val_as_id(this_val)) is .Some(it) { return it }
++        return SLOT_UNDEF
++    }
++    if !bi_arr_is_array(vm, this_val) {
+         let mname: str = bi_arr_method_name(native_id)
+         let desc: str = ops_describe(vm, this_val)
+         vm_throw_type(mut vm, "Array.prototype.${mname} called on incompatible receiver ${desc}.")
+@@ -438,6 +441,10 @@ priv fn bi_arr_get(mut vm: Vm, s: Slot, i: u64) -> Slot needs { ps.Host, ps.Secr
+ /// Writes `v` at `i`, filling a dense array with holes up to that index. `false` when the
+ /// array-like cannot take the index.
+ priv fn bi_arr_put(mut vm: Vm, s: Slot, i: u64, v: Slot) -> bool needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    if bi_arr_readonly(vm, s) && val_is_uninit(bi_arr_get(mut vm, s, i)) {
++        if !vm.has_exception { vm_throw_type(mut vm, "Cannot add property ${i}, object is not extensible.") }
++        return false
++    }
+     if bi_arr_is_dense(vm, s) {
+         let p: u64 = bi_arr_payload(vm, s)
+         let cur: u64 = vm.heap.arrays[p].len()
+@@ -448,7 +455,10 @@ priv fn bi_arr_put(mut vm: Vm, s: Slot, i: u64, v: Slot) -> bool needs { ps.Host
+         }
+         while vm.heap.arrays[p].len() < i { vm.heap.arrays[p].push(SLOT_UNINIT) }
+         if vm.heap.arrays[p].len() == i {
+-            if i >= vm.limits.max_array_length { return false }
++            if i >= vm.limits.max_array_length {
++                vm_throw_range(mut vm, "Invalid array length")
++                return false
++            }
+             vm.heap.arrays[p].push(v)
+             return true
+         }
+@@ -461,14 +471,19 @@ priv fn bi_arr_put(mut vm: Vm, s: Slot, i: u64, v: Slot) -> bool needs { ps.Host
+ 
+ /// Removes the element at `i`, leaving a hole in a dense array.
+ priv fn bi_arr_del(mut vm: Vm, s: Slot, i: u64) -> bool needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    if val_is_obj(s) && (vm.heap.objs[val_as_id(s).to_u64()].flags & (OBJ_SEALED | OBJ_FROZEN)) != 0u8 && !val_is_uninit(bi_arr_get(mut vm, s, i)) {
++        if !vm.has_exception { vm_throw_type(mut vm, "Cannot delete property '${i}'.") }
++        return false
++    }
+     if bi_arr_is_dense(vm, s) {
+         let p: u64 = bi_arr_payload(vm, s)
+         if i < vm.heap.arrays[p].len() { vm.heap.arrays[p][i] = SLOT_UNINIT }
+         return true
+     }
+     if i > 4294967295u64 { return false }
+-    if ops_del_elem(mut vm, s, val_u32(i.to_u32())) is .Some(ok) { return ok }
+-    false
++    let gone: bool = ops_del_elem(mut vm, s, val_u32(i.to_u32())) ?? false
++    if !gone && !vm.has_exception { vm_throw_type(mut vm, "Cannot delete property '${i}'.") }
++    gone
+ }
+ 
+ /// Grows or shrinks a dense array to `n`, filling the new tail with holes.
+@@ -497,14 +512,15 @@ priv fn bi_arr_new(mut vm: Vm) -> u32 {
+     heap_alloc_array(mut vm.heap, proto)
+ }
+ 
+-/// A fresh array of `n` holes: dense up to 65,536 elements, sparse above that so large
++/// A fresh array of `n` holes: dense up to `ops_dense_cap`, sparse above that so large
+ /// `max_array_length` (up to 2^30) stays O(1) memory until elements are actually materialized.
++/// A caller that writes the result must use `bi_arr_put` unless it checked `bi_arr_is_dense`.
+ priv fn bi_arr_new_len(mut vm: Vm, n: u64) -> Option<u32> {
+     if n > vm.limits.max_array_length {
+         vm_throw_range(mut vm, "Invalid array length")
+         return .None
+     }
+-    if n > 65536u64 {
++    if n > ops_dense_cap(vm) {
+         let id: u32 = bi_arr_new(mut vm)
+         obj_define_prop(mut vm.heap, id, ATOM_LENGTH, false, val_num(n.to_f64()), PROP_WRIT)
+         let flags: u8 = vm.heap.objs[id.to_u64()].flags
+@@ -1394,6 +1410,10 @@ priv fn bi_arr_splice(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot needs
+     let from: u64 = bi_arr_rel_index(start_x, len)
+     let avail: u64 = len - from
+     let del: u64 = bi_arr_delete_count(mut vm, args, avail)
++    if vm.has_exception {
++        bi_arr_drop(mut vm, this_val, keep_recv)
++        return SLOT_UNDEF
++    }
+     let ins: u64 = if args.len() > 2u64 { args.len() - 2u64 } else { 0u64 }
+     let sci: u64 = 0u64
+     while sci < ins {
+@@ -1623,10 +1643,14 @@ priv fn bi_arr_fill(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot needs {
+     let from_x: f64 = bi_arr_to_int(mut vm, bi_arr_arg(args, 1u64))
+     let from: u64 = bi_arr_rel_index(from_x, len)
+     let final: u64 = len
+-    if args.len() > 2u64 {
++    if args.len() > 2u64 && !val_is_undef(args[2u64]) {
+         let end_x: f64 = bi_arr_to_int(mut vm, args[2u64])
+         final = bi_arr_rel_index(end_x, len)
+     }
++    if vm.has_exception {
++        bi_arr_drop(mut vm, this_val, keep_recv)
++        return SLOT_UNDEF
++    }
+     // ToInteger on start/end ran user valueOf callbacks that can shrink the receiver: re-read
+     // its length and clamp the range against the live value before indexing any element.
+     let live_opt: Option<u64> = bi_arr_len_ok(mut vm, this_val)
+@@ -1719,7 +1743,7 @@ priv fn bi_arr_copy_within(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot
+     // only while both spans still fit that length; otherwise the get/put/del path below takes
+     // over, and it bounds-checks every index and extends or deletes the receiver instead of
+     // trapping on a stale index.
+-    if bi_arr_is_dense(vm, this_val) {
++    if bi_arr_is_dense(vm, this_val) && !bi_arr_readonly(vm, this_val) {
+         let p: u64 = bi_arr_payload(vm, this_val)
+         let cur_len: u64 = vm.heap.arrays[p].len()
+         if from + count <= cur_len && to + count <= cur_len {
+@@ -1807,10 +1831,12 @@ priv fn bi_arr_slice(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot needs
+     if !(len_opt is .Some(_)) { return SLOT_UNDEF }
+     let len: u64 = if len_opt is .Some(x) { x } else { 0u64 }
+     let from_x: f64 = bi_arr_to_int(mut vm, bi_arr_arg(args, 0u64))
++    if vm.has_exception { return SLOT_UNDEF }
+     let from: u64 = bi_arr_rel_index(from_x, len)
+     let final: u64 = len
+-    if args.len() > 1u64 {
++    if args.len() > 1u64 && !val_is_undef(args[1u64]) {
+         let end_x: f64 = bi_arr_to_int(mut vm, args[1u64])
++        if vm.has_exception { return SLOT_UNDEF }
+         final = bi_arr_rel_index(end_x, len)
+     }
+     let out: u32 = bi_arr_new(mut vm)
+@@ -1941,7 +1967,8 @@ priv fn bi_arr_concat_len(vm: Vm, this_val: Slot, self_spread: bool, args: Vec<S
+ 
+ /// `flat(depth)`: a new array with nested arrays flattened up to `depth`, holes removed.
+ priv fn bi_arr_flat(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+-    let depth: f64 = if args.len() == 0u64 { 1.0 } else { bi_arr_to_int(mut vm, args[0u64]) }
++    let depth: f64 = if args.len() == 0u64 || val_is_undef(args[0u64]) { 1.0 } else { bi_arr_to_int(mut vm, args[0u64]) }
++    if vm.has_exception { return SLOT_UNDEF }
+     let out: u32 = bi_arr_new(mut vm)
+     bi_arr_pin(mut vm, out)
+     let op: u64 = bi_arr_payload(vm, val_obj(out))
+@@ -2725,7 +2752,12 @@ priv fn bi_arr_map(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot needs {
+                 break
+             }
+             let mapped: Slot = if res is .Some(x) { x } else { SLOT_UNDEF }
+-            if i < vm.heap.arrays[op].len() { vm.heap.arrays[op][i] = mapped }
++            if i < vm.heap.arrays[op].len() {
++                vm.heap.arrays[op][i] = mapped
++            } else if !bi_arr_put(mut vm, val_obj(out), i, mapped) {
++                ok = false
++                break
++            }
+         }
+         i += 1u64
+     }
+diff --git a/src/builtin/core.blood b/src/builtin/core.blood
+index 6bb4112..4ced289 100644
+--- a/src/builtin/core.blood
++++ b/src/builtin/core.blood
+@@ -952,8 +952,9 @@ priv fn bi_core_def_key(mut vm: Vm, obj_id: u32, key: u32, is_sym: bool, val: Sl
+     obj_define_prop(mut vm.heap, obj_id, key, is_sym, val, flags)
+ }
+ 
+-/// The element list length of an array or arguments object.
++/// The length of an array, dense or sparse, or of an arguments object.
+ priv fn bi_core_array_len(vm: Vm, oid: u32) -> u64 {
++    if ops_arr_sparse(vm, oid) { return ops_arr_len(vm, oid) }
+     let idx: u64 = vm.heap.objs[oid.to_u64()].payload.to_u64()
+     vm.heap.arrays[idx].len()
+ }
+@@ -995,13 +996,14 @@ priv fn bi_core_read_key(mut vm: Vm, src: Slot, k: PropKey) -> Option<Slot> need
+     }
+     if !k.is_sym && val_is_obj(src) {
+         let oid: u32 = val_as_id(src)
+-        if bi_core_is_indexed(vm, oid) {
++        // A sparse array's elements and length are ordinary properties, which the read below finds.
++        if bi_core_is_indexed(vm, oid) && !ops_arr_sparse(vm, oid) {
+             if k.key == ATOM_LENGTH { return .Some(val_num(bi_core_array_len(vm, oid).to_f64())) }
+             if str_parse_array_index(vm.strs, k.key) is .Some(at) {
+                 if at.to_u64() < bi_core_array_len(vm, oid) {
+                     return .Some(bi_core_array_get(vm, oid, at.to_u64()))
+                 }
+-                return .None
++                return .Some(SLOT_UNDEF)
+             }
+         }
+     }
+@@ -1459,6 +1461,7 @@ priv fn bi_core_keys_plain(mut vm: Vm, src: Slot) -> Option<Slot> {
+     if !(hit is .Some(_)) { return .None }
+     let oid: u32 = if hit is .Some(v) { v } else { 0u32 }
+     let n: u64 = vm.heap.objs[oid.to_u64()].props.len()
++    if vm.limits.has_max_heap_bytes { gc_meter_charge(mut vm.meter, n * HEAP_ELEMENT_BYTES) }
+     let arr: u32 = bi_core_new_array(mut vm)
+     let out: u64 = bi_core_array_store(vm, arr)
+     vm.heap.arrays[out].reserve(n)
+@@ -1478,6 +1481,7 @@ priv fn bi_core_values_plain(mut vm: Vm, src: Slot) -> Option<Slot> {
+     if !(hit is .Some(_)) { return .None }
+     let oid: u32 = if hit is .Some(v) { v } else { 0u32 }
+     let n: u64 = vm.heap.objs[oid.to_u64()].props.len()
++    if vm.limits.has_max_heap_bytes { gc_meter_charge(mut vm.meter, n * HEAP_ELEMENT_BYTES) }
+     let arr: u32 = bi_core_new_array(mut vm)
+     let out: u64 = bi_core_array_store(vm, arr)
+     vm.heap.arrays[out].reserve(n)
+@@ -1497,6 +1501,7 @@ priv fn bi_core_entries_plain(mut vm: Vm, src: Slot) -> Option<Slot> {
+     if !(hit is .Some(_)) { return .None }
+     let oid: u32 = if hit is .Some(v) { v } else { 0u32 }
+     let n: u64 = vm.heap.objs[oid.to_u64()].props.len()
++    if vm.limits.has_max_heap_bytes { gc_meter_charge(mut vm.meter, n * (HEAP_OBJECT_BYTES + 3u64 * HEAP_ELEMENT_BYTES)) }
+     let arr: u32 = bi_core_new_array(mut vm)
+     let out: u64 = bi_core_array_store(vm, arr)
+     vm.heap.arrays[out].reserve(n)
+@@ -1563,7 +1568,9 @@ priv fn bi_core_assign_plain(mut vm: Vm, target: Slot, src: Slot) -> Option<bool
+         s = s + 1u64
+     }
+     let i: u64 = 0u64
++    if vm.limits.has_max_heap_bytes { gc_meter_charge(mut vm.meter, keys.len() * HEAP_PROPERTY_BYTES) }
+     while i < keys.len() {
++        if !vm_budget_point(mut vm, i) { return .Some(false) }
+         let k: u32 = keys[i]
+         let got: Option<Slot> = bi_core_assign_value(mut vm, src, sid, i, k)
+         if !(got is .Some(_)) {
+@@ -1905,6 +1912,16 @@ priv fn bi_core_integrity_test(vm: Vm, value: Slot, frozen: bool) -> bool {
+     // queries without touching the property table.
+     let done: u8 = if frozen { OBJ_FROZEN } else { OBJ_SEALED | OBJ_FROZEN }
+     if (flags & done) != 0u8 { return true }
++    let kind: u8 = vm.heap.objs[oid.to_u64()].kind
++    let place: u64 = vm.heap.objs[oid.to_u64()].payload.to_u64()
++    if kind == KIND_ARRAY {
++        // `length` can still be written, and so can the elements.
++        if frozen { return false }
++        if !ops_arr_sparse(vm, oid) {
++            for v in vm.heap.arrays[place] { if !val_is_uninit(v) { return false } }
++        }
++    }
++    if kind == KIND_TYPED_VIEW && frozen && vm.heap.typed_views[place].elem_len > 0u64 { return false }
+     let n: u64 = vm.heap.objs[oid.to_u64()].props.len()
+     let i: u64 = 0u64
+     while i < n {
+@@ -2056,7 +2073,7 @@ priv fn bi_core_apply_descriptor(mut vm: Vm, target: Slot, key: u32, is_sym: boo
+             if key == ATOM_LENGTH {
+                 let lf: u8 = (if (ofl_ex & OBJ_FROZEN) == 0u8 { PROP_WRIT } else { 0u8 }) | PROP_FIXED
+                 .Some(Prop { key: key, is_sym: false, val: val_num(bi_core_array_len(vm, tid_ex).to_f64()), flags: lf })
+-            } else if str_parse_array_index(vm.strs, key) is .Some(at_ex) && ops_dense_has(vm, tid_ex, at_ex.to_u64()) {
++            } else if str_parse_array_index(vm.strs, key) is .Some(at_ex) && !ops_arr_sparse(vm, tid_ex) && ops_dense_has(vm, tid_ex, at_ex.to_u64()) {
+                 let ef: u8 = PROP_ENUM | (if (ofl_ex & OBJ_FROZEN) == 0u8 { PROP_WRIT } else { 0u8 }) | (if (ofl_ex & (OBJ_FROZEN | OBJ_SEALED)) != 0u8 { PROP_FIXED } else { 0u8 })
+                 .Some(Prop { key: key, is_sym: false, val: bi_core_array_get(vm, tid_ex, at_ex.to_u64()), flags: ef })
+             } else {
+@@ -2101,6 +2118,11 @@ priv fn bi_core_apply_descriptor(mut vm: Vm, target: Slot, key: u32, is_sym: boo
+             vm_throw_type(mut vm, "Setter must be a function: ${sd}")
+             return false
+         }
++        if ex_is_acc && (ex_prop.flags & PROP_FIXED) != 0u8 && !(ops_strict_eq(vm, getter, ex_get) && ops_strict_eq(vm, setter, ex_set)) {
++            let kn: str = ops_key_text(vm, key, is_sym)
++            vm_throw_type(mut vm, "Cannot redefine property: ${kn}")
++            return false
++        }
+         let acc: u32 = heap_alloc_accessor(mut vm.heap, getter, setter)
+         return bi_core_store_prop(mut vm, target, key, is_sym, Slot { raw: acc.to_u64() }, flags | PROP_ACCESSOR)
+     }
+@@ -2210,7 +2232,7 @@ priv fn bi_core_store_prop(mut vm: Vm, target: Slot, key: u32, is_sym: bool, val
+                     return false
+                 }
+                 if !is_acc && (p.flags & PROP_WRIT) == 0u8 {
+-                    if (flags & PROP_WRIT) != 0u8 || !ops_strict_eq(vm, p.val, value) {
++                    if (flags & PROP_WRIT) != 0u8 || !bi_core_same_value(vm, p.val, value) {
+                         vm_throw_type(mut vm, "Cannot redefine property: ${kn}")
+                         return false
+                     }
+@@ -2229,7 +2251,7 @@ priv fn bi_core_store_prop(mut vm: Vm, target: Slot, key: u32, is_sym: bool, val
+                 vm_throw_type(mut vm, "Making an array's length read-only is not supported; use Object.freeze.")
+                 return false
+             }
+-            if frozen || sealed {
++            if frozen {
+                 vm_throw_type(mut vm, "Cannot redefine property: length")
+                 return false
+             }
+@@ -2249,55 +2271,16 @@ priv fn bi_core_store_prop(mut vm: Vm, target: Slot, key: u32, is_sym: bool, val
+                 vm_throw_type(mut vm, "Array elements share their attributes; only writable, enumerable and configurable equal to the array's are supported.")
+                 return false
+             }
+-            let idx: u64 = vm.heap.objs[oi].payload.to_u64()
+-            let i: u64 = at.to_u64()
+-            if !ops_arr_sparse(vm, oid) && i < vm.heap.arrays[idx].len() {
+-                vm.heap.arrays[idx][i] = value
+-                return true
+-            }
++            return ops_set_elem(mut vm, target, val_num(at.to_f64()), value)
+         }
+     }
+     obj_define_prop(mut vm.heap, oid, key, is_sym, value, flags)
+     true
+ }
+ 
+-/// Sets an array's `length`, truncating or padding with `undefined`.
++/// Sets an array's `length`, as `array.length = value` does.
+ priv fn bi_core_set_array_length(mut vm: Vm, oid: u32, value: Slot) -> bool needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+-    let n: Option<f64> = ops_to_number(mut vm, value)
+-    if n is .None { return false }
+-    let raw: f64 = if n is .Some(v) { v } else { 0.0 }
+-    // A length is an ArrayLength, not a ToLength clamp: reject NaN, negatives and anything past
+-    // 2^32 - 1 BEFORE the cast, so no Vec is ever padded toward 2^53.
+-    if std.f64.is_nan(raw) || raw < 0.0f64 || raw > 4294967295.0f64 || raw.trunc() != raw {
+-        vm_throw_range(mut vm, "Invalid array length")
+-        return false
+-    }
+-    let want: u64 = raw.to_u64()
+-    if want > vm.limits.max_array_length {
+-        vm_throw_range(mut vm, "Invalid array length")
+-        return false
+-    }
+-    let idx: u64 = vm.heap.objs[oid.to_u64()].payload.to_u64()
+-    let cur: u64 = vm.heap.arrays[idx].len()
+-    if want < cur {
+-        vm.heap.arrays[idx].truncate(want)
+-        return true
+-    }
+-    if want > cur {
+-        if vm.limits.has_max_heap_bytes && want > vm.limits.max_heap_bytes / 16u64 {
+-            vm_set_heap_fatal(mut vm)
+-            return false
+-        }
+-        if gc_meter_charge(mut vm.meter, (want - cur) * 8u64) {
+-            if !vm_check_heap_limit(mut vm) { return false }
+-        }
+-    }
+-    let i: u64 = cur
+-    while i < want {
+-        vm.heap.arrays[idx].push(SLOT_UNDEF)
+-        i = i + 1u64
+-    }
+-    true
++    ops_set_exotic(mut vm, oid, KIND_ARRAY, val_obj(oid), ATOM_LENGTH, false, value) == OPS_SET_OK
+ }
+ 
+ /// Whether `obj` has property `key` anywhere on its chain.
+@@ -3006,7 +2989,7 @@ priv fn bi_core_number_proto(mut vm: Vm, op: u64, this_val: Slot, args: Vec<Slot
+             vm_throw_type(mut vm, "Cannot convert undefined or null to object.")
+             return SLOT_UNDEF
+         }
+-        return val_str(str_alloc(mut vm.strs, bi_core_group_decimal(val_f64_to_str(x))))
++        return val_str(str_alloc(mut vm.strs, bi_core_locale_number(x)))
+     }
+     if op == BI_NP_TO_STRING {
+         let ro: Option<f64> = bi_core_opt_number(mut vm, bi_core_arg(args, 0u64))
+@@ -3099,6 +3082,65 @@ priv fn bi_core_group_decimal(s: str) -> str {
+     out
+ }
+ 
++/// A number as en-US text, as `Intl.NumberFormat` writes it: commas between thousands, and at most
++/// three places, rounded half away from zero on the shortest decimal digits.
++priv fn bi_core_locale_number(x: f64) -> str {
++    if std.f64.is_nan(x) { return "NaN" }
++    let out: str = if x < 0.0 || std.f64.to_bits(x) == std.f64.to_bits(-0.0) { "-" } else { "" }
++    if !std.f64.is_finite(x) { return "${out}∞" }
++    // The digits after a spare 0 that a carry may fill, and how many of them stand before the point.
++    let digits: Vec<u8> = [0u8]
++    let point: i64 = -1i64
++    let exp: i64 = 0i64
++    let text: str = val_f64_to_str(x)
++    let i: u64 = 0u64
++    while i < text.len() {
++        let c: u8 = text.byte(i)
++        i += 1u64
++        if c >= 48u8 && c <= 57u8 { digits.push(c - 48u8) }
++        if c == 46u8 { point = digits.len().to_i64() }
++        if c != 101u8 { continue }
++        let down: bool = text.byte(i) == 45u8
++        for k in (i + 1u64)..text.len() { exp = exp * 10i64 + (text.byte(k) - 48u8).to_i64() }
++        if down { exp = -exp }
++        break
++    }
++    if point < 0i64 { point = digits.len().to_i64() }
++    point += exp
++    // Below a thousandth of a half the answer is 0; above, the missing leading zeros go in front.
++    if point < -3i64 { return "${out}0" }
++    if point < 1i64 {
++        let padded: Vec<u8> = []
++        for _ in 0i64..(1i64 - point) { padded.push(0u8) }
++        for d in digits { padded.push(d) }
++        digits = padded
++        point = 1i64
++    }
++    while digits.len().to_i64() < point { digits.push(0u8) }
++    let whole: u64 = point.to_u64()
++    if digits.len() > whole + 3u64 {
++        let up: bool = digits[whole + 3u64] >= 5u8
++        digits.truncate(whole + 3u64)
++        let at: u64 = digits.len()
++        while up && at > 0u64 {
++            at -= 1u64
++            if digits[at] < 9u8 {
++                digits[at] += 1u8
++                break
++            }
++            digits[at] = 0u8
++        }
++    }
++    while digits.len() > whole && digits[digits.len() - 1u64] == 0u8 { digits.truncate(digits.len() - 1u64) }
++    let first: u64 = 0u64
++    while first + 1u64 < whole && digits[first] == 0u8 { first += 1u64 }
++    for k in first..digits.len() {
++        if k == whole { out.push(".") }
++        out.push("${digits[k]}")
++    }
++    bi_core_group_decimal(out)
++}
++
+ /// The method name used in error messages for a Number.prototype op.
+ priv fn bi_core_number_name(op: u64) -> str {
+     if op == BI_NP_TO_FIXED { return "toFixed" }
+@@ -3183,7 +3225,12 @@ priv fn bi_core_math_one(x: f64, op: u64) -> f64 {
+     if op == BI_M_ASINH { return bi_core_asinh(x) }
+     if op == BI_M_ATAN { return x.atan() }
+     if op == BI_M_ATANH { return bi_core_atanh(x) }
+-    if op == BI_M_CBRT { return x.cbrt() }
++    if op == BI_M_CBRT {
++        // One step of Newton's method takes the library's root to the nearest number.
++        let r: f64 = x.cbrt()
++        if r == 0.0 || !std.f64.is_finite(r) { return r }
++        return r - (r * r * r - x) / (3.0 * r * r)
++    }
+     if op == BI_M_CLZ32 { return bi_core_clz32(x) }
+     if op == BI_M_COSH { return bi_core_cosh(x) }
+     if op == BI_M_EXP { return x.exp() }
+@@ -3270,9 +3317,10 @@ priv fn bi_core_math_extreme(mut vm: Vm, args: Vec<Slot>, maximum: bool) -> Slot
+     let acc: f64 = if maximum { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+     let i: u64 = 0u64
+     while i < args.len() {
++        // Every argument is converted, even after NaN, as a later one may still throw.
+         let x: f64 = bi_core_opt_num(mut vm, args[i])
+-        if std.f64.is_nan(x) { return val_num(std.f64.NAN) }
+-        acc = if maximum { val_math_max(acc, x) } else { val_math_min(acc, x) }
++        if vm.has_exception || vm.has_fatal { return SLOT_UNDEF }
++        acc = if std.f64.is_nan(acc) || std.f64.is_nan(x) { std.f64.NAN } else if maximum { val_math_max(acc, x) } else { val_math_min(acc, x) }
+         i = i + 1u64
+     }
+     val_num(acc)
+@@ -3529,120 +3577,68 @@ priv fn bi_core_math_sum_precise(mut vm: Vm, args: Vec<Slot>) -> Slot needs { ps
+     val_num(bi_xsum_compute(mut xsum))
+ }
+ 
++priv const BI_LN2: f64 = 0.6931471805599453
++
+ /// `Math.acosh`, the inverse hyperbolic cosine.
+ priv fn bi_core_acosh(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+     if x < 1.0 { return std.f64.NAN }
+-    if std.f64.is_infinite(x) { return std.f64.INFINITY }
+-    (x + (x * x - 1.0).sqrt()).ln()
++    if x > 268435456.0 { return x.ln() + BI_LN2 }
++    if x > 2.0 { return (2.0 * x - 1.0 / (x + (x * x - 1.0).sqrt())).ln() }
++    let t: f64 = x - 1.0
++    std.f64.log1p(t + (2.0 * t + t * t).sqrt())
+ }
+ 
+ /// `Math.asinh`, the inverse hyperbolic sine.
+ priv fn bi_core_asinh(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+-    if std.f64.is_infinite(x) { return x }
+-    if x == 0.0 { return x }
+     let a: f64 = x.abs()
+-    let r: f64 = (a + (a * a + 1.0).sqrt()).ln()
++    if a == 0.0 || !std.f64.is_finite(a) { return x }
++    let r: f64 = if a > 268435456.0 {
++        a.ln() + BI_LN2
++    } else if a > 2.0 {
++        (2.0 * a + 1.0 / ((a * a + 1.0).sqrt() + a)).ln()
++    } else {
++        std.f64.log1p(a + a * a / (1.0 + (1.0 + a * a).sqrt()))
++    }
+     if x < 0.0 { -r } else { r }
+ }
+ 
+ /// `Math.atanh`, the inverse hyperbolic tangent.
+ priv fn bi_core_atanh(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+-    if x == 1.0 { return std.f64.INFINITY }
+-    if x == -1.0 { return std.f64.NEG_INFINITY }
+-    if x > 1.0 || x < -1.0 { return std.f64.NAN }
+-    0.5 * ((1.0 + x) / (1.0 - x)).ln()
++    let a: f64 = x.abs()
++    if a == 0.0 { return x }
++    let r: f64 = 0.5 * std.f64.log1p(2.0 * a / (1.0 - a))
++    if x < 0.0 { -r } else { r }
+ }
+ 
+ /// `Math.sinh`, the hyperbolic sine.
+ priv fn bi_core_sinh(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+-    if std.f64.is_infinite(x) { return x }
+-    if x == 0.0 { return x }
+-    let e: f64 = x.exp()
+-    if std.f64.is_infinite(e) { return if x < 0.0 { std.f64.NEG_INFINITY } else { std.f64.INFINITY } }
+-    (e - 1.0 / e) * 0.5
++    std.f64.sinh(x)
+ }
+ 
+ /// `Math.cosh`, the hyperbolic cosine.
+ priv fn bi_core_cosh(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+-    if std.f64.is_infinite(x) { return std.f64.INFINITY }
+-    let e: f64 = x.abs().exp()
+-    (e + 1.0 / e) * 0.5
++    std.f64.cosh(x)
+ }
+ 
+ /// `Math.tanh`, the hyperbolic tangent.
+ priv fn bi_core_tanh(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+-    if x == 0.0 { return x }
+-    if std.f64.is_infinite(x) { return if x < 0.0 { -1.0 } else { 1.0 } }
+-    let e: f64 = (2.0 * x).exp()
+-    if std.f64.is_infinite(e) { return 1.0 }
+-    1.0 - 2.0 / (e + 1.0)
++    std.f64.tanh(x)
+ }
+ 
+-/// `Math.expm1`: `e^x - 1`, with a series for tiny `x` so the result does not vanish.
++/// `Math.expm1`: `e^x - 1`, exact for tiny `x` too.
+ priv fn bi_core_expm1(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+-    if x == 0.0 { return x }
+-    if x.abs() < 0.00001 {
+-        let x2: f64 = x * x
+-        return x + x2 * 0.5 + x2 * x / 6.0
+-    }
+-    x.exp() - 1.0
++    std.f64.expm1(x)
+ }
+ 
+-/// `Math.log1p`: `ln(1 + x)`, with a series for tiny `x`.
++/// `Math.log1p`: `ln(1 + x)`, exact for tiny `x` too.
+ priv fn bi_core_log1p(x: f64) -> f64 {
+-    if std.f64.is_nan(x) { return std.f64.NAN }
+-    if x == 0.0 { return x }
+-    if x < -1.0 { return std.f64.NAN }
+-    if x == -1.0 { return std.f64.NEG_INFINITY }
+-    if x.abs() < 0.0001 {
+-        return x - x * x * 0.5 + x * x * x / 3.0
+-    }
+-    (1.0 + x).ln()
++    std.f64.log1p(x)
+ }
+ 
+ // ---------------------------------------------------------------------------
+ // Number formatting
+ // ---------------------------------------------------------------------------
+ 
+-/// 10^n as a f64 for a small non-negative n.
+-priv fn bi_core_pow10(n: u64) -> f64 {
+-    let out: f64 = 1.0
+-    let i: u64 = 0u64
+-    while i < n {
+-        out = out * 10.0
+-        i = i + 1u64
+-    }
+-    out
+-}
+-
+-/// Splits a positive finite nonzero value into `m` and `e` with `x = m * 10^e`,
+-/// `1 <= m < 10`. Multiplication and division keep subnormals in range.
+-priv fn bi_core_normalize(x: f64) -> (f64, i32) {
+-    let m: f64 = x
+-    let e: i32 = 0i32
+-    while m >= 10.0 {
+-        m = m / 10.0
+-        e = e + 1i32
+-    }
+-    while m < 1.0 && m > 0.0 {
+-        m = m * 10.0
+-        e = e - 1i32
+-    }
+-    (m, e)
+-}
+-
+-/// The digits of `n`, without a sign.
+-priv fn bi_core_digits(n: u64) -> str {
+-    bi_core_dec_u64(n)
+-}
+-
+ /// Left-pads `s` with zeros to `width` characters.
+ priv fn bi_core_pad_left(s: str, width: u64) -> str {
+     if s.len() >= width { return s.clone() }
+@@ -3650,89 +3646,80 @@ priv fn bi_core_pad_left(s: str, width: u64) -> str {
+     "${pad}${s}"
+ }
+ 
+-/// 10^n as a u64 for n up to 19.
+-priv fn bi_core_u64_pow10(n: u64) -> u64 {
+-    let out: u64 = 1u64
+-    let i: u64 = 0u64
+-    while i < n {
+-        out = out * 10u64
+-        i = i + 1u64
+-    }
+-    out
+-}
+-
+ /// "Infinity" or "-Infinity" for a non-finite value.
+ priv fn bi_core_inf_text(x: f64) -> str {
+     if x < 0.0 { "-Infinity" } else { "Infinity" }
+ }
+ 
+-/// `toFixed` for x >= 0: the integer part through the shortest text, the fraction rounded
+-/// once to at most 15 digits and zero-padded beyond.
+-priv fn bi_core_to_fixed_pos(x: f64, d: u64) -> str {
+-    if x >= 1000000000000000000000.0 { return val_f64_to_str(x) }
+-    let dd: u64 = if d > 15u64 { 15u64 } else { d }
+-    let extra: u64 = d - dd
+-    let ip: f64 = x.trunc()
+-    let frac: f64 = x - ip
+-    let scale: f64 = bi_core_pow10(dd)
+-    let r0: u64 = std.f64.round(frac * scale).to_u64()
+-    let limit: u64 = bi_core_u64_pow10(dd)
+-    let r: u64 = if r0 >= limit { 0u64 } else { r0 }
+-    let carry: bool = r0 >= limit
+-    let ip_text: f64 = if carry { ip + 1.0 } else { ip }
+-    let out: str = std.text.with_capacity(32u64)
+-    out.push(val_f64_to_str(ip_text))
+-    if d > 0u64 {
+-        out.push(".")
+-        out.push(bi_core_pad_left(bi_core_digits(r), dd))
+-        if extra > 0u64 { out.push(bi_core_zeros(extra)) }
+-    }
+-    out
++/// The exact decimal digits of a positive finite x and the power of ten their point sits at, so that
++/// x is 0.DIGITS * 10^point: every binary fraction ends after as many decimals as it has bits.
++priv fn bi_core_exact(x: f64) -> (str, i64) {
++    let bits: u64 = x.to_bits()
++    let field: i64 = ((bits >> 52u64) & 2047u64).to_i64()
++    let mant: u64 = (bits & 0x000f_ffff_ffff_ffffu64) | (if field == 0i64 { 0u64 } else { 0x0010_0000_0000_0000u64 })
++    let zeros: u64 = mant.trailing_zeros()
++    let exp: i64 = (if field == 0i64 { -1074i64 } else { field - 1075i64 }) + zeros.to_i64()
++    let big: BigIntVal = big_from_u64(mant >> zeros)
++    if exp >= 0i64 {
++        if big_shl_bits(big, exp.to_u64()) is .Some(shifted) { big = shifted }
++        let whole: str = big_to_str(big, 10u32)
++        let n: i64 = whole.len().to_i64()
++        return (whole, n)
++    }
++    let left: u64 = (-exp).to_u64()
++    while left > 0u64 {
++        let step: u64 = std.num.min(left, 13u64)
++        let five: u32 = 1u32
++        for _ in 0u64..step { five *= 5u32 }
++        if big_mul_add_u32(big, five, 0u32) is .Some(more) { big = more }
++        left -= step
++    }
++    let digits: str = big_to_str(big, 10u32)
++    let point: i64 = digits.len().to_i64() + exp
++    (digits, point)
++}
++
++/// Digits rounded, a half going up, to the first `keep`, and whether that made one digit more.
++priv fn bi_core_round(digits: str, keep: i64) -> (str, bool) {
++    if keep < 0i64 { return ("", false) }
++    let n: u64 = keep.to_u64()
++    if n >= digits.len() { return ("${digits}${bi_core_zeros(n - digits.len())}", false) }
++    if digits.byte(n) < 53u8 { return (digits[0u64..n].clone(), false) }
++    let end: u64 = n
++    while end > 0u64 && digits.byte(end - 1u64) == 57u8 { end -= 1u64 }
++    let nines: str = bi_core_zeros(n - end)
++    if end == 0u64 { return ("1${nines}", true) }
++    let up: str = bi_core_dec_u64((digits.byte(end - 1u64) - 47u8).to_u64())
++    ("${digits[0u64..end - 1u64]}${up}${nines}", false)
++}
++
++/// Digits with the point after the first `whole`, which may be none or lie past either end.
++priv fn bi_core_place_point(digits: str, whole: i64) -> str {
++    if whole <= 0i64 { return "0.${bi_core_zeros((-whole).to_u64())}${digits}" }
++    let n: u64 = whole.to_u64()
++    if n >= digits.len() { return digits.clone() }
++    "${digits[0u64..n]}.${digits[n..digits.len()]}"
+ }
+ 
+ /// `Number.prototype.toFixed(digits)`.
+ priv fn bi_core_to_fixed(x: f64, d: u64) -> str {
+     if std.f64.is_nan(x) { return "NaN" }
+     if std.f64.is_infinite(x) { return bi_core_inf_text(x) }
+-    if x >= 1000000000000000000000.0 { return val_f64_to_str(x) }
+-    if x < 0.0 {
+-        let body: str = bi_core_to_fixed_pos(-x, d)
+-        return "-${body}"
+-    }
+-    bi_core_to_fixed_pos(x, d)
+-}
+-
+-/// The exponent `e` in `x = m * 10^e` with `1 <= m < 10`, for a positive finite nonzero x.
+-priv fn bi_core_decimal_exponent(x: f64) -> i32 {
+-    let (m, e): (f64, i32) = bi_core_normalize(x)
+-    if m <= 0.0 { return 0i32 }
+-    e
+-}
+-
+-/// `d.ddde+X` text for a nonzero finite x with `f` fraction digits.
+-priv fn bi_core_exp_text(x: f64, f: u64) -> str {
+-    let dd: u64 = if f > 15u64 { 15u64 } else { f }
+-    let extra: u64 = f - dd
+-    let (mantissa, exp): (f64, i32) = bi_core_normalize(x.abs())
+-    let scale: f64 = bi_core_pow10(dd)
+-    let n0: u64 = std.f64.round(mantissa * scale).to_u64()
+-    let limit: u64 = bi_core_u64_pow10(dd + 1u64)
+-    let carry: bool = n0 >= limit
+-    let n: u64 = if carry { n0 / 10u64 } else { n0 }
+-    let e: i32 = if carry { exp + 1i32 } else { exp }
+-    let digits: str = bi_core_pad_left(bi_core_digits(n), dd + 1u64)
+-    let out: str = std.text.with_capacity(32u64)
+-    if x < 0.0 { out.push("-") }
+-    out.push(digits[0u64..1u64].clone())
+-    if dd > 0u64 {
+-        out.push(".")
+-        out.push(digits[1u64..digits.len()].clone())
+-    }
+-    if extra > 0u64 { out.push(bi_core_zeros(extra)) }
+-    out.push("e")
+-    if e >= 0i32 { out.push("+") }
+-    out.push(bi_core_dec_i64(e.to_i64()))
+-    out
++    if x.abs() >= 1000000000000000000000.0 { return val_f64_to_str(x) }
++    if x < 0.0 { return "-${bi_core_to_fixed(-x, d)}" }
++    let (digits, point): (str, i64) = if x == 0.0 { ("", 0i64) } else { bi_core_exact(x) }
++    let (kept, _) = bi_core_round(digits, point + d.to_i64())
++    let text: str = bi_core_pad_left(kept, d + 1u64)
++    if d == 0u64 { return text }
++    bi_core_place_point(text, (text.len() - d).to_i64())
++}
++
++/// `d.ddde+X` text for digits whose first stands for 10^e.
++priv fn bi_core_exp_form(negative: bool, digits: str, e: i64) -> str {
++    let sign: str = if negative { "-" } else { "" }
++    let plus: str = if e >= 0i64 { "+" } else { "" }
++    let body: str = if digits.len() > 1u64 { bi_core_place_point(digits, 1i64) } else { digits.clone() }
++    "${sign}${body}e${plus}${bi_core_dec_i64(e)}"
+ }
+ 
+ /// `Number.prototype.toExponential` when the fraction digit count is omitted.
+@@ -3740,15 +3727,40 @@ priv fn bi_core_exp_auto(x: f64) -> str {
+     if std.f64.is_nan(x) { return "NaN" }
+     if std.f64.is_infinite(x) { return bi_core_inf_text(x) }
+     if x == 0.0 { return "0e+0" }
+-    let (mantissa, exp): (f64, i32) = bi_core_normalize(x.abs())
+-    let text: str = val_f64_to_str(mantissa)
+-    let out: str = std.text.with_capacity(32u64)
+-    if x < 0.0 { out.push("-") }
+-    out.push(text)
+-    out.push("e")
+-    if exp >= 0i32 { out.push("+") }
+-    out.push(bi_core_dec_i64(exp.to_i64()))
+-    out
++    // The shortest text already has the digits; only their point and exponent are elsewhere.
++    let text: str = val_f64_to_str(x.abs())
++    let digits: str = ""
++    let before: i64 = 0i64
++    let pointed: bool = false
++    let zeros: i64 = 0i64
++    let shift: i64 = 0i64
++    let i: u64 = 0u64
++    while i < text.len() {
++        let b: u8 = text.byte(i)
++        i += 1u64
++        if b == 101u8 {
++            let minus: bool = text.byte(i) == 45u8
++            i += 1u64
++            while i < text.len() {
++                shift = shift * 10i64 + (text.byte(i) - 48u8).to_i64()
++                i += 1u64
++            }
++            if minus { shift = -shift }
++        } else if b == 46u8 {
++            pointed = true
++        } else {
++            if digits.len() == 0u64 && b == 48u8 {
++                if pointed { zeros += 1i64 }
++                continue
++            }
++            digits.push_byte(b)
++            if !pointed { before += 1i64 }
++        }
++    }
++    let end: u64 = digits.len()
++    while end > 1u64 && digits.byte(end - 1u64) == 48u8 { end -= 1u64 }
++    let first: i64 = if before > 0i64 { before - 1i64 } else { -1i64 - zeros }
++    bi_core_exp_form(x < 0.0, digits[0u64..end].clone(), first + shift)
+ }
+ 
+ /// `Number.prototype.toExponential(f)`.
+@@ -3765,7 +3777,9 @@ priv fn bi_core_to_exponential(x: f64, f: u64) -> str {
+         out.push("e+0")
+         return out
+     }
+-    bi_core_exp_text(x, f)
++    let (digits, point) = bi_core_exact(x.abs())
++    let (kept, carry) = bi_core_round(digits, f.to_i64() + 1i64)
++    bi_core_exp_form(x < 0.0, kept[0u64..f + 1u64].clone(), point - (if carry { 0i64 } else { 1i64 }))
+ }
+ 
+ /// `Number.prototype.toPrecision(p)`.
+@@ -3781,20 +3795,13 @@ priv fn bi_core_to_precision(x: f64, p: u64) -> str {
+         }
+         return out
+     }
+-    let e: i32 = bi_core_decimal_exponent(x.abs())
+-    if e < -6i32 || e.to_i64() >= p.to_i64() {
+-        return bi_core_exp_text(x, p - 1u64)
+-    }
+-    let d: i64 = p.to_i64() - 1i64 - e.to_i64()
+-    if d < 0i64 {
+-        return bi_core_exp_text(x, p - 1u64)
+-    }
+-    let scale: f64 = bi_core_pow10(d.to_u64())
+-    let rounded: f64 = std.f64.round(x.abs() * scale) / scale
+-    if bi_core_decimal_exponent(rounded).to_i64() >= p.to_i64() {
+-        return bi_core_exp_text(x, p - 1u64)
+-    }
+-    bi_core_to_fixed(x, d.to_u64())
++    let (digits, point) = bi_core_exact(x.abs())
++    let (rounded, carry) = bi_core_round(digits, p.to_i64())
++    let kept: str = rounded[0u64..p].clone()
++    let e: i64 = point - (if carry { 0i64 } else { 1i64 })
++    if e < -6i64 || e >= p.to_i64() { return bi_core_exp_form(x < 0.0, kept, e) }
++    let body: str = bi_core_place_point(kept, e + 1i64)
++    if x < 0.0 { "-${body}" } else { body }
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -3881,8 +3888,7 @@ priv fn bi_core_make_error(mut vm: Vm, name: str, proto: u32, args: Vec<Slot>) -
+     let msg: u32 = ATOM_EMPTY
+     let has_msg: bool = !val_is_undef(m)
+     if has_msg {
+-        let t: Option<str> = bi_core_to_text(mut vm, m)
+-        if t is .Some(text) { msg = str_intern(mut vm.strs, text) } else { return SLOT_UNDEF }
++        msg = if ops_to_string(mut vm, m) is .Some(id) { id } else { return SLOT_UNDEF }
+     }
+     let kind_id: u32 = str_intern(mut vm.strs, name)
+     let pid: i32 = proto.to_i32()
+@@ -3914,8 +3920,7 @@ priv fn bi_core_aggregate_error_with_proto(mut vm: Vm, proto: u32, args: Vec<Slo
+     let msg: u32 = ATOM_EMPTY
+     let has_msg: bool = !val_is_undef(m)
+     if has_msg {
+-        let t: Option<str> = bi_core_to_text(mut vm, m)
+-        if t is .Some(text) { msg = str_intern(mut vm.strs, text) } else { return SLOT_UNDEF }
++        msg = if ops_to_string(mut vm, m) is .Some(id) { id } else { return SLOT_UNDEF }
+     }
+     let name: str = "AggregateError"
+     let kind_id: u32 = str_intern(mut vm.strs, name)
+@@ -3942,25 +3947,22 @@ priv fn bi_core_error_proto_to_string(mut vm: Vm, this_val: Slot) -> Slot needs
+         vm_throw_type(mut vm, "Error.prototype.toString called on a non-object.")
+         return SLOT_UNDEF
+     }
+-    let name: str = "Error"
+-    let nv: Option<Slot> = ops_get_prop(mut vm, this_val, ATOM_NAME, false)
+-    if nv is .Some(ns) {
+-        if !val_is_undef(ns) {
+-            let t: Option<str> = bi_core_to_text(mut vm, ns)
+-            if t is .Some(text) { name = text }
+-        }
+-    }
+-    let msg: str = ""
+-    let mv: Option<Slot> = ops_get_prop(mut vm, this_val, ATOM_MESSAGE, false)
+-    if mv is .Some(ms) {
+-        if !val_is_undef(ms) {
+-            let t: Option<str> = bi_core_to_text(mut vm, ms)
+-            if t is .Some(text) { msg = text }
+-        }
+-    }
+-    if name.len() == 0u64 { return val_str(str_intern(mut vm.strs, msg)) }
+-    if msg.len() == 0u64 { return val_str(str_intern(mut vm.strs, name)) }
+-    match vm_str_alloc_checked(mut vm, "${name}: ${msg}") { .Some(id) => val_str(id), .None => SLOT_UNDEF }
++    let name: u32 = str_intern(mut vm.strs, "Error")
++    let given: Slot = if ops_get_prop(mut vm, this_val, ATOM_NAME, false) is .Some(v) { v } else { return SLOT_UNDEF }
++    if !val_is_undef(given) { name = if ops_to_string(mut vm, given) is .Some(v) { v } else { return SLOT_UNDEF } }
++    let mark: u64 = vm.stack.len()
++    vm.stack.push(val_str(name))
++    let said: Option<Slot> = ops_get_prop(mut vm, this_val, ATOM_MESSAGE, false)
++    let text: Option<u32> = if said is .Some(v) { if val_is_undef(v) { .Some(ATOM_EMPTY) } else { ops_to_string(mut vm, v) } } else { .None }
++    vm.stack.truncate(mark)
++    let message: u32 = if text is .Some(v) { v } else { return SLOT_UNDEF }
++    if str_len_utf16(vm.strs, name) == 0u64 { return val_str(message) }
++    if str_len_utf16(vm.strs, message) == 0u64 { return val_str(name) }
++    let units: Vec<u16> = str_to_utf16(vm.strs, name)
++    units.push(58u16)
++    units.push(32u16)
++    for u in str_to_utf16(vm.strs, message) { units.push(u) }
++    match vm_str_utf16_checked(mut vm, move units) { .Some(id) => val_str(id), .None => SLOT_UNDEF }
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/src/builtin/json.blood b/src/builtin/json.blood
+index 2c411cc..077601c 100644
+--- a/src/builtin/json.blood
++++ b/src/builtin/json.blood
+@@ -8,6 +8,9 @@ priv const BI_JSON_ID_STRINGIFY: u32 = 461u32
+ /// exhaust the native stack.
+ priv const MAX_JSON_DEPTH: u32 = 1000u32
+ 
++/// How many nested containers take the host stack of one re-entry.
++priv const BI_JSON_LEVELS: u32 = 8u32
++
+ // -- JSON.parse ---------------------------------------------------------------------------
+ 
+ /// A cursor over the UTF-16 units of a JSON document; ok turns false on the first error.
+@@ -1594,7 +1597,7 @@ priv fn bi_json_snap_val(mut vm: Vm, u: Vec<u16>, mut pos: u64, depth: u32, mut
+             while pos < u.len() && bi_json_u_ws(u[pos]) { pos += 1u64 }
+             let k_opt: Option<u32> = bi_json_snap_str(mut vm, u, mut pos)
+             let kid_raw: u32 = match k_opt { .Some(v) => v, .None => return .None }
+-            let kid: u32 = str_intern(mut vm.strs, str_get_utf8(vm.strs, kid_raw))
++            let kid: u32 = str_intern_id(mut vm.strs, kid_raw)
+             while pos < u.len() && bi_json_u_ws(u[pos]) { pos += 1u64 }
+             if pos >= u.len() || u[pos] != 0x3au16 { return .None }
+             pos += 1u64
+@@ -1744,7 +1747,28 @@ priv fn bi_json_snap_str(mut vm: Vm, u: Vec<u16>, mut pos: u64) -> Option<u32> {
+ }
+ 
+ /// JSON.parse's reviver walk: children first, then the callback on `(key, value, context)`.
+-priv fn bi_json_internalize(mut vm: Vm, holder: Slot, key: u32, reviver: Slot, snap_idx: i32, snaps: Vec<BiJsonSnap>) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++///
++/// The reviver may parse again, so every `BI_JSON_LEVELS` levels count as one re-entry.
++priv fn bi_json_internalize(mut vm: Vm, holder: Slot, key: u32, reviver: Slot, snap_idx: i32, snaps: Vec<BiJsonSnap>, depth: u32) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    if depth % BI_JSON_LEVELS != BI_JSON_LEVELS - 1u32 { return bi_json_internalize_at(mut vm, holder, key, reviver, snap_idx, snaps, depth) }
++    if !bi_json_enter(mut vm) { return .None }
++    let out: Option<Slot> = bi_json_internalize_at(mut vm, holder, key, reviver, snap_idx, snaps, depth)
++    vm.native_depth -= 1u32
++    out
++}
++
++/// Counts nested data as one re-entry, or throws when the host stack would run short.
++priv fn bi_json_enter(mut vm: Vm) -> bool {
++    if vm_too_deep(vm) {
++        vm_throw_range(mut vm, "Maximum call stack size exceeded")
++        return false
++    }
++    vm.native_depth += 1u32
++    true
++}
++
++/// One level of `bi_json_internalize`.
++priv fn bi_json_internalize_at(mut vm: Vm, holder: Slot, key: u32, reviver: Slot, snap_idx: i32, snaps: Vec<BiJsonSnap>, depth: u32) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+     let got: Option<Slot> = bi_json_get(mut vm, holder, key)
+     let value: Slot = match got { .Some(v) => v, .None => return .None }
+     let ctx_oid: u32 = heap_alloc_obj(mut vm.heap, KIND_ORDINARY, vm.protos.object_proto.to_i32(), 0u32)
+@@ -1775,7 +1799,7 @@ priv fn bi_json_internalize(mut vm: Vm, holder: Slot, key: u32, reviver: Slot, s
+                     let csnap: i32 = if snap_idx >= 0i32 && snap_idx.to_u64() < snaps.len() && snaps[snap_idx.to_u64()].is_array && i < snaps[snap_idx.to_u64()].child_snaps.len() {
+                         snaps[snap_idx.to_u64()].child_snaps[i]
+                     } else { -1i32 }
+-                    let child: Option<Slot> = bi_json_internalize(mut vm, value, ik, reviver, csnap, snaps)
++                    let child: Option<Slot> = bi_json_internalize(mut vm, value, ik, reviver, csnap, snaps, depth + 1u32)
+                     let cv: Slot = match child { .Some(v) => v, .None => return .None }
+                     if val_is_undef(cv) {
+                         bi_json_delete(mut vm, value, ik)
+@@ -1798,7 +1822,7 @@ priv fn bi_json_internalize(mut vm: Vm, holder: Slot, key: u32, reviver: Slot, s
+                             ci += 1u64
+                         }
+                     }
+-                    let child: Option<Slot> = bi_json_internalize(mut vm, value, k.key, reviver, csnap, snaps)
++                    let child: Option<Slot> = bi_json_internalize(mut vm, value, k.key, reviver, csnap, snaps, depth + 1u32)
+                     let cv: Slot = match child { .Some(v) => v, .None => return .None }
+                     if val_is_undef(cv) {
+                         bi_json_delete(mut vm, value, k.key)
+@@ -2317,8 +2341,18 @@ priv fn bi_json_resolve_member(mut vm: Vm, mut st: BiJsonEmitState, v: Slot, key
+     .Some(v)
+ }
+ 
+-/// Writes one already-prepared value at depth.
++/// Writes one already-prepared value at depth. A `toJSON` or getter inside may serialize again, so
++/// every `BI_JSON_LEVELS` levels count as one re-entry.
+ priv fn bi_json_write(mut vm: Vm, mut st: BiJsonEmitState, value: Slot, depth: u32) -> Option<bool> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    if depth % BI_JSON_LEVELS != BI_JSON_LEVELS - 1u32 { return bi_json_write_at(mut vm, mut st, value, depth) }
++    if !bi_json_enter(mut vm) { return .None }
++    let out: Option<bool> = bi_json_write_at(mut vm, mut st, value, depth)
++    vm.native_depth -= 1u32
++    out
++}
++
++/// One level of `bi_json_write`.
++priv fn bi_json_write_at(mut vm: Vm, mut st: BiJsonEmitState, value: Slot, depth: u32) -> Option<bool> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+     if depth > st.max_depth {
+         let text: str = val_f64_to_str(st.max_depth.to_f64())
+         bi_json_raise_range(mut vm, st.raise, "Value exceeds the maximum depth of $text.")
+@@ -2542,6 +2576,15 @@ priv fn bi_json_pack_key_prefix(xs: [u8]) -> (u64, u8) {
+ /// `.false` means the write failed: the reason was raised, or `raise` is off and the whole
+ /// document must be dropped, exactly as a `.None` from `bi_json_write` means it.
+ priv fn bi_json_write_fast(mut vm: Vm, mut st: BiJsonEmitState, value: Slot, depth: u32) -> bool needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    if depth % BI_JSON_LEVELS != BI_JSON_LEVELS - 1u32 { return bi_json_write_fast_at(mut vm, mut st, value, depth) }
++    if !bi_json_enter(mut vm) { return false }
++    let out: bool = bi_json_write_fast_at(mut vm, mut st, value, depth)
++    vm.native_depth -= 1u32
++    out
++}
++
++/// One level of `bi_json_write_fast`.
++priv fn bi_json_write_fast_at(mut vm: Vm, mut st: BiJsonEmitState, value: Slot, depth: u32) -> bool needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+     if depth > st.max_depth {
+         let text: str = val_f64_to_str(st.max_depth.to_f64())
+         bi_json_raise_range(mut vm, st.raise, "Value exceeds the maximum depth of $text.")
+@@ -2887,6 +2930,8 @@ priv fn bi_json_stringify_slot(mut vm: Vm, val: Slot, max_depth: u32) -> Option<
+ /// The property list of an array replacer: string and number entries, first occurrence kept.
+ priv fn bi_json_property_list(mut vm: Vm, replacer: Slot) -> Vec<u32> {
+     let out: Vec<u32> = Vec.new<u32>()
++    let seen: Set<u32> = Set.new<u32>()
++    let odd: Vec<u32> = []
+     if !val_is_obj(replacer) { return out }
+     let id: u32 = val_as_id(replacer)
+     let n: u64 = bi_str_array_len(vm, id)
+@@ -2929,13 +2974,8 @@ priv fn bi_json_property_list(mut vm: Vm, replacer: Slot) -> Vec<u32> {
+             }
+         }
+         if has {
+-            let dup: bool = false
+-            let j: u64 = 0u64
+-            while j < out.len() {
+-                if str_eq(vm.strs, out[j], key) { dup = true }
+-                j = j + 1u64
+-            }
+-            if !dup { out.push(key) }
++            key = str_intern_id(mut vm.strs, key)
++            if !iter_seen_before(vm, mut seen, mut odd, key) { out.push(key) }
+         }
+         i = i + 1u64
+     }
+@@ -3009,7 +3049,7 @@ priv fn bi_json_m_parse(mut vm: Vm, args: Vec<Slot>) -> Slot needs { ps.Host, ps
+     let proto: i32 = vm.protos.object_proto.to_i32()
+     let holder: u32 = heap_alloc_obj(mut vm.heap, KIND_ORDINARY, proto, 0u32)
+     obj_define_prop(mut vm.heap, holder, ATOM_EMPTY, false, snap_val, PROP_DEFAULT)
+-    let out: Option<Slot> = bi_json_internalize(mut vm, val_obj(holder), ATOM_EMPTY, reviver, root_snap, snaps)
++    let out: Option<Slot> = bi_json_internalize(mut vm, val_obj(holder), ATOM_EMPTY, reviver, root_snap, snaps, 0u32)
+     match out { .Some(v) => v, .None => SLOT_UNDEF }
+ }
+ 
+diff --git a/src/vm/iter.blood b/src/vm/iter.blood
+index d3c8fd0..0c5ea92 100644
+--- a/src/vm/iter.blood
++++ b/src/vm/iter.blood
+@@ -180,7 +180,7 @@ priv fn iter_array_push(mut vm: Vm, oid: u32, v: Slot) -> bool {
+     iter_charge_growth(mut vm, HEAP_ELEMENT_BYTES)
+ }
+ 
+-/// The length of an array's element list.
++/// The length of a dense array's element list.
+ priv fn iter_array_len(vm: Vm, oid: u32) -> u64 {
+     let idx: u64 = vm.heap.objs[oid.to_u64()].payload.to_u64()
+     vm.heap.arrays[idx].len()
+@@ -428,12 +428,7 @@ priv fn iter_get_ctx(mut vm: Vm, iterable: Slot, ctx: u32) -> Option<Slot> needs
+         let id: u32 = val_as_id(iterable)
+         if id.to_u64() < vm.heap.objs.len() && vm.heap.objs[id.to_u64()].alive {
+             let kind: u8 = vm.heap.objs[id.to_u64()].kind
+-            if kind == KIND_ARGUMENTS && obj_get_own(vm.heap, id, SYM_ITERATOR, true) is .None {
+-                let it: u32 = heap_alloc_iter(mut vm.heap, vm.protos.iter_proto.to_i32(), ITER_ARRAY, iterable)
+-                let p: u64 = iter_payload(vm, it)
+-                vm.heap.iters[p].sub_kind = 0u8
+-                return .Some(val_obj(it))
+-            }
++            if kind == KIND_ARGUMENTS && obj_get_own(vm.heap, id, SYM_ITERATOR, true) is .None { return iter_arguments(mut vm, id) }
+             if kind == KIND_ARRAY || kind == KIND_MAP || kind == KIND_SET || kind == KIND_TYPED_VIEW {
+                 let method: Option<Slot> = ops_get_prop(mut vm, iterable, SYM_ITERATOR, true)
+                 if method is .None { return .None }
+@@ -917,7 +912,8 @@ priv fn iter_for_in_keys(mut vm: Vm, obj: Slot) -> Slot needs { ps.Host, ps.Secr
+     let root_mark: u64 = vm.stack.len()
+     vm.stack.push(val_obj(it))
+     vm.stack.push(val_obj(root))
+-    let seen: Vec<u32> = Vec.new<u32>()
++    let seen: Set<u32> = Set.new<u32>()
++    let odd: Vec<u32> = Vec.new<u32>()
+     let out: Vec<u32> = Vec.new<u32>()
+     let id: u32 = root
+     let depth: u64 = 0u64
+@@ -930,8 +926,7 @@ priv fn iter_for_in_keys(mut vm: Vm, obj: Slot) -> Slot needs { ps.Host, ps.Secr
+         }
+         for k in keys {
+             if k.is_sym { continue }
+-            if iter_seen_has(vm, seen, k.key) { continue }
+-            seen.push(k.key)
++            if iter_seen_before(vm, mut seen, mut odd, k.key) { continue }
+             out.push(k.key)
+         }
+         depth += 1u64
+@@ -948,13 +943,18 @@ priv fn iter_for_in_keys(mut vm: Vm, obj: Slot) -> Slot needs { ps.Host, ps.Secr
+     val_obj(it)
+ }
+ 
+-/// Whether `seen` already holds `key` (compared as text, so a lone surrogate key still matches).
+-priv fn iter_seen_has(vm: Vm, seen: Vec<u32>, key: u32) -> bool {
+-    let i: u64 = 0u64
+-    while i < seen.len() {
+-        if str_eq(vm.strs, seen[i], key) { return true }
+-        i += 1u64
++/// Whether `key` was noted before, noting it otherwise. An interned key has one id; one with a lone
++/// surrogate is never interned, so those few are kept apart and compared as text.
++priv fn iter_seen_before(vm: Vm, mut seen: Set<u32>, mut odd: Vec<u32>, key: u32) -> bool {
++    if str_is_well_formed(vm.strs, key) {
++        if seen.contains(key) { return true }
++        seen.insert(key)
++        return false
++    }
++    for k in odd {
++        if str_eq(vm.strs, k, key) { return true }
+     }
++    odd.push(key)
+     false
+ }
+ 
+@@ -1017,6 +1017,23 @@ priv fn iter_array_iter_intact(vm: Vm, arr: Slot) -> bool {
+     false
+ }
+ 
++/// An iterator over an `arguments` object: over the values it holds now, one for each own key.
++priv fn iter_arguments(mut vm: Vm, id: u32) -> Option<Slot> needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
++    let copy: u32 = heap_alloc_array(mut vm.heap, vm.protos.array_proto.to_i32())
++    let root: u64 = vm.stack.len()
++    vm.stack.push(val_obj(copy))
++    for k in ops_own_keys_full(mut vm, id, false, false) {
++        let got: Option<Slot> = ops_get_prop(mut vm, val_obj(id), k.key, k.is_sym)
++        if got is .None {
++            vm.stack.truncate(root)
++            return .None
++        }
++        if got is .Some(v) { ops_dense_push(mut vm, copy, v) }
++    }
++    vm.stack.truncate(root)
++    .Some(val_obj(heap_alloc_iter(mut vm.heap, vm.protos.iter_proto.to_i32(), ITER_ARRAY, val_obj(copy))))
++}
++
+ priv fn iter_is_plain_cursor(vm: Vm, oid: u32) -> bool {
+     if oid.to_u64() >= vm.heap.objs.len() { return false }
+     if !vm.heap.objs[oid.to_u64()].alive { return false }
+@@ -1026,7 +1043,6 @@ priv fn iter_is_plain_cursor(vm: Vm, oid: u32) -> bool {
+     let k: u8 = vm.heap.iters[p].kind
+     if k == ITER_HELPER || k == ITER_ASYNC_FROM_SYNC || k == ITER_CUSTOM || k == ITER_LABEL { return false }
+     if k == ITER_KEYS { return true }
+-    if k == ITER_ARRAY && val_is_obj(vm.heap.iters[p].target) && ops_obj_kind(vm, val_as_id(vm.heap.iters[p].target)) == KIND_ARGUMENTS { return true }
+     if obj_get_own(vm.heap, oid, ATOM_NEXT, false) is .Some(_) { return false }
+     iter_proto_next_intact(vm)
+ }
+@@ -1078,20 +1094,6 @@ priv fn iter_step_array(mut vm: Vm, p: u64) -> Option<(Slot, bool)> needs { ps.H
+     }
+     let oid: u32 = val_as_id(target)
+     let i: u64 = vm.heap.iters[p].index
+-    if ops_obj_kind(vm, oid) == KIND_ARGUMENTS {
+-        let akeys: Vec<PropKey> = ops_own_keys_full(mut vm, oid, false, false)
+-        if i >= akeys.len() {
+-            vm.heap.iters[p].done = true
+-            return .Some((SLOT_UNDEF, true))
+-        }
+-        vm.heap.iters[p].index = i + 1u64
+-        let ak: PropKey = akeys[i]
+-        let got: Option<Slot> = ops_get_prop(mut vm, target, ak.key, ak.is_sym)
+-        if got is .None { return .None }
+-        let v_arg: Slot = if got is .Some(x) { x } else { SLOT_UNDEF }
+-        let out_arg: Slot = iter_yield_item(mut vm, vm.heap.iters[p].sub_kind, val_num(i.to_f64()), v_arg)
+-        return .Some((out_arg, false))
+-    }
+     let sparse: bool = (vm.heap.objs[oid.to_u64()].flags & OBJ_SPARSE) != 0u8
+     let n: u64 = if sparse { ops_arr_len(vm, oid) } else { iter_array_len(vm, oid) }
+     if i >= n {
+@@ -2410,7 +2412,7 @@ priv fn iter_gen_step_kind(mut vm: Vm, gen_obj_id: u32, req_kind: u8, arg: Slot)
+         is_base: true,
+         stack_drop: 0u32,
+     })
+-    if vm.native_depth >= VM_MAX_NATIVE_DEPTH {
++    if vm_too_deep(vm) {
+         if vm.frames.len() > fbase { vm.frames.truncate(fbase) }
+         if vm.handlers.len() > hbase { vm.handlers.truncate(hbase) }
+         vm.stack.truncate(base)
+diff --git a/src/vm/ops.blood b/src/vm/ops.blood
+index 191258b..5b44fc9 100644
+--- a/src/vm/ops.blood
++++ b/src/vm/ops.blood
+@@ -34,7 +34,9 @@ priv const OPS_MAX_ARRAY_INDEX: u64 = 4_294_967_294u64
+ 
+ /// A dense array whose next write is this far past its end becomes sparse instead of allocating the
+ /// hole range, so `a[50_000_000] = 1` stays cheap.
+-priv const OPS_SPARSE_GAP: u64 = 1_024u64
++/// The longest array kept as a dense element list, holes and all; `maxArrayLength` lowers it. Only an
++/// array past this turns sparse, so every length a program can build with a method stays dense.
++priv const OPS_DENSE_MAX: u64 = 1_048_576u64
+ 
+ /// How deep the structural cycle check walks before giving up: a value nested deeper than this is
+ /// treated as not containing the container, which matches the reference's depth-bounded copy.
+@@ -264,18 +266,37 @@ priv fn ops_dense_read(vm: Vm, id: u32, idx: u64) -> Option<Slot> {
+     .Some(s)
+ }
+ 
++/// The longest array this VM keeps dense.
++@inline
++priv fn ops_dense_cap(vm: Vm) -> u64 {
++    if vm.limits.max_array_length < OPS_DENSE_MAX { vm.limits.max_array_length } else { OPS_DENSE_MAX }
++}
++
++/// Fills an element list with holes up to `want`, charging what it adds. `.false` once the heap
++/// limit stops the program.
++priv fn ops_dense_fill(mut vm: Vm, store: u64, want: u64) -> bool {
++    let n: u64 = vm.heap.arrays[store].len()
++    if want <= n { return true }
++    if vm.limits.has_max_heap_bytes && gc_meter_charge(mut vm.meter, (want - n) * HEAP_ELEMENT_BYTES) {
++        if !vm_check_heap_limit(mut vm) { return false }
++    }
++    vm.heap.arrays[store].reserve(want - n)
++    let i: u64 = n
++    while i < want {
++        vm.heap.arrays[store].push(SLOT_UNINIT)
++        i += 1u64
++    }
++    true
++}
++
+ /// Writes element `idx` of a dense array or arguments object, leaving holes before it.
+ priv fn ops_dense_write(mut vm: Vm, id: u32, idx: u64, val: Slot) -> bool {
+     let store: u64 = ops_elem_store(vm, id)
+     if store >= vm.heap.arrays.len() { return false }
+     let n: u64 = vm.heap.arrays[store].len()
+     if idx >= n {
+-        if idx - n > OPS_SPARSE_GAP { return false }
+-        let i: u64 = n
+-        while i < idx {
+-            vm.heap.arrays[store].push(SLOT_UNINIT)
+-            i += 1u64
+-        }
++        if idx >= ops_dense_cap(vm) { return false }
++        if !ops_dense_fill(mut vm, store, idx) { return false }
+         vm.heap.arrays[store].push(val)
+         return true
+     }
+@@ -317,12 +338,7 @@ priv fn ops_dense_set_len(mut vm: Vm, id: u32, want: u64) -> bool {
+         vm.heap.arrays[store].truncate(want)
+         return true
+     }
+-    let i: u64 = n
+-    while i < want {
+-        vm.heap.arrays[store].push(SLOT_UNINIT)
+-        i += 1u64
+-    }
+-    true
++    ops_dense_fill(mut vm, store, want)
+ }
+ 
+ /// Rewrites a dense array as a sparse one: every present element becomes an own property named by
+@@ -1840,12 +1856,7 @@ priv fn ops_set_exotic(mut vm: Vm, id: u32, kind: u8, recv: Slot, key: u32, is_s
+             if want_opt is .None { return OPS_SET_BAD }
+             let want: u64 = if want_opt is .Some(x) { x } else { 0u64 }
+             let len: u64 = ops_arr_len(vm, id)
+-            // Growing an array adds indices, which a sealed or merely non-extensible array refuses.
+-            if want > len && (vm.heap.objs[id.to_u64()].flags & (OBJ_SEALED | OBJ_NON_EXTENSIBLE)) != 0u8 {
+-                ops_throw_readonly(mut vm, key, is_sym)
+-                return OPS_SET_BAD
+-            }
+-            let now_sparse: bool = sparse || (want > len && want - len > OPS_SPARSE_GAP)
++            let now_sparse: bool = sparse || (want > len && want > ops_dense_cap(vm))
+             if now_sparse && !sparse {
+                 if !ops_arr_make_sparse(mut vm, id) { return OPS_SET_BAD }
+             }
+@@ -1874,7 +1885,7 @@ priv fn ops_set_exotic(mut vm: Vm, id: u32, kind: u8, recv: Slot, key: u32, is_s
+                 if val_is_obj(val) {
+                     if ops_check_cycle(mut vm, recv, val, "Array assignment result") { return OPS_SET_BAD }
+                 }
+-                let now_sparse: bool = sparse || (idx >= len && idx - len > OPS_SPARSE_GAP)
++                let now_sparse: bool = sparse || (idx >= len && idx >= ops_dense_cap(vm))
+                 if now_sparse && !sparse {
+                     if !ops_arr_make_sparse(mut vm, id) { return OPS_SET_BAD }
+                 }
+@@ -1914,10 +1925,11 @@ priv fn ops_set_exotic(mut vm: Vm, id: u32, kind: u8, recv: Slot, key: u32, is_s
+             if view is .Some(v) {
+                 if v.elem_kind != ELEM_DATA_VIEW {
+                     let at: Option<u32> = str_parse_array_index(vm.strs, key)
+-                    if at is .Some(x) {
+-                        if x.to_u64() >= v.elem_len { return OPS_SET_OK }
+-                        if !bi_typed_set_elem(mut vm, id, x.to_u64(), val) { return OPS_SET_BAD }
+-                        return OPS_SET_OK
++                    // A number that is no index of this array names nothing: the value converts, and is dropped.
++                    let place: Option<u64> = if at is .Some(x) { .Some(x.to_u64()) } else if ops_is_number_name(vm, key) { .Some(std.u64.MAX) } else { .None }
++                    if place is .Some(x) {
++                        let _: bool = bi_typed_set_elem(mut vm, id, x, val)
++                        return if vm.has_exception { OPS_SET_BAD } else { OPS_SET_OK }
+                     }
+                 }
+             }
+@@ -2577,8 +2589,8 @@ priv fn ops_own_keys_full(mut vm: Vm, obj_id: u32, include_non_enum: bool, inclu
+         let p: Prop = vm.heap.objs[obj_id.to_u64()].props[i]
+         if !p.is_sym {
+             let at: Option<u32> = str_parse_array_index(vm.strs, p.key)
+-            if at is .Some(x) {
+-                if !idxs.contains(x) { idxs.push(x) }
++            if at is .Some(x) && (include_non_enum || (p.flags & PROP_ENUM) != 0u8) {
++                idxs.push(x)
+             }
+         }
+         i += 1u64
+@@ -2590,6 +2602,8 @@ priv fn ops_own_keys_full(mut vm: Vm, obj_id: u32, include_non_enum: bool, inclu
+     vm.stack.push(val_obj(obj_id))
+     let j: u64 = 0u64
+     while j < idxs.len() {
++        // Sorted, so an index held both as an element and as a property sits next to itself.
++        if j > 0u64 && idxs[j] == idxs[j - 1u64] { j += 1u64; continue }
+         if (j & 255u64) == 255u64 && vm.limits.has_max_heap_bytes {
+             vm_gc_if_needed(mut vm)
+             if vm.has_fatal {
+@@ -2976,8 +2990,10 @@ priv fn ops_instanceof(mut vm: Vm, lhs: Slot, rhs: Slot) -> Option<bool> needs {
+     if !val_is_obj(lhs) { return .Some(false) }
+     if ops_obj_kind(vm, val_as_id(lhs)) == KIND_NAMESPACE { return .Some(false) }
+     let wanted: i32 = val_as_id(proto).to_i32()
+-    let at: i32 = val_as_id(lhs).to_i32()
+-    let mut_at: i32 = at
++    // An object is no instance of the function whose prototype it is: the chain starts above it.
++    let first: u32 = val_as_id(lhs)
++    if !ops_obj_live(vm, first) { return .Some(false) }
++    let mut_at: i32 = vm.heap.objs[first.to_u64()].proto
+     while mut_at >= 0i32 {
+         if mut_at == wanted { return .Some(true) }
+         let cid: u32 = mut_at.to_u32()
+@@ -3978,4 +3994,13 @@ priv fn ops_value_to_json(mut vm: Vm, s: Slot, max_depth: u32) -> Result<str, Di
+     if !wrote { out.push_str("null") }
+     let text: str = out.to_str() ?? "null"
+     .Ok(text)
+-}
+\ No newline at end of file
++}
++/// Whether a property key is the text of a number, or "-0". A typed array keeps no property of such a name.
++fn ops_is_number_name(vm: Vm, key: u32) -> bool {
++    let first: u16 = str_code_unit_at(vm.strs, key, 0u64) ?? 0u16
++    let digit: bool = first >= 48u16 && first <= 57u16
++    // A digit, a minus sign, or the start of "Infinity" or "NaN".
++    if !digit && first != 45u16 && first != 73u16 && first != 78u16 { return false }
++    let text: str = str_get_utf8(vm.strs, key)
++    text == "-0" || val_f64_to_str(val_str_to_f64(text)) == text
++}
