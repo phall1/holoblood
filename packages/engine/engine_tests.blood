@@ -197,3 +197,21 @@ test "kernels generate, broadcast and refuse" {
         assert evaluated(.Clamp, [[0.0], [2.0], [1.0]], 1).is_none()
     }
 }
+
+test "a table sorts what it is given once, and the last of a name counts" {
+    let items: Vec<u64> = [1, 2, 3, 4, 5]
+    let t = Table.of(["b", "a", "c", "a", "b"], items.clone())
+    assert t.names == ["a", "b", "c"] && t.items == [4, 5, 3]
+    assert Table.of(["a", "b", "c", "d", "e"], items.clone()).items == items
+}
+
+test "a patch adds, replaces and removes many nodes at once" {
+    provide { std.sys.Host } {
+        let e = loaded("{\"version\":1,\"size\":1,\"nodes\":{\"a\":{\"op\":\"u\"},\"b\":{\"op\":\"u\"},\"c\":{\"op\":\"index\"},\"d\":{\"op\":\"time\"}},\"outputs\":{\"o\":\"c\"}}")?
+        let at = definitions(e)?
+        let expect = "\"z\":null,\"q\":null"
+        for id in ["b", "d", "a", "c"] { expect = "$expect,\"$id\":\"${at.str_of(id) ?? ""}\"" }
+        let _ = e.patch(val.parse("{\"expect\":{$expect},\"nodes\":{\"a\":null,\"z\":{\"op\":\"u\"},\"q\":null,\"d\":null,\"c\":{\"op\":\"u\"},\"b\":null}}")?)?
+        assert e.export()? == "{\"version\":1,\"size\":1,\"nodes\":{\"c\":{\"op\":\"u\"},\"z\":{\"op\":\"u\"}},\"outputs\":{\"o\":\"c\"}}"
+    }
+}
