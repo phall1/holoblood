@@ -1,0 +1,117 @@
+/// One view's expressions as program nodes.
+namespace compose
+
+priv struct Graph {
+    nodes: engine.Table<val.Value> = engine.Table {}
+    /// Node IDs of fields already loaded, plain and scaled.
+    fields: Map<str, str> = Map.new()
+    scaled: Map<str, str> = Map.new()
+    bytes: u64 = 0
+}
+
+priv fn Graph.push(mut g: Graph, move node: val.Value) -> str fails { val.Fail } {
+    g.bytes += node.encode().len()
+    if g.nodes.len() >= 512 || g.bytes > 1_048_576 { fail refused("view exceeds .holo limits") }
+    let id = "n${g.nodes.len()}"
+    let _ = g.nodes.put(id.clone(), move node)
+    id
+}
+
+priv fn Graph.field(mut g: Graph, rows: Vec<engine.Table<val.Value>>, key: str, unit: bool) -> str fails { val.Fail } {
+    let known = if unit { g.scaled.lookup(key) } else { g.fields.lookup(key) }
+    if known is .Some(id) { return id }
+    let values: Vec<f64> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        values.push(try { numeric(rows[i], key)? } catch { val.Fail { message } => fail refused("row $i: $message") })
+    }
+    if unit { rescale(mut values) }
+    let id = g.push(val.object([("op", val.str("data")), ("values", val.nums(values))]))?
+    if unit { g.scaled.insert(key.clone(), id.clone()) } else { g.fields.insert(key.clone(), id.clone()) }
+    id
+}
+
+/// Onto [-1, 1], or all zero when nothing varies.
+priv fn rescale(mut values: Vec<f64>) {
+    let (low, high) = (values[0], values[0])
+    for x in values {
+        low = low.min(x)
+        high = high.max(x)
+    }
+    for i in 0..values.len() {
+        values[i] = if low == high { 0.0 } else { 2.0 * ((values[i] - low) / (high - low)) - 1.0 }
+    }
+}
+
+priv fn Graph.expr(mut g: Graph, rows: Vec<engine.Table<val.Value>>, v: val.Value) -> str fails { val.Fail } {
+    match v {
+        .Str(key) => g.field(rows, key, false)?
+        .List(args) => g.operation(rows, args)?
+        .Null | .Bool(_) | .Object(_) => fail refused("expected a field, number or [op,...args]")
+        _ => g.push(val.object([("op", val.str("const")), ("value", v.clone())]))?
+    }
+}
+
+priv fn Graph.operation(mut g: Graph, rows: Vec<engine.Table<val.Value>>, expr: Vec<val.Value>) -> str fails { val.Fail } {
+    let .Some(op) = first_text(expr) else { fail refused("expected operator") }
+    if op == "unit" {
+        if expr.len() == 2 { if expr[1].as_str() is .Some(key) { return g.field(rows, key.to_owned(), true)? } }
+        fail refused("unit expects a field name")
+    }
+    if expr.len() > 4 { fail refused("operators accept up to three arguments") }
+    let args: Vec<str> = []
+    for i in 1..expr.len() { args.push(g.expr(rows, expr[i])?) }
+    g.push(val.object([("op", val.str(op)), ("args", val.strs(args))]))?
+}
+
+priv fn first_text(items: Vec<val.Value>) -> Option<str> {
+    if items.is_empty() { return .None }
+    match items[0] { .Str(s) => .Some(s.clone()), _ => .None }
+}
+
+priv fn call(name: str, move args: Vec<val.Value>) -> val.Value {
+    let items: Vec<val.Value> = [val.str(name)]
+    for a in move args { items.push(move a) }
+    .List(move items)
+}
+
+priv fn globe(rows: Vec<engine.Table<val.Value>>, lon: str, lat: str) -> [val.Value; 3] fails { val.Fail } {
+    for i in 0..rows.len() {
+        if !(numeric(rows[i], lon)?.abs() <= 180.0) || !(numeric(rows[i], lat)?.abs() <= 90.0) {
+            fail refused("row $i: invalid geographic coordinates")
+        }
+    }
+    let radians = 3.141592653589793 / 180.0
+    let a = call("mul", [val.str(lon), val.num(radians)])
+    let b = call("mul", [val.str(lat), val.num(radians)])
+    [
+        call("mul", [call("cos", [b.clone()]), call("sin", [a.clone()])])
+        call("sin", [b.clone()])
+        call("mul", [call("cos", [b]), call("cos", [a])])
+    ]
+}
+
+priv fn coordinates(rows: Vec<engine.Table<val.Value>>, view: View) -> [val.Value; 3] fails { val.Fail } {
+    if view.globe is .Some(pair) { if view.xyz.is_none() { return globe(rows, pair[0], pair[1])? } }
+    if view.xyz is .Some(xyz) { if view.globe.is_none() { return xyz.clone() } }
+    fail refused("provide exactly one of globe or xyz")
+}
+
+priv fn program(rows: Vec<engine.Table<val.Value>>, view: View) -> str fails { val.Fail } {
+    if world.blank(view.name) || view.axes.len() > 3 { fail refused("expected a name and up to three axes") }
+    let coords = coordinates(rows, view)?
+    let g = Graph {}
+    let outputs: engine.Table<str> = engine.Table {}
+    let _ = outputs.put("x", g.expr(rows, coords[0])?)
+    let _ = outputs.put("y", g.expr(rows, coords[1])?)
+    let _ = outputs.put("z", g.expr(rows, coords[2])?)
+    if view.radius is .Some(v) { let _ = outputs.put("radius", g.expr(rows, v)?) }
+    if view.tone is .Some(v) { let _ = outputs.put("tone", g.expr(rows, v)?) }
+    let bound = val.Fields {}
+    for i in 0..outputs.len() { bound.push(outputs.names[i], val.str(outputs.items[i])) }
+    let Graph { nodes: made, .. } = g
+    let engine.Table { names, items } = made
+    val.object([
+        ("version", val.uint(1)), ("size", val.uint(rows.len())),
+        ("nodes", .Object(val.Fields { keys: names, items })), ("outputs", .Object(move bound)),
+    ]).encode()
+}

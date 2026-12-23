@@ -13,17 +13,13 @@ pub fn Engine.patch(mut e: Engine, edit: val.Value) -> Receipt fails { val.Fail 
     for i in 0..changes.len() {
         let name = changes.keys[i].clone()
         if !expected.find(name).is_some() { fail val.Fail { message: "missing expected address for $name" } }
-        if changes.items[i].is_null() { drop_node(mut nodes, name) } else { nodes.set(name, changes.items[i].clone()) }
+        if changes.items[i].is_null() {
+            // The last node takes the gap, which decides which of two bad nodes is reported.
+            let _ = nodes.swap_remove(name)
+        } else { nodes.set(name, changes.items[i].clone()) }
     }
     program.set("nodes", .Object(move nodes))
     e.load_str(program.encode())?
-}
-
-/// The last node takes the gap, which decides which of two bad nodes is reported.
-priv fn drop_node(mut nodes: val.Fields, name: str) {
-    let .Some(i) = nodes.find(name) else { return }
-    let _ = try nodes.keys.swap_remove(i)
-    let _ = try nodes.items.swap_remove(i)
 }
 
 priv fn Engine.check_addresses(e: Engine, expected: val.Fields) fails { val.Fail } {

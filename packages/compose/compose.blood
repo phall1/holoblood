@@ -1,0 +1,94 @@
+/// Compile record projections to ordinary portable HoloRune programs.
+namespace compose
+
+pub struct Package { priv payload: val.Value, priv report: val.Value }
+
+pub fn guide() -> val.Value {
+    let text = r##"{"cli":"holo compose RECIPE.json [--data ROWS.json] [-o interactive.html]. Without -o: validate only. Use - for stdin. Every supplied field is included in the offline page.","example":{"title":"Depth","source":"USGS snapshot","id":"id","label":"place","metric":"mag","clock":"time","rows":[{"id":"one","place":"Japan","lon":142,"lat":38,"depth":20,"mag":5,"time":0}],"views":[{"name":"Earth","globe":["lon","lat"]},{"name":"Section","xyz":[["unit","lon"],["neg",["unit","depth"]],0],"axes":["longitude","depth"]}]},"fields":"1..16384 flat JSON records. Unique nonempty string id field; label string. Optional metric numeric filter and clock numeric playback field. Optional links [[id,id]]. For math only, replace rows, id and label with count (1..16384); provides index and u fields.","views":"1..8 named views. globe [lonField,latField] in degrees OR xyz [expr,expr,expr] centered around +/-1. Optional axes strings, radius in pixels [1,14], tone [0,1].","expression":"Number, numeric field name, [\"unit\",field] scaled to [-1,1], or prefix [op,...args] using .holo math, [\"index\"], [\"u\"], [\"time\"] (playhead 0..1). Scalars broadcast. Programs follow artifact limits."}"##
+    (try val.parse(text)).ok() ?? .Null
+}
+
+/// Samples the start, middle and end of playback.
+priv fn sampled(program: str) -> val.Value needs { engine.Math } fails { val.Fail } {
+    let e = engine.Engine.new()
+    let receipt = e.load_str(program)?
+    for t in [0.0f64, 0.5, 1.0] {
+        e.sample(t, engine.Table {}, false)?
+        let names = e.output_names()
+        for i in 0..names.len() { check_range(names[i], e.output_at(i), t)? }
+    }
+    val.object([("receipt", receipt.to_value()), ("outputs", e.summary())])
+}
+
+priv fn check_range(key: str, values: [f64], time: f64) fails { val.Fail } {
+    let (low, high, shown): (f64, f64, str) = match key {
+        "tone" => (0.0, 1.0, "0.0..=1.0")
+        "radius" => (1.0, 14.0, "1.0..=14.0")
+        _ => (-10000.0, 10000.0, "-10000.0..=10000.0")
+    }
+    if values.any({ x => !(x >= low && x <= high) }) {
+        let at = if time == 0.0 { "0" } else if time == 1.0 { "1" } else { "0.5" }
+        fail refused("$key outside $shown at time $at")
+    }
+}
+
+/// `count` stands for that many numbered records.
+priv fn expand(move input: val.Value) -> val.Value fails { val.Fail } {
+    let .Some(f) = input.take_fields() else { fail refused("expected recipe object") }
+    if f.swap_remove("count") is .Some(value) {
+        let .Some(count) = value.as_u64() else { fail refused("count must be an integer") }
+        if count < 1 || count > 16384 { fail refused("count must be in 1..16384") }
+        for key in ["rows", "id", "label"] {
+            if f.find(key).is_some() { fail refused("count replaces rows, id and label") }
+        }
+        let last = std.num.max(count - 1, 1).to_f64()
+        let rows = val.list()
+        for i in 0..count {
+            rows.push(val.object([("id", val.str("Sample $i")), ("index", val.uint(i)), ("u", val.num(i.to_f64() / last))]))
+        }
+        f.push("rows", rows)
+        f.push("id", val.str("id"))
+        f.push("label", val.str("id"))
+    }
+    .Object(move f)
+}
+
+pub fn compile(move input: val.Value) -> Package needs { engine.Math } fails { val.Fail } {
+    let spec = read_recipe(expand(move input)?)?
+    let edges = edges_of(spec)?
+    let programs = val.list()
+    let views: engine.Table<val.Value> = engine.Table {}
+    for view in spec.views {
+        let (made, summary) = try {
+            let made = program(spec.rows, view)?
+            let summary = sampled(made)?
+            (made, summary)
+        } catch { val.Fail { message } => fail refused("view ${engine.quoted(view.name)}: $message") }
+        if !views.put(view.name.clone(), move summary) { fail refused("duplicate view name") }
+        programs.push(val.str(made))
+    }
+    let pairs = val.list()
+    for e in edges { pairs.push(.List([val.uint(e[0]), val.uint(e[1])])) }
+    let engine.Table { names, items } = views
+    let report = val.object([
+        ("rows", val.uint(spec.rows.len())), ("links", val.uint(edges.len())), ("views", .Object(val.Fields { keys: names, items })),
+    ])
+    Package { payload: val.object([("spec", recipe_value(spec)), ("edges", pairs), ("programs", programs)]), report }
+}
+
+pub fn Package.report(p: Package) -> val.Value { p.report.clone() }
+
+/// All untrusted strings travel as base64 data, never as executable source.
+pub fn Package.html(p: Package) -> str {
+    let (before, after) = split_page()
+    let payload = std.enc.base64_str(p.payload.encode(), .Standard)
+    std.text.join([
+        before, "<script type=\"module\">\n", BINDINGS, "\n", STAGE, "\n", HOST, "\nboot(\"", payload, "\",\"", WASM_BASE64, "\",",
+        LAND, ").catch(showFailure);\n</script>", after,
+    ], "")
+}
+
+priv fn split_page() -> (str, str) {
+    let parts = PAGE.split("<!--HOLO-->")
+    (parts[0].clone(), parts[1].clone())
+}
