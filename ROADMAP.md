@@ -52,7 +52,8 @@ Three quarters of the wgpu build is its WebGL2 fallback. Edit loops tied.
 - **Reconsider** if one Blood codebase can draw textured Earth, density and
   particles natively and on the web, or if its wasm overtakes this player.
 - **Engine finding:** specialised loops and reused buffers ran the numeric
-  core 3 to 20 times faster in Rust. `engine/` hasn't been changed yet. Its
+  core 3 to 20 times faster in Rust. The prototype is
+  on branch `engine-tuned`; it changes the engine's API and isn't merged. Its
   native and wasm math also differ in the last bits; the `libm` crate made
   them identical, at some cost to native trigonometry.
 
