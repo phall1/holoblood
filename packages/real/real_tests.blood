@@ -1,0 +1,16 @@
+namespace real
+
+test "trigonometry has the system's bits" {
+    // Values from the Rust build on macOS.
+    assert sin(2.399963229728653) == 0.6754902942615238
+    assert cos(0.0) == 1.0 && cbrt(27.0) == 3.0 && hypot(3.0, 4.0) == 5.0 && atan2(1.0, 0.0) == asin(1.0)
+    assert degrees(radians(90.0)) == 90.0 && sin32(0.0) == 0.0 && cos32(0.0) == 1.0
+}
+
+test "vectors follow glam" {
+    let a = vec3(3.0, 0.0, 4.0)
+    assert a.length() == 5.0 && a.clamp_length(1.0).length() == 1.0 && a.clamp_length(9.0) == a
+    assert vec3(1.0, 0.0, 0.0).cross(vec3(0.0, 1.0, 0.0)) == vec3(0.0, 0.0, 1.0)
+    assert Vec3 {}.try_normalize().is_none()
+    assert vec3(0.0, 2.0, 0.0).lerp(vec3(2.0, 2.0, 0.0), 0.5) == vec3(1.0, 2.0, 0.0)
+}

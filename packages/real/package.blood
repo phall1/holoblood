@@ -1,0 +1,9 @@
+/// `real`: double-precision vectors, and the system's own trigonometry. Blood's `std` rounds
+/// about a fifth of all sines differently, which would change stored coordinates.
+Package {
+    name: "real"
+    ffi: Ffi {
+        symbols: ["sin", "cos", "asin", "atan2", "hypot", "cbrt", "sinf", "cosf", "holo_*"]
+        common: Link { libs: ["m"] }
+    }
+}

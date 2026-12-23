@@ -113,3 +113,18 @@ test "synthetic points repeat, stay in bounds and are counted once" {
     for n in bins { left += n.to_u64() }
     assert left == 0
 }
+
+priv fn said(text: str) -> str { try { let _ = triple_of(val.parse(text)?)?; "" } catch { val.Fail { message } => message } }
+
+test "requests are refused in serde's words" {
+    assert said("[1,2,3,4]") == "invalid length 4, expected fewer elements in array"
+    assert said("[1,2]") == "invalid length 2, expected an array of length 3"
+    assert said("[1,\"a\",3,4]") == "invalid type: string \"a\", expected f32"
+    assert said("3") == "invalid type: integer `3`, expected an array of length 3"
+    let short = try { require(val.parse("[1]")?, "Request", ["a", "b"], ["a"], [])?; "" } catch { val.Fail { message } => message }
+    assert short == "invalid length 1, expected struct Request with 2 elements"
+    let missing = try { require(val.parse("{}")?, "Request", ["a", "b"], ["a"], [])?; "" } catch { val.Fail { message } => message }
+    assert missing == "missing field `a`"
+    let negative = try { let _ = count_from(val.int(-1))?; "" } catch { val.Fail { message } => message }
+    assert negative == "invalid value: integer `-1`, expected usize"
+}
