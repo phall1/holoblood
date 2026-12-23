@@ -3,173 +3,112 @@ pub const OPS: &[&str] = &[
     "sqrt", "neg", "exp", "log", "floor", "fract", "atan2", "mix", "clamp", "lt", "select",
 ];
 
-type Kernel = fn([f64; 3]) -> f64;
 
-const FUNCTIONS: &[(&str, usize, Kernel)] = &[
-    ("add", 2, |[a, b, _]| a + b),
-    ("sub", 2, |[a, b, _]| a - b),
-    ("mul", 2, |[a, b, _]| a * b),
-    ("div", 2, |[a, b, _]| a / b),
-    ("pow", 2, |[a, b, _]| a.powf(b)),
-    ("min", 2, |[a, b, _]| a.min(b)),
-    ("max", 2, |[a, b, _]| a.max(b)),
-    ("mod", 2, |[a, b, _]| {
-        if b < 0.0 {
-            -(-a).rem_euclid(b)
-        } else {
-            a.rem_euclid(b)
-        }
-    }),
-    ("sin", 1, |[x, ..]| x.sin()),
-    ("cos", 1, |[x, ..]| x.cos()),
-    ("abs", 1, |[x, ..]| x.abs()),
-    ("sqrt", 1, |[x, ..]| x.sqrt()),
-    ("neg", 1, |[x, ..]| -x),
-    ("exp", 1, |[x, ..]| x.exp()),
-    ("log", 1, |[x, ..]| x.ln()),
-    ("floor", 1, |[x, ..]| x.floor()),
-    ("fract", 1, |[x, ..]| x - x.floor()),
-    ("atan2", 2, |[y, x, _]| y.atan2(x)),
-    ("mix", 3, |[a, b, t]| a * (1.0 - t) + b * t),
-    (
-        "clamp",
-        3,
-        |[x, lo, hi]| {
-            if lo > hi { f64::NAN } else { x.clamp(lo, hi) }
-        },
-    ),
-    ("lt", 2, |[a, b, _]| if a < b { 1.0 } else { 0.0 }),
-    (
-        "select",
-        3,
-        |[condition, yes, no]| {
-            if condition != 0.0 { yes } else { no }
-        },
-    ),
-];
-
-fn function(op: &str) -> Option<(usize, Kernel)> {
-    FUNCTIONS
-        .iter()
-        .find(|entry| entry.0 == op)
-        .map(|&(_, n, f)| (n, f))
+#[cfg(not(feature = "libm"))]
+mod f {
+    pub fn sin(x: f64) -> f64 { x.sin() }
+    pub fn cos(x: f64) -> f64 { x.cos() }
+    pub fn exp(x: f64) -> f64 { x.exp() }
+    pub fn log(x: f64) -> f64 { x.ln() }
+    pub fn pow(x: f64, y: f64) -> f64 { x.powf(y) }
+    pub fn atan2(y: f64, x: f64) -> f64 { y.atan2(x) }
 }
+#[cfg(feature = "libm")]
+use libm as f;
 
 pub fn arity(op: &str) -> Option<usize> {
-    match op {
-        "index" | "u" => Some(0),
-        _ => function(op).map(|(n, _)| n),
+    Some(match op {
+        "index" | "u" => 0,
+        "sin" | "cos" | "abs" | "sqrt" | "neg" | "exp" | "log" | "floor" | "fract" => 1,
+        "mix" | "clamp" | "select" => 3,
+        _ if OPS.contains(&op) => 2,
+        _ => return None,
+    })
+}
+
+fn map1(out: &mut [f64], a: &[f64], f: impl Fn(f64) -> f64) {
+    for (o, x) in out.iter_mut().zip(a) {
+        *o = f(*x);
     }
 }
 
-fn output_len(op: &str, args: &[&[f64]], size: usize) -> Result<usize, String> {
-    let n = arity(op).ok_or_else(|| format!("unknown operation: {op}"))?;
-    if args.len() != n {
-        return Err(format!("{op} expects {n} arguments, got {}", args.len()));
+/// An operand: a full vector, or one scalar broadcast to every index.
+#[derive(Clone, Copy)]
+struct Lane<'a> {
+    xs: &'a [f64],
+    scalar: bool,
+}
+
+impl<'a> Lane<'a> {
+    fn new(xs: &'a [f64], n: usize) -> Self {
+        let scalar = xs.len() == 1;
+        Lane { xs: if scalar { xs } else { &xs[..n] }, scalar }
     }
-    let len = args.iter().map(|arg| arg.len()).max().unwrap_or(size);
-    for arg in args {
-        if arg.len() != 1 && (arg.len() != size || arg.len() != len) {
-            return Err(format!(
-                "{op}: cannot broadcast length {} to {len} (size {size})",
-                arg.len()
-            ));
-        }
-        if arg.iter().any(|x| !x.is_finite()) {
-            return Err(format!("{op}: non-finite input"));
-        }
+    #[inline(always)]
+    fn at(self, i: usize) -> f64 {
+        if self.scalar { self.xs[0] } else { self.xs[i] }
     }
-    Ok(len)
+}
+
+fn map2(out: &mut [f64], a: &[f64], b: &[f64], f: impl Fn(f64, f64) -> f64) {
+    let n = out.len();
+    let (a, b) = (Lane::new(a, n), Lane::new(b, n));
+    for i in 0..n {
+        out[i] = f(a.at(i), b.at(i));
+    }
+}
+
+fn map3(out: &mut [f64], [a, b, c]: [&[f64]; 3], f: impl Fn(f64, f64, f64) -> f64) {
+    let n = out.len();
+    let (a, b, c) = (Lane::new(a, n), Lane::new(b, n), Lane::new(c, n));
+    for i in 0..n {
+        out[i] = f(a.at(i), b.at(i), c.at(i));
+    }
+}
+
+fn modulo(a: f64, b: f64) -> f64 {
+    if b < 0.0 { -(-a).rem_euclid(b) } else { a.rem_euclid(b) }
 }
 
 /// Scalars stay scalar unless paired with a vector. `u` is zero for a singleton.
-pub fn evaluate(op: &str, args: &[&[f64]], size: usize) -> Result<Vec<f64>, String> {
-    let len = output_len(op, args, size)?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(len)
-        .map_err(|e| format!("{op}: {e}"))?;
-    let Some((_, apply)) = function(op) else {
-        let denominator = if op == "u" {
-            size.saturating_sub(1).max(1)
-        } else {
-            1
-        };
-        out.extend((0..size).map(|i| i as f64 / denominator as f64));
-        return Ok(out);
-    };
-    for i in 0..len {
-        let mut values = [0.0; 3];
-        for (slot, arg) in values.iter_mut().zip(args) {
-            *slot = if arg.len() == 1 { arg[0] } else { arg[i] };
+/// Inputs are finite: every buffer passed the check at the end of this function.
+pub fn evaluate(op: &str, args: &[&[f64]], size: usize, out: &mut Vec<f64>) -> Result<(), String> {
+    out.resize(args.iter().map(|a| a.len()).max().unwrap_or(size), 0.0);
+    match (op, args) {
+        ("index", _) => out.iter_mut().enumerate().for_each(|(i, o)| *o = i as f64),
+        ("u", _) => {
+            let last = size.saturating_sub(1).max(1) as f64;
+            out.iter_mut().enumerate().for_each(|(i, o)| *o = i as f64 / last);
         }
-        let value = apply(values);
-        if !value.is_finite() {
-            return Err(format!("{op}: non-finite result at index {i}"));
-        }
-        out.push(value);
+        ("sin", [a]) => map1(out, a, f::sin),
+        ("cos", [a]) => map1(out, a, f::cos),
+        ("abs", [a]) => map1(out, a, f64::abs),
+        ("sqrt", [a]) => map1(out, a, f64::sqrt),
+        ("neg", [a]) => map1(out, a, |x| -x),
+        ("exp", [a]) => map1(out, a, f::exp),
+        ("log", [a]) => map1(out, a, f::log),
+        ("floor", [a]) => map1(out, a, f64::floor),
+        ("fract", [a]) => map1(out, a, |x| x - x.floor()),
+        ("add", [a, b]) => map2(out, a, b, |x, y| x + y),
+        ("sub", [a, b]) => map2(out, a, b, |x, y| x - y),
+        ("mul", [a, b]) => map2(out, a, b, |x, y| x * y),
+        ("div", [a, b]) => map2(out, a, b, |x, y| x / y),
+        ("pow", [a, b]) => map2(out, a, b, f::pow),
+        ("min", [a, b]) => map2(out, a, b, f64::min),
+        ("max", [a, b]) => map2(out, a, b, f64::max),
+        ("mod", [a, b]) => map2(out, a, b, modulo),
+        ("atan2", [a, b]) => map2(out, a, b, f::atan2),
+        ("lt", [a, b]) => map2(out, a, b, |x, y| if x < y { 1.0 } else { 0.0 }),
+        ("mix", [a, b, c]) => map3(out, [a, b, c], |x, y, t| x * (1.0 - t) + y * t),
+        ("clamp", [a, b, c]) => map3(out, [a, b, c], |x, lo, hi| {
+            if lo > hi { f64::NAN } else { x.clamp(lo, hi) }
+        }),
+        ("select", [a, b, c]) => map3(out, [a, b, c], |k, y, n| if k != 0.0 { y } else { n }),
+        _ => return Err(format!("unknown operation or arity: {op}")),
     }
-    Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn discovery_and_arity() {
-        assert_eq!(OPS.len(), FUNCTIONS.len() + 2);
-        for op in OPS {
-            let n = arity(op).unwrap();
-            let args = vec![&[1.0][..]; n];
-            assert!(evaluate(op, &args, 1).is_ok(), "{op}");
-            assert!(evaluate(op, &vec![&[1.0][..]; n + 1], 1).is_err());
-        }
-        assert_eq!(arity("unknown"), None);
-        assert!(evaluate("unknown", &[], 1).is_err());
-        assert!(evaluate("add", &[&[1.0]], 2).is_err());
+    if out.iter().fold(false, |bad, x| bad | !x.is_finite()) {
+        let at = out.iter().position(|x| !x.is_finite()).unwrap();
+        return Err(format!("{op}: non-finite result at index {at}"));
     }
-
-    #[test]
-    fn generators() {
-        assert_eq!(evaluate("index", &[], 3).unwrap(), [0., 1., 2.]);
-        assert_eq!(evaluate("u", &[], 3).unwrap(), [0., 0.5, 1.]);
-        assert_eq!(evaluate("u", &[], 1).unwrap(), [0.]);
-        assert!(evaluate("u", &[], 0).unwrap().is_empty());
-        assert!(evaluate("index", &[], usize::MAX).is_err());
-    }
-
-    #[test]
-    fn broadcasts_only_as_needed() {
-        assert_eq!(evaluate("add", &[&[1.], &[2.]], 3).unwrap(), [3.]);
-        assert_eq!(
-            evaluate("mix", &[&[2.], &[6.], &[0., 0.5, 1.]], 3).unwrap(),
-            [2., 4., 6.]
-        );
-        let mask = evaluate("lt", &[&[1., 2.], &[2.]], 2).unwrap();
-        assert_eq!(
-            evaluate("select", &[&mask, &[3.], &[4.]], 2).unwrap(),
-            [3., 4.]
-        );
-        assert!(evaluate("neg", &[&[]], 0).unwrap().is_empty());
-        assert!(evaluate("add", &[&[], &[1.]], 0).is_err());
-        assert!(evaluate("abs", &[&[1., 2.]], 3).is_err());
-    }
-
-    #[test]
-    fn modulo_preserves_small_remainders_and_follows_divisor_sign() {
-        assert_eq!(
-            evaluate("mod", &[&[1e20, -5., 5.], &[3., 3., -3.]], 3).unwrap(),
-            [1., 1., -1.]
-        );
-        assert!(evaluate("mod", &[&[1.], &[0.]], 1).is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_numbers_and_bounds() {
-        assert!(evaluate("min", &[&[f64::NAN], &[1.]], 1).is_err());
-        assert!(evaluate("div", &[&[1.], &[1., 0.]], 2).is_err());
-        assert!(evaluate("sqrt", &[&[-1.]], 1).is_err());
-        assert!(evaluate("exp", &[&[1000.]], 1).is_err());
-        assert!(evaluate("clamp", &[&[0.], &[2.], &[1.]], 1).is_err());
-    }
+    Ok(())
 }

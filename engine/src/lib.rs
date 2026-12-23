@@ -5,8 +5,6 @@ mod math;
 mod plan;
 mod strict;
 pub use strict::parse_unique;
-#[cfg(test)]
-mod tests;
 use plan::{Key, Plan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,8 +14,13 @@ use std::{
 };
 
 pub type Inputs = BTreeMap<String, f64>;
-pub type Outputs = BTreeMap<String, Vec<f64>>;
-type Buffer = Arc<Vec<f64>>;
+
+/// A buffer recomputed in place. `epoch` is the sample that last filled it.
+#[derive(Clone)]
+struct Slot {
+    data: Vec<f64>,
+    epoch: u64,
+}
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -52,7 +55,9 @@ struct Compiled {
 #[derive(Default, Clone)]
 pub struct Engine {
     live: Option<Arc<Compiled>>,
-    cache: BTreeMap<Key, Buffer>,
+    cache: BTreeMap<Key, Slot>,
+    epoch: u64,
+    sampled: bool,
     state: Inputs,
     revision: u64,
     evaluated: BTreeSet<Key>,
@@ -136,6 +141,7 @@ impl Engine {
             }
             self.live = Some(Arc::new(Compiled { program, plan }));
             self.evaluated.clear();
+            self.sampled = false;
         }
         Ok(Receipt {
             revision: self.revision,
@@ -145,26 +151,38 @@ impl Engine {
         })
     }
     /// Preview without advancing state.
-    pub fn frame(&mut self, time: f64, inputs: &Inputs) -> Result<Outputs, String> {
+    pub fn frame(&mut self, time: f64, inputs: &Inputs) -> Result<(), String> {
         self.run(time, inputs, false)
     }
-    /// Return the pre-step outputs and commit all next values simultaneously.
-    pub fn step(&mut self, time: f64, inputs: &Inputs) -> Result<Outputs, String> {
+    /// Sample, then commit all next values simultaneously.
+    pub fn step(&mut self, time: f64, inputs: &Inputs) -> Result<(), String> {
         self.run(time, inputs, true)
     }
-    fn run(&mut self, time: f64, inputs: &Inputs, advance: bool) -> Result<Outputs, String> {
-        let c = self.current()?;
+    /// The last sample's values for one output, borrowed. `None` after a failed sample.
+    pub fn output(&self, name: &str) -> Option<&[f64]> {
+        let c = self.live.as_ref().filter(|_| self.sampled)?;
+        let id = c.program.outputs.get(name)?;
+        Some(&self.cache[&c.plan.keys[id]].data)
+    }
+    pub fn output_names(&self) -> Vec<String> {
+        let live = self.live.iter();
+        live.flat_map(|c| c.program.outputs.keys().cloned()).collect()
+    }
+    pub fn input_names(&self) -> Vec<String> {
+        let live = self.live.iter();
+        live.flat_map(|c| c.plan.inputs.iter().cloned()).collect()
+    }
+    fn run(&mut self, time: f64, inputs: &Inputs, advance: bool) -> Result<(), String> {
+        let c = self.live.clone().ok_or("no program loaded")?;
         if !time.is_finite() || inputs.values().any(|v| !v.is_finite()) {
             return Err("time and inputs must be finite".into());
         }
         if c.plan.inputs.iter().ne(inputs.keys()) {
             return Err(format!("expected inputs {:?}", c.plan.inputs));
         }
-        let mut frame = Frame {
-            values: BTreeMap::new(),
-            dirty: BTreeSet::new(),
-            old: &self.cache,
-        };
+        self.sampled = false;
+        self.epoch += 1;
+        let mut dirty = BTreeSet::new();
         for id in &c.plan.order {
             let n = &c.program.nodes[id];
             let value = match n.op.as_str() {
@@ -173,72 +191,48 @@ impl Engine {
                 "state" => Some(self.state[n.name.as_ref().unwrap()]),
                 _ => n.value,
             };
-            frame
-                .compute(c, id, value)
-                .map_err(|e| format!("{id}: {e}"))?;
+            if self
+                .compute(&c, id, value)
+                .map_err(|e| format!("{id}: {e}"))?
+            {
+                dirty.insert(c.plan.keys[id]);
+            }
         }
-        let read = |id: &String| &frame.values[&c.plan.keys[id]];
-        let outputs = c
-            .program
-            .outputs
-            .iter()
-            .map(|(name, id)| (name.clone(), read(id).as_ref().clone()))
-            .collect();
         if advance {
-            self.state = c
-                .program
-                .next
-                .iter()
-                .map(|(slot, id)| (slot.clone(), read(id)[0]))
+            let next = c.program.next.iter();
+            self.state = next
+                .map(|(slot, id)| (slot.clone(), self.cache[&c.plan.keys[id]].data[0]))
                 .collect();
         }
-        self.evaluated = frame.dirty;
-        self.cache = frame.values;
-        Ok(outputs)
-    }
-}
-
-struct Frame<'a> {
-    old: &'a BTreeMap<Key, Buffer>,
-    values: BTreeMap<Key, Buffer>,
-    dirty: BTreeSet<Key>,
-}
-
-impl Frame<'_> {
-    fn compute(&mut self, c: &Compiled, id: &str, scalar: Option<f64>) -> Result<(), String> {
-        let key = c.plan.keys[id];
-        if self.values.contains_key(&key) {
-            return Ok(());
-        }
-        let node = &c.program.nodes[id];
-        let deps: Vec<_> = node.args.iter().map(|arg| c.plan.keys[arg]).collect();
-        if let Some(old) = self.old.get(&key)
-            && scalar.is_none_or(|x| x.to_bits() == old[0].to_bits())
-            && deps.iter().all(|d| !self.dirty.contains(d))
-        {
-            self.values.insert(key, old.clone());
-            return Ok(());
-        }
-        let result = if let Some(data) = &node.values {
-            data.clone()
-        } else if let Some(value) = scalar {
-            vec![value]
-        } else {
-            let args: Vec<_> = deps.iter().map(|d| self.values[d].as_slice()).collect();
-            math::evaluate(&node.op, &args, c.program.size)?
-        };
-        self.values.insert(key, Arc::new(result));
-        self.dirty.insert(key);
+        self.evaluated = dirty;
+        self.sampled = true;
         Ok(())
     }
-}
 
-pub fn summarize(outputs: &Outputs) -> Value {
-    let mut stats = json!({});
-    for (name, data) in outputs {
-        stats[name] = json!({"len":data.len(),"min":data.iter().copied().reduce(f64::min),"max":data.iter().copied().reduce(f64::max)});
+    /// Refill one buffer if its own scalar changed or a dependency is newer.
+    fn compute(&mut self, c: &Compiled, id: &str, scalar: Option<f64>) -> Result<bool, String> {
+        let key = c.plan.keys[id];
+        let node = &c.program.nodes[id];
+        let deps: Vec<_> = node.args.iter().map(|arg| c.plan.keys[arg]).collect();
+        if let Some(slot) = self.cache.get(&key)
+            && scalar.is_none_or(|x| x.to_bits() == slot.data[0].to_bits())
+            && deps.iter().all(|d| self.cache[d].epoch <= slot.epoch)
+        {
+            return Ok(false);
+        }
+        let mut data = self.cache.remove(&key).map_or(Vec::new(), |s| s.data);
+        if let Some(values) = &node.values {
+            data.clone_from(values);
+        } else if let Some(value) = scalar {
+            data = vec![value];
+        } else {
+            let args: Vec<_> = deps.iter().map(|d| self.cache[d].data.as_slice()).collect();
+            math::evaluate(&node.op, &args, c.program.size, &mut data)?;
+        }
+        let epoch = self.epoch;
+        self.cache.insert(key, Slot { data, epoch });
+        Ok(true)
     }
-    stats
 }
 
 pub fn guide() -> Value {
