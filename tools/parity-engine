@@ -167,8 +167,8 @@ for source in ["[1]", "5", '{"a":"x"}', '{"a":null}', '{"a":[1]}', '{ "a" : {"b"
     try:
         said = json.loads(a.stderr)["error"]
     except ValueError:
-        said = a.stderr
-    if a.returncode == 0 or b.returncode == 0 or said not in b.stderr:
+        said = a.stderr.split("\n\n")[0]  # the rest is each parser's own usage text
+    if a.returncode == 0 or a.returncode != b.returncode or said != b.stderr.split("\n\n")[0]:
         failures.append(source)
         print("DIFFERS inputs", source, a.stderr, b.stderr)
 

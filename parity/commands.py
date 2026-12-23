@@ -147,6 +147,7 @@ def evidence_steps():
         step("run", "--maritime", data, stdin='{"dry_run":true,"steps":[{"op":"query","input":{"kind":"node","limit":2}}]}'), step("run", "--maritime", "nowhere", stdin='{"steps":[{"op":"view","input":"graph"}]}'),
         step("run", "--stream", "--maritime", data, stdin='{"steps":[{"op":"view","input":"atlas"}]}\n{"steps":[{"op":"view","input":"graph"}]}'), step("export"),
         *[plan("case", r) for r in requests], step("export"), step("restore"), *[script(r) for r in requests], step("export"), step("script", stdin="world.case()"), step("inspect"),
+        step("script", stdin="world.graph('big', {data:{v:[9e15-1, 9e15, -9e15, 1e16, 2**53, 1e21, {n:-1e16}]}, observed_at: 1e16})"), step("export"),
         step("observe", "--data", data), step("observe", "--data", data, "-o", "page.html"), step("observe", "--data", data, "-o", "page.html"), step("observe", "--data", data, "--out", "off.html", "--offline", "--proximity", *paths),
         step("observe", "--data", data, *paths), step("observe", "--data", data, *paths, "--exclude", "registry"), step("observe", "--data", data, *paths, "--exclude", "registry,sanctions"), step("observe", "--data", data, *paths, "--exclude", "registry", "--exclude", "sanctions"),
         step("observe", "--data", data, "--from", vessel, "--at", "1766000000", "--known-at", "1800000000", "--include-regimes"), step("observe", "--data", data, "--from", vessel, "--at=-5"), step("observe", "--data", data, "--from", "nope"),

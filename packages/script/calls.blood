@@ -4,6 +4,7 @@ namespace script
 priv fn call(mut t: Transaction, path: str, args: [u8]) needs { real.Libm } fails { val.Fail } {
     let name: view str = path["world.".len()..]
     let given = val.parse(unshift(std.text.from_utf8_lossy(args), prologue().len()))?
+    widen(mut given, FIRST_FLOAT)
     let a = given.take_items()
     let arity = arity_of(name)
     if a.len() != arity { fail val.Fail { message: "expected $arity arguments, got ${a.len()}" } }
@@ -13,6 +14,24 @@ priv fn call(mut t: Transaction, path: str, args: [u8]) needs { real.Libm } fail
     let reply = dispatch(mut t, name, a)?
     t.reply = std.bytes.Bytes.new()
     reply.write(mut t.reply)
+}
+
+/// From here up the Rust interpreter hands the world a whole number as a float.
+const FIRST_FLOAT: i64 = 9_000_000_000_000_000
+
+/// Turns whole numbers of `limit` and more, on either side of zero, into floats.
+priv fn widen(mut v: val.Value, limit: i64) {
+    if v.is_list() {
+        let items = v.take_items()
+        for i in 0..items.len() { widen(mut items[i], limit) }
+        v = .List(move items)
+    } else if v.is_object() {
+        let f = v.take_fields() ?? val.Fields {}
+        for i in 0..f.items.len() { widen(mut f.items[i], limit) }
+        v = .Object(move f)
+    } else if v is .Uint(_) | .Int(_) && !(v.as_i64() is .Some(n) && n > -limit && n < limit) {
+        v = .Float(v.as_f64() ?? 0.0)
+    }
 }
 
 priv fn arity_of(name: str) -> u64 {
