@@ -196,6 +196,13 @@ priv fn Engine.refusal(e: Engine, i: u64, at: u64) -> val.Fail {
 
 pub fn Engine.output_names(e: Engine) -> Vec<str> { match e.program { .Some(p) => p.outputs.names.clone(), .None => [] } }
 
+pub fn Engine.output_count(e: Engine) -> u64 { e.plan.outputs.len() }
+
+/// Which output is called `name`.
+pub fn Engine.find_output(e: Engine, name: str) -> Option<u64> {
+    match e.program { .Some(p) => p.outputs.find(name), .None => .None }
+}
+
 /// Output number `i` of the last good sample.
 pub fn Engine.output_at(e: Engine, i: u64) -> [f64] { e.values(e.plan.outputs[i]) }
 
