@@ -63,7 +63,7 @@ priv fn reads_only(step: Step) -> bool {
 priv fn apply(mut w: world.World, step: Step) -> val.Value needs { std.sys.Clock, real.Libm } fails { val.Fail } {
     match step {
         .Style { request } => w.apply_style(request.clone())?
-        .Path { request } => traversal.query(w, request.clone())?
+        .Path { request } => traversal.query(w, request)?
         .Query { filter } => analysis.query(w, filter)?
         .Measure { a, b } => instruments.measure(w, a, b)?
         .Ingest { batch } => val.object([("ingested", .Uint(feed.ingest(mut w, batch)?))])

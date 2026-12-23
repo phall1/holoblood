@@ -62,7 +62,7 @@ priv fn check_track(e: Entity, track: val.Value, allowed: [str]) -> u64 fails { 
                 let time = val.need(frames[i].f64_of("time"), "expected numeric keyframe time")?
                 if !(time.abs() <= 1e13 && time > previous) { fail val.Fail { message: "key $i: times must increase within ±1e13" } }
                 previous = time
-                elements += try { check_frame(e, frames[i], allowed)? } catch { e => fail e.within("key $i") }
+                elements += try { check_frame(e, frames[i], allowed)? } catch { why => fail why.within("key $i") }
             }
             elements
         }

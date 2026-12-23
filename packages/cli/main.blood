@@ -67,9 +67,25 @@ priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std
             let (before, current) = s.comparison(name, key)?
             analysis.diff(before, current)
         }
+        .Frames { directory, times, width, height, clean } => sequence.render(s, name, sequence.Args { directory: directory.clone(), times: times.clone(), width, height, clean })?
+        .Guide => api.guide()
+        .Search { term } => search(term)
+        .Describe { topic } => match api.guide().get(topic) { .Some(v) => v.to_owned(), .None => fail val.Fail { message: "unknown topic; run holo guide" } }
         .Render { clean, file, frame } => render(s, name, file, frame, clean)?
         _ => edit(s, name, command)?
     }
+}
+
+/// The guide's topics that mention `term`.
+priv fn search(term: str) -> val.Value {
+    let needle = term.lower()
+    let found = val.Fields {}
+    if api.guide() is .Object(f) {
+        for i in 0..f.len() {
+            if f.keys[i].contains(needle) || f.items[i].encode().lower().contains(needle) { found.push(f.keys[i], f.items[i].clone()) }
+        }
+    }
+    .Object(move found)
 }
 
 priv fn render(s: store.Store, name: str, file: str, f: Frame, clean: bool) -> val.Value needs { std.sys.Fs, real.Libm, gpu.Metal } fails { val.Fail } {
