@@ -1,0 +1,388 @@
+/// Offline materialization of the documentary graph in maritime/world.js.
+namespace maritime
+
+pub const GUIDE: str = r##"Import {ais,ports,registry,sanctions} as in maritime/data/*.json.
+Each snapshot needs title, HTTP(S) source and fetched (ISO timestamp with zone).
+AIS vessels have imo, name, mmsi and points [[Unix seconds,lon,lat],...].
+Ports and AIS fixes use the unit globe. Tracks hold the latest known fix;
+documentary nodes without coordinates are graph-only. IMO checksums gate joins.
+Links follow vessel → designation → regime and vessel → company. data.edges
+records source key, reference, observed_at (retrieval) and optional since
+(effective date), in Unix seconds. Retrieval retains fractional seconds.
+Optional edge confidence stays with its evidence. Unspecified confidence stays unset.
+data.provenance retains source credits, license and changes when supplied.
+Refresh replaces the maritime subset atomically and sets time to the latest fix.
+No proximity or port calls inferred."##
+
+const OWNER: str = "maritime/v1"
+const MAX_FIXES: u64 = 500_000
+const CREDITS: [str; 5] = ["attribution", "license", "changes", "archive", "reportDate"]
+
+/// An entity whose edges and aliases are still being collected.
+struct Node { entity: world.Entity, edges: Vec<val.Value> = [], aliases: Vec<val.Value> = [] }
+
+struct Graph { ids: Vec<str> = [], nodes: Vec<Node> = [], at: Map<str, u64> = Map.new() }
+
+priv fn Graph.add(mut g: Graph, id: str, move n: Node) -> u64 {
+    let i = g.nodes.len()
+    g.at.insert(id.clone(), i)
+    g.ids.push(id.clone())
+    g.nodes.push(move n)
+    i
+}
+
+priv fn Graph.slot(g: Graph, id: str) -> Option<u64> { g.at.get_cloned(id) }
+
+/// The slot of `id`, adding `n` there if nothing has it yet.
+priv fn Graph.entry(mut g: Graph, id: str, move n: Node) -> u64 {
+    match g.slot(id) { .Some(i) => i, .None => g.add(id, move n) }
+}
+
+priv fn null_or(v: val.Value, key: str) -> val.Value { match v.get(key) { .Some(x) => x.to_owned(), .None => .Null } }
+
+priv fn text(row: val.Value, key: str) -> str fails { val.Fail } {
+    let s = (row.str_of(key) ?? "").to_owned()
+    if world.blank(s) { fail val.Fail { message: "missing $key" } }
+    s
+}
+
+priv fn confidence(row: val.Value) -> Option<f64> fails { val.Fail } {
+    let .Some(v) = row.get("confidence") else { return .None }
+    if v.is_null() { return .None }
+    let n = val.need(v.as_f64(), "expected numeric confidence")?
+    val.ensure(n >= 0.0 && n <= 1.0, "invalid confidence")?
+    .Some(n)
+}
+
+struct Source {
+    key: str
+    url: str
+    provenance: val.Value
+    fetched: f64
+    confidence: Option<f64>
+    rows: Vec<val.Value>
+}
+
+priv fn has_space(s: str) -> bool {
+    for c in s.chars() { if std.text.is_whitespace(c) { return true } }
+    false
+}
+
+priv fn source_url(doc: val.Value) -> str fails { val.Fail } {
+    let url = text(doc, "source")?
+    let mark = try { url.find("://")? } catch { NotFound => fail val.Fail { message: "expected HTTP(S) source" } }
+    let scheme = std.text.ascii_lower_str(url[..mark].clone())
+    let host = mark + 3 < url.len() && url.byte(mark + 3) != '/' && url.byte(mark + 3) != '?' && url.byte(mark + 3) != '#'
+    val.ensure((scheme == "http" || scheme == "https") && host && !has_space(url) && url.len() <= 2048, "invalid source URL")?
+    url
+}
+
+priv fn provenance(doc: val.Value) -> val.Value fails { val.Fail } {
+    let credits = val.object([("title", val.str(text(doc, "title")?))])
+    for field in CREDITS { if doc.has(field) { credits.set(field, val.str(text(doc, field)?)) } }
+    val.ensure(credits.encode().len() <= 4096, "source credits too long")?
+    credits
+}
+
+priv fn read_source(data: val.Value, key: str, field: str) -> Source fails { val.Fail } {
+    let doc = null_or(data, key)
+    let url = source_url(doc)?
+    let credits = provenance(doc)?
+    let fetched = timestamp(text(doc, "fetched")?)?
+    let sure = confidence(doc)?
+    let .Some(rows) = doc.list_of(field) else { fail val.Fail { message: "expected $key.$field array" } }
+    Source { key: key.clone(), url, provenance: move credits, fetched, confidence: sure, rows: rows.to_owned() }
+}
+
+priv fn Source.sure(s: Source, row: val.Value) -> Option<f64> fails { val.Fail } {
+    let own = confidence(row)?
+    if own.is_some() { own } else { s.confidence }
+}
+
+priv fn Source.node(s: Source, kind: str, label: str, row: val.Value) -> Node fails { val.Fail } {
+    let sure: Option<f32> = match s.sure(row)? { .Some(x) => .Some(x.to_f32()), .None => .None }
+    Node { entity: world.Entity {
+        kind: "node", label: label.clone(), source: s.url.clone(), observed_at: .Some(s.fetched), status: "observed", confidence: sure
+        data: val.object([
+            ("owner", val.str(OWNER)), ("kind", val.str(kind)), ("source", val.str(s.key)), ("fetched", val.num(s.fetched)),
+            ("provenance", s.provenance.clone()), ("graph_only", .Bool(true)), ("edges", val.list()), ("aliases", val.list()),
+        ])
+    } }
+}
+
+/// Links a node to `to`, keeping where and when the record was read.
+priv fn Source.connect(s: Source, mut from: Node, to: str, relation: str, row: val.Value) fails { val.Fail } {
+    let observed = if s.fetched == s.fetched.trunc() { val.int(s.fetched.to_i64()) } else { val.num(s.fetched) }
+    let edge = val.object([
+        ("to", val.str(to)), ("relation", val.str(relation)), ("source", val.str(s.key)),
+        ("reference", val.str(text(row, "reference")?)), ("observed_at", move observed),
+    ])
+    let date = null_or(row, "date")
+    if !date.is_null() && !(date == val.str("")) { edge.set("since", val.int(midnight(text(row, "date")?)?)) }
+    if s.sure(row)? is .Some(x) { edge.set("confidence", val.num(x)) }
+    from.entity.links.push(to.clone())
+    from.edges.push(move edge)
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+
+priv fn check_imo(imo: str) fails { val.Fail } {
+    val.ensure(imo.len() == 7 && imo.byte(0) != '0' && all_digits(imo), "invalid IMO $imo")?
+    let sum: u64 = 0
+    for i in 0..6u64 { sum += (imo.byte(i) - '0').to_u64() * (7 - i) }
+    val.ensure(sum % 10 == (imo.byte(6) - '0').to_u64(), "invalid IMO checksum $imo")?
+}
+
+/// The slot of the row's vessel; its checked IMO number is what joins the snapshots.
+priv fn ship(mut g: Graph, s: Source, row: val.Value) -> u64 fails { val.Fail } {
+    let imo = text(row, "imo")?
+    check_imo(imo)?
+    let name = text(row, "name")?
+    let i = g.entry("imo:$imo", s.node("vessel", name, row)?)
+    g.nodes[i].entity.data.set("imo", val.str(imo))
+    let alias = val.str(name)
+    if g.nodes[i].entity.label != name && !holds(g.nodes[i].aliases, alias) { g.nodes[i].aliases.push(move alias) }
+    i
+}
+
+priv fn holds(list: Vec<val.Value>, v: val.Value) -> bool {
+    for x in list { if x == v { return true } }
+    false
+}
+
+priv fn sphere(lon: f64, lat: f64) -> real.Vec3 needs { real.Libm } fails { val.Fail } {
+    val.ensure(lon.abs() <= 180.0 && lat.abs() <= 90.0, "invalid coordinates")?
+    let (x, z) = real.sin_cos(real.radians(lon))
+    let (y, r) = real.sin_cos(real.radians(lat))
+    real.vec3(r * x, y, r * z)
+}
+
+priv fn tracks(mut g: Graph, s: Source) needs { real.Libm } fails { val.Fail } {
+    let seen: Set<str> = Set.new()
+    let fixes: u64 = 0
+    for row in s.rows {
+        let id = text(row, "mmsi")?
+        let fresh = id.len() == 9 && id.byte(0) >= '2' && id.byte(0) <= '7' && all_digits(id) && !seen.contains(id)
+        val.ensure(fresh, "invalid or duplicate MMSI $id")?
+        seen.insert(id.clone())
+        let at = ship(mut g, s, row)?
+        let .Some(points) = row.list_of("points") else { fail val.Fail { message: "expected AIS points" } }
+        val.ensure(g.nodes[at].entity.kind != "track" && !points.is_empty(), "empty or duplicate track $id")?
+        fixes += points.len()
+        val.ensure(fixes <= MAX_FIXES, "too many fixes")?
+        g.nodes[at].entity.kind = "track"
+        g.nodes[at].entity.data.set("graph_only", .Bool(false))
+        g.nodes[at].entity.data.set("geo", .Bool(true))
+        g.nodes[at].entity.data.set("mmsi", val.str(id))
+        g.nodes[at].entity.data.set("type", null_or(row, "type"))
+        g.nodes[at].entity.data.set("interpolation", val.str("step"))
+        samples(mut g.nodes[at].entity, points, s.fetched)?
+    }
+}
+
+/// A number as Rust prints it, without a trailing `.0`.
+priv fn plain(x: f64) -> str {
+    let s = val.num(x).encode()
+    if s.ends_with(".0") { s[..s.len() - 2].clone() } else { s }
+}
+
+priv fn samples(mut ship: world.Entity, points: Vec<val.Value>, fetched: f64) needs { real.Libm } fails { val.Fail } {
+    let rows: Vec<val.Value> = Vec.with_capacity(points.len())
+    let breaks: Vec<val.Value> = []
+    let previous: f64 = 0.0
+    let last = real.Vec3 {}
+    for i in 0..points.len() {
+        let fix = world.f64s_from(points[i], 3)?
+        let t = fix[0]
+        if !(t == t.trunc() && t > previous && t <= fetched) { fail val.Fail { message: "invalid AIS timestamp ${plain(t)}" } }
+        let p = sphere(fix[1], fix[2])?
+        let dt = t - previous
+        let km = 12742.0176 * real.asin((p.distance(last) * 0.5).min(1.0))
+        // A long silence or an implausible speed leaves a gap instead of a drawn line.
+        if i > 0 && (dt > 1800.0 || km * 3600.0 > 60.0 * dt * 1.852) { breaks.push(val.uint(i)) }
+        rows.push(val.nums([t, p.x, p.y, p.z]))
+        previous = t
+        last = p
+    }
+    ship.observed_at = .Some(previous)
+    ship.data.set("samples", .List(move rows))
+    ship.data.set("breaks", .List(move breaks))
+}
+
+/// World IDs exclude spaces and parentheses. Escapes unsafe bytes, including the escape marker
+/// itself, so distinct regime names remain distinct.
+priv fn regime_id(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("regime:")
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '_' || c == ':' || c == '-' {
+            out.push_byte(c)
+            continue
+        }
+        out.push_byte('.')
+        out.push_byte(std.enc.hex_digit_upper((c >> 4).to_u64()))
+        out.push_byte(std.enc.hex_digit_upper((c & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+priv fn listings(mut g: Graph, s: Source) fails { val.Fail } {
+    for row in s.rows {
+        let reference = text(row, "reference")?
+        let id = "designation:$reference"
+        let regime = text(row, "regime")?
+        let target = regime_id(regime)
+        let at = ship(mut g, s, row)?
+        g.nodes[at].entity.data.set("listed", .Bool(true))
+        s.connect(mut g.nodes[at], id, "listed under", row)?
+        let entry = s.node("designation", reference, row)?
+        entry.entity.data.set("record", row.clone())
+        s.connect(mut entry, target, "regime", row)?
+        val.ensure(g.slot(id).is_none(), "repeated designation $reference")?
+        let _ = g.add(id, move entry)
+        let _ = g.entry(target, s.node("regime", regime, row)?)
+    }
+}
+
+priv fn companies(mut g: Graph, s: Source) fails { val.Fail } {
+    for row in s.rows {
+        let id = "company:${text(row, "company_id")?}"
+        let at = ship(mut g, s, row)?
+        let relation = text(row, "relation")?
+        s.connect(mut g.nodes[at], id, relation, row)?
+        let _ = g.entry(id, s.node("company", text(row, "company")?, row)?)
+    }
+}
+
+priv fn ports(mut g: Graph, s: Source) needs { real.Libm } fails { val.Fail } {
+    for row in s.rows {
+        let id = "port:${text(row, "id")?}"
+        let n = s.node("port", text(row, "name")?, row)?
+        let lon = val.need(row.f64_of("lon"), "missing longitude")?
+        let lat = val.need(row.f64_of("lat"), "missing latitude")?
+        n.entity.position = sphere(lon, lat)?.narrow()
+        n.entity.data.set("graph_only", .Bool(false))
+        n.entity.data.set("geo", .Bool(true))
+        n.entity.data.set("lon", val.num(lon))
+        n.entity.data.set("lat", val.num(lat))
+        n.entity.data.set("country", null_or(row, "country"))
+        val.ensure(g.slot(id).is_none(), "duplicate port")?
+        let _ = g.add(id, move n)
+    }
+}
+
+priv fn build(data: val.Value) -> Graph needs { real.Libm } fails { val.Fail } {
+    let g = Graph {}
+    tracks(mut g, read_source(data, "ais", "vessels")?)?
+    listings(mut g, read_source(data, "sanctions", "vessels")?)?
+    companies(mut g, read_source(data, "registry", "edges")?)?
+    ports(mut g, read_source(data, "ports", "ports")?)?
+    g
+}
+
+priv fn is_kind(n: Node, kind: str) -> bool { (n.entity.data.str_of("kind") ?? "") == kind }
+
+priv fn count(g: Graph, kind: str) -> u64 {
+    let n: u64 = 0
+    for x in g.nodes { if is_kind(x, kind) { n += 1 } }
+    n
+}
+
+priv fn earlier(a: Option<f64>, b: f64) -> Option<f64> { .Some((a ?? b).min(b)) }
+priv fn later(a: Option<f64>, b: f64) -> Option<f64> { .Some((a ?? b).max(b)) }
+
+priv fn first_time(e: world.Entity) -> f64 {
+    let .Some(rows) = e.data.list_of("samples") else { return 0.0 }
+    match rows[0].at(0) { .Some(t) => t.as_f64() ?? 0.0, .None => 0.0 }
+}
+
+priv fn report(g: Graph) -> val.Value {
+    let (tracks, fixes, interrupted, matched, listed, edges): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+    let (first, last): (Option<f64>, Option<f64>) = (.None, .None)
+    for n in g.nodes {
+        let e = n.entity
+        edges += e.links.len()
+        if e.data.is_true("listed") { listed += 1 }
+        if e.kind != "track" { continue }
+        tracks += 1
+        fixes += match e.data.list_of("samples") { .Some(rows) => rows.len(), .None => 0 }
+        first = earlier(first, first_time(e))
+        last = later(last, e.observed_at ?? 0.0)
+        if (match e.data.list_of("breaks") { .Some(b) => b.len(), .None => 0 }) > 0 { interrupted += 1 }
+        if e.data.is_true("listed") { matched += 1 }
+    }
+    val.object([
+        ("entities", val.uint(g.nodes.len())), ("edges", val.uint(edges)), ("vessels", val.uint(count(g, "vessel"))), ("tracks", val.uint(tracks)),
+        ("fixes", val.uint(fixes)), ("first", val.opt_num(first)), ("last", val.opt_num(last)), ("matched", val.uint(matched)),
+        ("interrupted", val.uint(interrupted)), ("listed", val.uint(listed)), ("ports", val.uint(count(g, "port"))),
+        ("companies", val.uint(count(g, "company"))), ("relationships", val.uint(edges - 2 * count(g, "designation"))),
+    ])
+}
+
+priv fn marker(e: world.Entity) -> (str, f32) {
+    let listed = e.data.is_true("listed")
+    match e.data.str_of("kind") ?? "" {
+        "port" => ("#bdc5c4", 1.3)
+        "designation" => ("#df8077", 2.8)
+        "company" => ("#9bc9ac", 3.0)
+        "regime" => ("#afa3c3", 4.5)
+        _ => if e.kind == "track" { if listed { ("#ff9955", 4.0) } else { ("#b0e5c5", 3.0) } }
+            else if listed { ("#e5ae7e", 2.2) } else { ("#a2afba", 2.0) }
+    }
+}
+
+/// The world without what an earlier import put there.
+priv fn others(w: world.World) -> world.Entities {
+    let kept = world.Entities {}
+    for i in 0..w.entities.len() {
+        if (w.entities.items[i].data.str_of("owner") ?? "") == OWNER { continue }
+        kept.ids.push(w.entities.ids[i].clone())
+        kept.items.push(w.entities.items[i].clone())
+    }
+    kept
+}
+
+/// Finishes a node: its edges, a place on the graph disk and a marker.
+priv fn finish(move n: Node, i: u64, count: u64) -> world.Entity needs { real.Libm } {
+    let Node { entity: e, edges, aliases } = move n
+    e.data.set("edges", .List(move edges))
+    e.data.set("aliases", .List(move aliases))
+    // Deterministic golden-angle disk, separate from geographic coordinates.
+    let r = ((i.to_f64() + 0.5) / count.to_f64()).sqrt()
+    let (y, x) = real.sin_cos(i.to_f64() * 2.399963229728653)
+    e.data.set("graph_position", val.nums([r * x, r * y, 0.0]))
+    let (color, size) = marker(e)
+    e.color = color
+    e.size = size
+    e
+}
+
+/// Replaces the maritime subset of `w`, or fails and leaves it alone.
+pub fn apply(mut w: world.World, data: val.Value) -> val.Value needs { real.Libm } fails { val.Fail } {
+    let g = build(data)?
+    let stats = report(g)
+    let next = world.World {
+        style: w.style, density: w.density.clone(), revision: w.revision, entities: others(w), camera: w.camera
+        time: stats.f64_of("last") ?? w.time, speed: w.speed, selected: w.selected.clone(), view: w.view.clone()
+    }
+    let Graph { ids, nodes, .. } = move g
+    let sorted: std.BTreeMap<str, Node> = std.BTreeMap.new()
+    while (try nodes.pop()).ok() is .Some(n) { sorted.insert(ids[nodes.len()].clone(), move n) }
+    let count = sorted.len()
+    let (names, items): (Vec<str>, Vec<world.Entity>) = ([], [])
+    while sorted.pop_first() is .Some(entry) {
+        let (id, n) = move entry
+        if next.entities.has(id) { fail val.Fail { message: "maritime ID collision: $id" } }
+        items.push(finish(move n, names.len(), count))
+        names.push(move id)
+    }
+    next.entities.extend(move names, move items)
+    if next.selected is .Some(id) && !next.entities.has(id) { next.selected = .None }
+    next.validate()?
+    w = next
+    stats
+}
