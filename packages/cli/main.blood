@@ -1,0 +1,7 @@
+/// A stand-in until the commands land: it keeps the workspace checking as one with a program.
+namespace cli
+
+pub fn main() -> u8 {
+    let s = provide { real.Libm } { scene.build(world.World {}, 64, 64) }
+    if s.truncated { 1 } else { 0 }
+}
