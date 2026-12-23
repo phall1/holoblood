@@ -45,6 +45,8 @@ pub struct Room {
     matches: Matches = Matches {}
     related: bool = false
     page: u64 = 0
+    digest: Digest = Digest {}
+    graph_digest: Digest = Digest {}
     projection: Option<Projection> = .None
     graph_projection: Option<Projection> = .None
     /// Whether the graph pane shows beside the atlas. `graph` is that pane's world.
@@ -112,7 +114,7 @@ priv fn Room.merge_world(mut r: Room, move incoming: world.World) needs { real.L
     r.cell = r.kept_cell(next)
     constrain_camera(mut next)
     let changed = r.world.selected != next.selected
-    r.world = next
+    r.set_world(move next)
     if changed { r.check_filter() }
 }
 
@@ -138,6 +140,12 @@ priv fn Room.keep_controls(mut r: Room, old: Controls, mut next: world.World) {
 priv fn known(w: world.World, move id: Option<str>) -> Option<str> {
     let keep = match id { .Some(x) => w.entities.has(x), .None => false }
     if keep { id } else { .None }
+}
+
+/// Shows another world, which can differ under the same revision.
+fn Room.set_world(mut r: Room, move w: world.World) {
+    r.world = w
+    r.digest = Digest {}
 }
 
 // Time
@@ -200,7 +208,11 @@ priv fn Room.set_active_camera(mut r: Room, c: world.Camera) {
     if r.uses_graph() { r.graph.camera = c } else { r.world.camera = c }
 }
 
-priv fn Room.orbits_globe(r: Room) -> bool { !r.graph_active && globe_camera(r.world) }
+priv fn Room.orbits_globe(mut r: Room) -> bool {
+    if r.graph_active { return false }
+    r.digest.follow(r.world)
+    r.digest.globe
+}
 
 /// Positive moves away.
 pub fn Room.zoom(mut r: Room, amount: f32) needs { real.Libm } {

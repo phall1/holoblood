@@ -1,0 +1,87 @@
+/// What every frame needs of every record, read once per revision and layout. A frame of a large
+/// world then looks at a few plain numbers for each record instead of searching its data.
+namespace room
+
+/// How a record takes part in a dense overview.
+@derive(Copy, Eq)
+enum Part { Always, Still, Moving, Never }
+
+@derive(Copy)
+struct Mark {
+    part: Part = .Never
+    geo: bool = false
+    /// Tracks, then connected nodes, win a tile.
+    rank: u32 = 0
+    /// Where a still record is.
+    at: math.Vec3 = math.Vec3.ZERO
+}
+
+pub struct Digest {
+    ready: bool = false
+    revision: u64 = 0
+    mode: str = ""
+    animated: bool = false
+    /// A dense atlas without its own Earth gets one.
+    backdrop: bool = false
+    /// The camera orbits a unit Earth.
+    globe: bool = false
+    marks: Vec<Mark> = []
+    /// Copies of the records shown so far, lent to each frame's overview and taken back.
+    pool: Vec<Option<world.Entity>> = []
+    density: Option<world.Density> = .None
+    /// The selection that `kin` and `near` describe.
+    chosen: Option<str> = .None
+    /// The selection's neighbors in either direction, by index.
+    kin: Vec<bool> = []
+    near: std.Set<str> = std.Set.new()
+}
+
+/// Reads `w` again if this describes another revision, layout or selection. Whoever replaces a
+/// world under the same revision must drop its digest.
+fn Digest.follow(mut d: Digest, w: world.World) {
+    if !d.ready || d.revision != w.revision || d.mode != w.view || d.pool.len() != w.entities.len() { d = Digest.of(w) }
+    if d.chosen == w.selected && d.kin.len() == w.entities.len() { return }
+    d.chosen = w.selected.clone()
+    d.kin = kin(w)
+    d.near = []
+    if w.selected is .Some(id) { add_neighbors(w.entities, id, mut d.near) }
+}
+
+priv fn Digest.of(w: world.World) -> Digest {
+    let backdrop = needs_backdrop(w)
+    let marks: Vec<Mark> = Vec.with_capacity(w.entities.len())
+    let pool: Vec<Option<world.Entity>> = Vec.with_capacity(w.entities.len())
+    for e in w.entities.items {
+        marks.push(Mark.of(w, e))
+        pool.push(.None)
+    }
+    Digest {
+        ready: true, revision: w.revision, mode: w.view.clone(), animated: w.is_animated(), backdrop
+        globe: w.shows_density() || backdrop || unit_globe(w), marks: move marks, pool: move pool
+    }
+}
+
+priv fn Mark.of(w: world.World, e: world.Entity) -> Mark {
+    if !(e.kind == "node" || e.kind == "track") { return Mark { part: .Always } }
+    if e.hidden || is_missing(e) { return Mark {} }
+    let track = e.kind == "track"
+    let (geo, rank) = (e.data.is_true("geo"), (if track { 2u32 } else { 0 }) + (if e.links.is_empty() { 0u32 } else { 1 }))
+    if track { return Mark { part: .Moving, geo, rank } }
+    match anchor(w, e) { .Some(at) => Mark { part: .Still, geo, rank, at }, .None => Mark {} }
+}
+
+priv fn kin(w: world.World) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(w.entities.len(), false)
+    let .Some(id) = w.selected else { return out }
+    if w.entities.get(id) is .Some(e) { for link in e.links { if w.entities.find(link) is .Some(i) { out[i] = true } } }
+    for i in 0..out.len() { if holds(w.entities.items[i].links, id) { out[i] = true } }
+    out
+}
+
+/// The record at `i` with all its links, from the pool when it was shown before.
+fn Digest.lend(mut d: Digest, w: world.World, i: u64) -> world.Entity {
+    let .Some(e) = std.mem.replace(mut d.pool[i], .None) else { return w.entities.items[i].clone() }
+    let links = w.entities.items[i].links
+    if e.links.len() != links.len() { e.links = links.clone() }
+    e
+}

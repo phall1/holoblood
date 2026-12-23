@@ -122,7 +122,7 @@ priv fn Room.timeline(r: Room) -> Option<(f32, str, str)> {
 priv fn Room.pane(mut r: Room, graph: bool, w: f32, h: f32, scale: f32) -> Pane needs { real.Libm } {
     let (pw, ph) = ((w * scale).round().max(1.0).to_u32(), (h * scale).round().max(1.0).to_u32())
     if graph { r.share_clock() }
-    let p = if graph { Projection.build(r.graph, pw, ph, scale) } else { Projection.build(r.world, pw, ph, scale) }
+    let p = if graph { Projection.follow(r.graph, mut r.graph_digest, pw, ph, scale) } else { Projection.follow(r.world, mut r.digest, pw, ph, scale) }
     let pane = Pane {
         graph, w, h, tags: if r.labels { r.tags(p, graph, w, h) } else { [] }
         hint: if r.chrome { r.hint(p, graph) } else { Option<(str, Tone)>.None }, empty: is_blank(p.scene)
@@ -145,13 +145,6 @@ priv fn Room.hint(r: Room, p: Projection, graph: bool) -> Option<(str, Tone)> {
 }
 
 /// Linked records in either direction, which are labelled first.
-priv fn Room.neighbors(r: Room, graph: bool) -> std.Set<str> {
-    let near: std.Set<str> = []
-    let .Some(id) = r.world.selected else { return near }
-    if graph && r.linked { add_neighbors(r.graph.entities, id, mut near) } else { add_neighbors(r.world.entities, id, mut near) }
-    near
-}
-
 priv fn add_neighbors(entities: world.Entities, id: str, mut near: std.Set<str>) {
     let .Some(selected) = entities.get(id) else { return }
     let left: u64 = 512
@@ -187,7 +180,7 @@ priv fn label_order(labels: Vec<scene.Label>, selected: Option<str>, near: std.S
 priv fn Room.tags(r: Room, p: Projection, graph: bool, w: f32, h: f32) -> Vec<Tag> {
     let limit = std.num.min(std.num.max((w * h / 44000.0).to_u64(), 4), 36)
     let tags: Vec<Tag> = []
-    for i in label_order(p.scene.labels, r.world.selected, r.neighbors(graph), limit) {
+    for i in label_order(p.scene.labels, r.world.selected, if graph { r.graph_digest.near } else { r.digest.near }, limit) {
         if tags.len() >= limit { break }
         let label = p.scene.labels[i]
         if place_tag(tags, label, p.scale, w, h) is .Some(at) {
