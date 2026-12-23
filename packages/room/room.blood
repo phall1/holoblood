@@ -64,7 +64,7 @@ pub fn Room.new(name: str, move w: world.World) -> Room {
 // Sessions
 
 /// Takes one read of the session. True when the window must redraw.
-pub fn Room.receive(mut r: Room, move update: Option<world.World>) -> bool {
+pub fn Room.receive(mut r: Room, move update: Option<world.World>) -> bool needs { real.Libm, std.sys.Clock } {
     let changed = r.stale != update.is_none()
     r.stale = update.is_none()
     match move update {
@@ -77,7 +77,7 @@ pub fn Room.receive(mut r: Room, move update: Option<world.World>) -> bool {
     }
 }
 
-pub fn Room.merge(mut r: Room, move next: world.World) {
+pub fn Room.merge(mut r: Room, move next: world.World) needs { real.Libm, std.sys.Clock } {
     r.transition = .None
     let linked = r.linked
     let camera = r.graph.camera
@@ -93,7 +93,7 @@ pub fn Room.merge(mut r: Room, move next: world.World) {
     }
 }
 
-priv fn Room.merge_world(mut r: Room, move incoming: world.World) {
+priv fn Room.merge_world(mut r: Room, move incoming: world.World) needs { real.Libm, std.sys.Clock } {
     let next = incoming
     constrain_camera(mut next)
     let old = std.mem.replace(mut r.remote, Controls.of(next))

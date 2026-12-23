@@ -2,14 +2,21 @@
 Package {
     name: "room"
     deps: [
+        Dep { name: "engine", allow_ffi: true }
+        Dep { name: "gpu", allow_ffi: true }
+        Dep { name: "materialize", allow_ffi: true }
         Dep { name: "math", source: .Blood }
         Dep { name: "real", allow_ffi: true }
-        Dep { name: "scene" }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "script", caps: [.Clock], allow_ffi: true }
+        Dep { name: "store", caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "val" }
         Dep { name: "world" }
     ]
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Stdio]
     /// The tests provide `real.Libm` themselves.
     ffi: Ffi { symbols: ["sin", "cos", "__sincos_stret", "__sincosf_stret"] }
 }

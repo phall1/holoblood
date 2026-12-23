@@ -38,7 +38,7 @@ pub enum Action {
 /// How far one wheel point zooms.
 const WHEEL: f32 = 0.004
 
-pub fn Room.act(mut r: Room, move a: Action) needs { real.Libm } {
+pub fn Room.act(mut r: Room, move a: Action) needs { std.sys.Clock, real.Libm } {
     r.transition = .None
     match move a {
         .Mode(view) => r.switch_view(view)

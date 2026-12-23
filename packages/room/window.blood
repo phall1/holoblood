@@ -1,0 +1,185 @@
+/// The window around the room: its frames, its textures, and the thread that watches the session.
+namespace room
+
+const WIDTH: f32 = 1280.0
+const HEIGHT: f32 = 800.0
+/// The room that the window's close, minimize and zoom buttons take from the header.
+const BUTTONS: f32 = 67.0
+/// How often the session file is looked at, and how long an idle window sleeps.
+const REFRESH_MS: u64 = 250
+const TIP_DELAY_NS: u64 = 450_000_000
+const SCALE: f32 = 2.0
+
+priv fn slot(i: u64) -> ui.ExternalSlot { ui.ExternalSlot { raw: (i + 1).to_u32() } }
+
+/// A painter for each pane, made when the pane first shows.
+priv struct Easel { painters: Vec<gpu.Painter> = [], failed: bool = false }
+
+priv fn Easel.close(mut e: Easel) needs { gpu.Metal } {
+    for p in move std.mem.replace(mut e.painters, []) { gpu.Painter.close(move p) }
+}
+
+/// Draws each pane's scene into a texture the window samples.
+priv fn Easel.paint(mut e: Easel, mut s: Screen, mut sh: ui.Window) needs { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    for i in 0..s.face.panes.len() {
+        if e.painters.len() == i { e.painters.push(gpu.Painter.new()?) }
+        let texture = if i == 1 { paint_pane(mut e.painters[i], s.room.graph_projection, s.room.graph)? } else { paint_pane(mut e.painters[i], s.room.projection, s.room.world)? }
+        if texture == 0 { continue }
+        val.ensure(sh.bind_external(slot(i), .MetalTexture, texture, false), "the window refused a picture")?
+        s.pictures[i] = ui.ImageId.external(slot(i))
+    }
+}
+
+priv fn paint_pane(mut p: gpu.Painter, projection: Option<Projection>, w: world.World) -> u64 needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    let .Some(view) = projection else { return 0 }
+    match w.density {
+        .Some(d) => p.paint(view.scene, .Some(d), view.width, view.height)?
+        .None => p.paint(view.scene, .None, view.width, view.height)?
+    }
+}
+
+/// Lays out and draws the room again for the window's present size.
+priv fn refresh(mut s: Screen, mut e: Easel, mut sh: ui.Window, mut w: ui.Scene<Action>) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } {
+    let size = w.vp()
+    let pixels = sh.pixel_size()
+    let scale = if pixels.is_empty() || size.w <= 0.0 { SCALE } else { pixels.w.to_f32() / size.w }
+    s.face = s.room.face(size.w, size.h, scale)
+    try { e.paint(mut s, mut sh)?; e.failed = false } catch { val.Fail { message } => {
+        if !e.failed { std.sys.Stdio.eprintln("Cannot draw the scene: $message") }
+        e.failed = true
+    } }
+    w.invalidate()
+}
+
+/// Steps and shows one frame if anything changed. `active` keeps the display's ticks coming.
+priv fn show(s: Screen, mut sh: ui.Window, mut w: ui.Scene<Action>, active: bool) needs { ui.WindowHost } {
+    let kind = w.step_host_with(s, mut sh, draw)
+    let _ = sh.present(mut w, kind, active || w.wants_frame())
+}
+
+/// The pointer rested on a control for long enough, or left it. True when the tip changed.
+priv struct Hover { id: ui.Id = ui.NO_KEY, since: u64 = 0 }
+
+priv fn Hover.follow(mut h: Hover, mut s: Screen, w: ui.Scene<Action>, now: u64) -> bool {
+    let id = w.hovered()
+    if id != h.id {
+        h.id = id
+        h.since = now
+        let had = s.tip_at.is_some()
+        s.tip_at = .None
+        return had
+    }
+    if id.is_none() || s.tip_at.is_some() || now - h.since < TIP_DELAY_NS { return false }
+    s.tip_at = w.rect_of(id)
+    s.tip_at.is_some()
+}
+
+/// Runs the window until it closes. Every update from `updates` is one read of the session.
+priv fn live(mut s: Screen, mut sh: ui.Window, updates: std.sync.Channel<Option<world.World>>) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } {
+    let w = ui.Scene.open<Action>(256, WIDTH, HEIGHT)
+    let easel = Easel {}
+    defer easel.close()
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let text = ui.OutlineText {}
+    let start = std.sys.Clock.now()
+    let hover = Hover {}
+    let (changed, size) = (true, w.vp())
+    loop {
+        if changed { refresh(mut s, mut easel, mut sh, mut w) }
+        show(s, mut sh, mut w, s.room.is_moving())
+        let waiting = !w.hovered().is_none() && s.tip_at.is_none()
+        let wait: u64 = if s.room.is_moving() || w.wants_frame() { 16 } else if waiting { 50 } else { REFRESH_MS }
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            sh.poll_inputs_with(wait, mut into, mut w, mut s, text, draw, note)
+        }
+        if !open { return }
+        let now = std.sys.Clock.now()
+        changed = s.settle()
+        s.typing = w.focused() == search_id()
+        if s.room.tick((now - start).to_f64() / 1e9) { changed = true }
+        while updates.try_recv() is .Ok(update) { if s.room.receive(move update) { changed = true } }
+        if w.vp() != size {
+            size = w.vp()
+            changed = true
+        }
+        if hover.follow(mut s, w, now) { w.invalidate() }
+    }
+}
+
+/// Reads the session whenever its file changes, off the window's thread: a read can wait for a
+/// writer's lock. One waiting update bounds memory even for a hidden window.
+priv fn watch(root: str, name: str, updates: std.sync.Sink<Option<world.World>>, stop: std.sync.Channel<bool>) needs { std.sys.Fs } {
+    let from = store.Store.new(root)
+    let cursor = store.Cursor {}
+    while stop.recv_timeout(REFRESH_MS * 1_000_000) is .Err(.Timeout) {
+        let update: Option<world.World> = try {
+            let .Some(w) = cursor.read(from, name)? else { continue }
+            .Some(move w)
+        } catch { val.Fail { .. } => { cursor = store.Cursor {}; .None } }
+        if updates.send(move update) is .Err(_) { return }
+    }
+}
+
+/// The room of a saved session.
+priv fn enter(root: str, name: str, linked: bool) -> Screen needs { real.Libm, std.sys.Clock, std.sys.Fs } fails { val.Fail } {
+    let r = Room.new(name, store.Store.new(root).load(name)?)
+    if linked { r.link()? }
+    Screen { room: move r, inset: BUTTONS }
+}
+
+priv fn open_live(root: str, name: str, linked: bool) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let s = enter(root, name, linked)?
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Holorune", .Dark, .Standard { min_w_pt: 920.0, min_h_pt: 600.0 })
+    val.ensure(sh.is_open(), "cannot open a window")?
+    defer sh.close()
+    let updates: std.sync.Channel<Option<world.World>> = std.sync.Channel.new(1)
+    let stop: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    scope {
+        let sink = updates.sink()
+        let reader = fork { watch(root, name, sink, stop) }
+        live(mut s, mut sh, updates)
+        stop.close()
+        updates.close()
+        reader.join_ok()
+        std.sync.Sink.release(move sink)
+    }
+    std.sync.Channel.release(move stop)
+    std.sync.Channel.release(move updates)
+}
+
+/// Opens the live viewer on a session and follows its commits until the window closes.
+pub fn run(root: str, session: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    open_live(root, session, false)?
+}
+
+/// Like `run`, with the atlas and graph side by side.
+pub fn run_linked(root: str, session: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    open_live(root, session, true)?
+}
+
+/// Draws `s` offscreen into a PNG, at the session's stored time.
+priv fn picture(mut s: Screen, file: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Holorune", .Dark, .Headless {})
+    val.ensure(sh.is_open(), "cannot draw without a GPU")?
+    defer sh.close()
+    let easel = Easel {}
+    defer easel.close()
+    let w = ui.Scene.open<Action>(256, WIDTH, HEIGHT)
+    refresh(mut s, mut easel, mut sh, mut w)
+    val.ensure(!easel.failed, "cannot draw the scene")?
+    let kind = w.step_host_with(s, mut sh, draw)
+    let _ = sh.present_offscreen(mut w, kind, false)
+    val.ensure(sh.screenshot(file), "cannot write $file")?
+}
+
+/// Draws the same window without opening one, or watching later commits.
+pub fn capture(root: str, session: str, file: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let s = enter(root, session, false)?
+    picture(mut s, file)?
+}
+
+pub fn capture_linked(root: str, session: str, file: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let s = enter(root, session, true)?
+    picture(mut s, file)?
+}

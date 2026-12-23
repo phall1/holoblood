@@ -46,7 +46,7 @@ priv fn Screen.leave_search(mut s: Screen, mut cmds: ui.Cmds<Action>) {
 }
 
 /// Applies what was asked. True when anything was.
-pub fn Screen.settle(mut s: Screen) -> bool needs { real.Libm } {
+pub fn Screen.settle(mut s: Screen) -> bool needs { std.sys.Clock, real.Libm } {
     let todo = std.mem.replace(mut s.todo, [])
     if todo.len() == 0 { return false }
     for a in move todo { s.room.act(move a) }

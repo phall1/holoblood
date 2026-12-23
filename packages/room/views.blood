@@ -11,14 +11,14 @@ priv fn is_meridian(w: world.World) -> bool {
 /// revision, never from another temporary projection.
 priv fn snapshot(w: world.World) -> Option<world.World> { if is_meridian(w) { .Some(w.clone()) } else { .None } }
 
-priv fn project(base: world.World, mode: str) -> world.World fails { val.Fail } {
+priv fn project(base: world.World, mode: str) -> world.World needs { real.Libm, std.sys.Clock } fails { val.Fail } {
     if base.view == mode || (mode == "atlas" && base.view.is_empty()) { return base.clone() }
     let next = if mode == "graph" {
-        execute(base, GRAPH_JS)?.0
+        script.execute(base, GRAPH_JS)?.0
     } else if mode == "field" {
-        execute(base, FIELD_JS)?.0
+        script.execute(base, FIELD_JS)?.0
     } else {
-        execute(world.World {}, ROOM_JS)?.0
+        script.execute(world.World {}, ROOM_JS)?.0
     }
     next.revision = base.revision
     next.style = base.style
@@ -85,7 +85,7 @@ pub fn Room.reveal_selection(mut r: Room) needs { real.Libm } {
     if r.world.camera.target == [0.0f32, 0.0, 0.0] && behind_earth(r.world.camera, point) { center_earth(mut r.world.camera, point) }
 }
 
-pub fn Room.toggle_linked(mut r: Room) {
+pub fn Room.toggle_linked(mut r: Room) needs { real.Libm, std.sys.Clock } {
     if r.linked { r.unlink() } else { r.view_error = !r.try_link() }
 }
 
@@ -98,11 +98,11 @@ pub fn Room.unlink(mut r: Room) {
     r.orbit = .None
 }
 
-pub fn Room.try_link(mut r: Room) -> bool { try { r.link()?; true } catch { val.Fail { .. } => false } }
+pub fn Room.try_link(mut r: Room) -> bool needs { real.Libm, std.sys.Clock } { try { r.link()?; true } catch { val.Fail { .. } => false } }
 
 /// Lays out the graph pane once per revision. Each frame then copies only the time, the speed and
 /// the selection from the atlas.
-pub fn Room.link(mut r: Room) fails { val.Fail } {
+pub fn Room.link(mut r: Room) needs { real.Libm, std.sys.Clock } fails { val.Fail } {
     r.transition = .None
     let graph = match r.meridian {
         .Some(base) => project(base, "graph")?
@@ -145,7 +145,7 @@ pub fn Room.share_clock(mut r: Room) {
     if r.graph.selected != r.world.selected { r.graph.selected = r.world.selected.clone() }
 }
 
-pub fn Room.switch_view(mut r: Room, mode: str) {
+pub fn Room.switch_view(mut r: Room, mode: str) needs { real.Libm, std.sys.Clock } {
     r.transition = .None
     if r.linked {
         r.leave_linked(mode)
@@ -182,7 +182,7 @@ priv fn Room.show_projection(mut r: Room, move projected: world.World) {
 }
 
 /// Keeps the selection, and the graph pane's camera when the graph takes the whole stage.
-priv fn Room.leave_linked(mut r: Room, mode: str) {
+priv fn Room.leave_linked(mut r: Room, mode: str) needs { real.Libm, std.sys.Clock } {
     let selection = r.world.selected.clone()
     let camera = r.graph.camera
     r.unlink()
@@ -196,7 +196,7 @@ priv fn Room.leave_linked(mut r: Room, mode: str) {
 }
 
 /// Lays an incoming revision out in the mode this window shows.
-pub fn Room.refresh_view(mut r: Room, mut next: world.World) {
+pub fn Room.refresh_view(mut r: Room, mut next: world.World) needs { real.Libm, std.sys.Clock } {
     if r.meridian.is_none() {
         next.view = r.world.view.clone()
         return
