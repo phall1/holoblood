@@ -79,6 +79,12 @@ pub fn cos(x: f64) -> f64 {
 priv const HALF_PI: f64 = 1.57079632673412561417e+00
 priv const HALF_PI_TAIL: f64 = 6.07710050650619224932e-11
 
+/// The nearest multiple of pi/2, and what is left over it.
+pub fn quarters(x: f64) -> (i64, f64) {
+    let (n, rest, _) = reduce(x, size(x))
+    (n, rest)
+}
+
 /// `x` less a multiple of pi/2, in two parts, and the multiple.
 priv fn reduce(x: f64, ix: i64) -> (i64, f64, f64) {
     let near = ix <= 0x401c463b

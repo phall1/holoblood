@@ -1,0 +1,30 @@
+/// PNG frames of a world or of one scene.
+namespace api
+
+/// One frame of a world, with or without its screen-space labels and header.
+pub fn png_frame(w: world.World, width: u32, height: u32, labels: bool) -> Vec<u8> needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    check_size(width, height)?
+    w.validate()?
+    let renderer = gpu.Headless.new()?
+    defer gpu.Headless.close(move renderer)
+    render_frame(mut renderer, w, width, height, labels)?.0
+}
+
+/// Draws an already validated world. The flag reports scene truncation.
+pub fn render_frame(mut renderer: gpu.Headless, w: world.World, width: u32, height: u32, labels: bool) -> (Vec<u8>, bool) needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    check_size(width, height)?
+    let s = scene.build(w, width, height)
+    let pixels = renderer.render(s, density_of(w), width, height)?
+    if labels { overlay.paint(mut pixels, width, height, w, s, font.noto()) }
+    (png.encode(move pixels, width, height)?, s.truncated)
+}
+
+/// The frame agents see: with labels and header.
+pub fn preview(w: world.World, width: u32, height: u32) -> Vec<u8> needs { gpu.Metal, real.Libm } fails { val.Fail } { png_frame(w, width, height, true)? }
+
+pub fn scene_png(s: scene.Scene, width: u32, height: u32) -> Vec<u8> needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    check_size(width, height)?
+    png.encode(gpu.render(s, .None, width, height)?, width, height)?
+}
+
+priv fn density_of(w: world.World) -> Option<view world.Density> { match w.density { .Some(d) => .Some(d), .None => .None } }

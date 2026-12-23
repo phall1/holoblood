@@ -1,0 +1,103 @@
+namespace artifact
+
+priv const LINE_LIMIT: u64 = 1_100_000
+
+/// One session: a program, its state and what it has computed.
+pub struct Session { priv engine: engine.Engine = engine.Engine.new() }
+
+/// The response to one request line.
+pub fn Session.answer(mut s: Session, line: str) -> val.Value needs { engine.Math } {
+    try { s.handle(line)? } catch { val.Fail { message } => s.refusal(message) }
+}
+
+priv fn Session.refusal(s: Session, message: str) -> val.Value {
+    val.object([("error", val.str(message)), ("revision", val.uint(s.engine.revision))])
+}
+
+priv fn Session.handle(mut s: Session, line: str) -> val.Value needs { engine.Math } fails { val.Fail } {
+    let r = read_request(line)?
+    match r.verb {
+        .Guide => engine.guide()
+        .Patch => s.engine.patch(r.body)?.to_value()
+        .Checkpoint => val.parse(s.engine.checkpoint()?)?
+        .Load => s.engine.replace(r.revision, r.body.encode())?.to_value()
+        .Inspect => s.engine.inspect()?
+        .Export => val.parse(s.engine.export()?)?
+        .Sample => s.sample(r)?
+    }
+}
+
+priv fn Session.sample(mut s: Session, r: Request) -> val.Value needs { engine.Math } fails { val.Fail } {
+    s.engine.sample(r.time, r.inputs, r.advance)?
+    val.object([
+        ("revision", val.uint(s.engine.revision)), ("evaluated", val.uint(s.engine.evaluated)),
+        ("outputs", s.engine.summary()), ("state", engine.numbers(s.engine.state)),
+    ])
+}
+
+/// Standard input as lines.
+priv struct Lines { data: std.bytes.Bytes = std.bytes.Bytes.new(), at: u64 = 0, done: bool = false }
+
+priv fn Lines.fill(mut l: Lines) needs { std.sys.Stdio } fails { val.Fail } {
+    if l.at > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(l.data.view_of()[l.at..l.data.len()])
+        l.data = rest
+        l.at = 0
+    }
+    let count = try { std.sys.Stdio.read_in(mut l.data)? } catch { e => fail os_fail(e) }
+    l.done = count == 0
+}
+
+/// Up to and including the next newline, or `most` bytes; empty at the end.
+priv fn Lines.next(mut l: Lines, most: u64) -> str needs { std.sys.Stdio } fails { val.Fail } {
+    let seen: u64 = 0
+    loop {
+        let end = std.num.min(l.data.len(), l.at + most)
+        let newline = l.newline(l.at + seen, end)
+        if newline is .Some(i) { return l.take(i + 1)? }
+        if l.done || end - l.at == most { return l.take(end)? }
+        seen = end - l.at
+        l.fill()?
+    }
+}
+
+priv fn Lines.newline(l: Lines, from: u64, to: u64) -> Option<u64> {
+    let bytes = l.data.view_of()
+    for i in from..to { if bytes[i] == '\n' { return .Some(i) } }
+    .None
+}
+
+priv fn Lines.take(mut l: Lines, end: u64) -> str fails { val.Fail } {
+    let line = to_text(l.data.view_of()[l.at..end])?
+    l.at = end
+    line
+}
+
+/// Drops the rest of a line.
+priv fn Lines.skip(mut l: Lines) needs { std.sys.Stdio } fails { val.Fail } {
+    loop {
+        if l.newline(l.at, l.data.len()) is .Some(i) {
+            l.at = i + 1
+            return
+        }
+        l.at = l.data.len()
+        if l.done { return }
+        l.fill()?
+    }
+}
+
+/// Answers one JSON request per line until standard input ends.
+pub fn live() needs { engine.Math, std.sys.Stdio } fails { val.Fail } {
+    let s = Session {}
+    let lines = Lines {}
+    loop {
+        let line = lines.next(LINE_LIMIT + 1)?
+        if line.is_empty() { return }
+        let response = if line.len() > LINE_LIMIT {
+            if !line.ends_with("\n") { lines.skip()? }
+            s.refusal("oversized live request")
+        } else { s.answer(line) }
+        try { std.sys.Stdio.write_out("${response.encode()}\n")? } catch { e => fail os_fail(e) }
+    }
+}

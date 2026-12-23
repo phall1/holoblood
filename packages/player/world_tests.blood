@@ -1,0 +1,128 @@
+/// Files that must be refused, each with a reason worth reading, and files that must not trap.
+namespace player
+
+/// A path called `a` with `keys` as its keyframes.
+priv fn track(keys: str) -> str { file("\"a\":{\"kind\":\"path\",\"data\":{\"points\":$TRIANGLE,\"keyframes\":$keys}}") }
+
+priv fn mesh(rest: str, data: str) -> str { file("\"a\":{\"kind\":\"mesh\"$rest,\"data\":{\"points\":$TRIANGLE$data}}") }
+
+priv fn says(src: str, why: str) -> bool { refusal(src).contains(why) }
+
+test "a small world is accepted with its defaults" {
+    let w = World.read(mesh("", ",\"note\":[1,{\"any\":null}]"))?
+    assert w.entities.len() == 1
+    assert w.camera == Camera {}
+    assert w.style.background == Rgb { r: 0x18, g: 0x1a, b: 0x1d }
+}
+
+test "refusals say what is wrong" {
+    assert says("", "valid")
+    assert says("{\"format\":", "valid")
+    assert says("{\"format\":\"holorune.world/2\",\"world\":{}}", "opens holorune.world/1")
+    assert says("{\"format\":\"holorune.world/1\",\n\"world\":{\"tempo\":1}}", "Line 2, column 10: expected a known key in \"tempo\"")
+    assert says("{\"format\":\"holorune.world/1\",\"world\":{\"view\":\"graph\"}}", "graph")
+    assert says("{\"format\":\"holorune.world/1\",\"world\":{\"camera\":{\"distance\":0}}}", "camera distance")
+    assert says("{\"format\":\"holorune.world/1\",\"world\":{\"camera\":{\"yaw\":1e39}}}", "yaw")
+    assert says(file("\"a\":{\"kind\":\"globe\"}"), "only mesh and path")
+    assert says(file("\"a\":{\"kind\":\"blob\"}"), "kind")
+    assert says(file("\"a\":{\"kind\":\"mesh\"}"), "no data.points")
+    assert says(file("\"a\":{\"kind\":\"mesh\",\"data\":{\"points\":[[0,0,0]]}}"), "three points")
+    assert says(file("\"a\":{\"kind\":\"mesh\",\"data\":{\"points\":[[0,0]]}}"), "\"a\": data.points is not a list of points. Line 1, column 92: expected [x, y, z].")
+    assert says(file("\"a\":{\"kind\":\"path\",\"data\":{\"points\":[[0,0,1e8]]}}"), "within 1e7")
+    assert says(mesh(",\"color\":\"red\"", ""), "#rrggbb")
+    assert says(file("\"a\":{\"kind\":\"node\",\"hidden\":true,\"data\":{\"camera_keyframes\":[{\"time\":0,\"yaw\":1}]}}"), "need a panel")
+}
+
+test "bad tracks are refused" {
+    for keys in [
+        "[]", "{}", "[{\"time\":1}]", "[{\"size\":1}]", "[{\"time\":0,\"size\":2},{\"time\":0,\"size\":3}]", "[{\"time\":0,\"size\":-1}]",
+        "[{\"time\":0,\"color\":\"#+12345\"}]", "[{\"time\":0,\"position\":[1,2]}]", "[{\"time\":0,\"siz\":2}]",
+        "[{\"time\":0,\"ease\":\"bogus\",\"size\":1}]", "[{\"time\":0,\"points\":[[0,1,2]]}]",
+    ] { assert refusal(track(keys)) != "" }
+    assert refusal(track("[{\"time\":0,\"size\":2}]")) == ""
+}
+
+test "one panel directs the camera, hidden or not" {
+    let panel = "{\"kind\":\"panel\",\"hidden\":true,\"data\":{\"camera_keyframes\":[{\"time\":0,\"yaw\":2}]}}"
+    assert Player.open(file("\"a\":$panel"))?.camera_now().yaw == 2.0
+    assert says(file("\"a\":$panel,\"b\":$panel"), "Only one panel")
+}
+
+test "a damaged file is refused or played, never a trap" {
+    let good = track("[{\"time\":0,\"position\":[0,1,2]},{\"time\":1.5,\"color\":\"#a0b0c0\",\"ease\":\"in\"}]")
+    let swaps: [u8] = "[]{},:\"0-9e."
+    let dice = Dice { state: 2 }
+    for _ in 0..5000 {
+        let bytes: [u8] = good
+        let src = bytes.to_vec()
+        for _ in 0..dice.roll(1, 4) {
+            let at = dice.roll(0, src.len() - 1)
+            src[at] = if dice.roll(0, 1) == 1 { dice.roll(0, 255).to_u8() } else { swaps[dice.roll(0, 11)] }
+        }
+        src.truncate(dice.roll(0, src.len()))
+        try {
+            let p = Player.open(src)?
+            p.seek(0.7)
+            p.draw(VIEW)
+        } catch { Unplayable { why } => { assert why != "" } }
+    }
+}
+
+test "free-form data is left alone and bad evidence is refused" {
+    assert refusal(mesh("", ",\"wireframe\":null,\"opacity\":\"0.5\",\"missing\":\"n/a\",\"properties\":7")) == ""
+    assert refusal(mesh(",\"status\":\"observed\",\"source\":\"survey\",\"confidence\":1,\"links\":[\"a\"]", "")) == ""
+    assert refusal(file("\"n\":{\"kind\":\"node\",\"hidden\":true,\"data\":{\"points\":12}}")) == ""
+    assert refusal(file("\"n\":{\"kind\":\"node\",\"hidden\":true,\"data\":[1,2]}")) == ""
+    assert says(mesh(",\"status\":\"guess\"", ""), "status")
+    assert says(mesh(",\"status\":\"observed\"", ""), "no source")
+    assert says(mesh(",\"links\":[\"zz\"]", ""), "isn't in it")
+    assert says(mesh(",\"confidence\":7", ""), "confidence")
+    assert says(mesh("", ",\"keyframes\":null"), "keyframes")
+    assert says(mesh("", ",\"keyframes\":[{\"time\":0,\"size\":1,\"position\":null}]"), "position")
+    assert says(file("\"a b\":{\"kind\":\"mesh\",\"data\":{\"points\":$TRIANGLE}}"), "valid id")
+    assert says(file("\"a\":{\"kind\":\"mesh\",\"data\":{\"points\":12}}"), "data.points")
+}
+
+test "a repeated id keeps its first place and its last value" {
+    let named = "\"kind\":\"node\",\"hidden\":true,\"label\""
+    let w = World.read(file("\"b\":{$named:\"1\"},\"a\":{$named:\"2\"},\"b\":{$named:\"3\"},\"c\":{$named:\"4\"},\"b\":{$named:\"5\"}"))?
+    assert w.entities.len() == 3
+    assert w.entities[0].label == "5" && w.entities[1].label == "2" && w.entities[2].label == "4"
+}
+
+test "what has no place in the scene is not drawn" {
+    for flag in ["\"missing\":true", "\"properties\":{\"missing\":true}", "\"graph_only\":true"] {
+        let p = Player.open(mesh(",\"label\":\"M\"", ",$flag"))?
+        p.draw(VIEW)
+        assert p.canvas.vertices.is_empty() && p.canvas.labels.is_empty()
+    }
+}
+
+test "kinds the engine would not draw here do not stop a file" {
+    let m = "\"m\":{\"kind\":\"mesh\",\"data\":{\"points\":$TRIANGLE}}"
+    assert refusal(file("$m,\"n\":{\"kind\":\"node\",\"data\":{\"graph_only\":true}}")) == ""
+    assert says(file("$m,\"g\":{\"kind\":\"globe\",\"data\":{}}"), "globe")
+    let globe = "\"g\":{\"kind\":\"globe\",\"label\":\"G\",\"data\":{\"points\":[[0,0,0],[1,0,0]]}}"
+    let p = Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"view\":\"field\",\"entities\":{$globe}}}")?
+    p.draw(VIEW)
+    assert p.canvas.vertices.is_empty() && p.canvas.labels.is_empty()
+}
+
+priv fn points(count: u64) -> str {
+    let text = std.bytes.Bytes.new()
+    text.push_str("[[0,0,0]")
+    for _ in 1..count { text.push_str(",[0,0,0]") }
+    text.push_str("]")
+    text.to_str() ?? ""
+}
+
+priv fn moving(count: u64, before: str) -> str {
+    let shape = points(count)
+    file("\"a\":{\"kind\":\"mesh\",\"data\":{\"points\":$shape,\"keyframes\":[$before{\"time\":0,\"points\":$shape}]}}")
+}
+
+test "shape and motion have a limit each" {
+    assert refusal(moving(300_000, "")) == ""
+    assert says(moving(500_001, ""), "points and links")
+    assert says(moving(499_998, "{\"time\":-9,\"size\":1},{\"time\":-8,\"size\":1},"), "morph points")
+}

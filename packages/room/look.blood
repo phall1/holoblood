@@ -24,26 +24,30 @@ priv fn paint(mut v: ui.View<Action>, hex: u32, radius: f32 = 0.0) -> ui.StyleId
     v.style(ui.Style { bg: .Some(shade(hex, 1.0)), radius })
 }
 
-priv fn type_style(mut v: ui.View<Action>, size: f32, hex: u32, face: u8 = 0) -> ui.StyleId {
+priv fn type_style(mut v: ui.View<Action>, size: f32, hex: u32, face: u8 = ui.FACE_MEDIUM) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(shade(hex, 1.0)) })
 }
 
+/// The height of one line at `size`, as the Rust viewer's font has it. A text box this high never
+/// wraps: it is cut with "…" instead.
+priv fn line_box(size: f32) -> ui.Sizing { fixed((size * 1.21).ceil()) }
+
 /// Text as wide as itself; a neighbor that needs the room cuts it with "…".
 priv fn words(mut v: ui.View<Action>, key: str, value: str, size: f32, hex: u32) {
-    v.text(key, value, type_style(mut v, size, hex))
+    v.text_box(key, value, .Hug, line_box(size), type_style(mut v, size, hex))
 }
 
 /// Text that fills its row and is cut with "…" at the end.
 priv fn line(mut v: ui.View<Action>, key: str, value: str, size: f32, hex: u32, w: ui.Sizing = ui.Sizing.Fill) {
-    v.text_box(key, value, w, .Hug, type_style(mut v, size, hex))
+    v.text_box(key, value, w, line_box(size), type_style(mut v, size, hex))
 }
 
 priv fn title(mut v: ui.View<Action>, key: str, value: str, size: f32) {
-    v.text(key, value, type_style(mut v, size, INK, ui.FACE_SEMIBOLD))
+    v.text_box(key, value, .Hug, line_box(size), type_style(mut v, size, INK, ui.FACE_SEMIBOLD))
 }
 
 /// `value` within `width` points, its middle replaced by "…" when it is longer.
-priv fn middle(mut v: ui.View<Action>, value: str, size: f32, width: f32, face: u8 = 0) -> str {
+priv fn middle(mut v: ui.View<Action>, value: str, size: f32, width: f32, face: u8 = ui.FACE_MEDIUM) -> str {
     let font = ui.Font.sized(size, face)
     if v.measure_text(value, font) <= width { return value.clone() }
     let letters: Vec<str> = []

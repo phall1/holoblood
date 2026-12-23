@@ -2,7 +2,11 @@
 namespace val
 
 @derive(Eq, Show)
-pub struct Fail { message: str }
+pub struct Fail {
+    message: str
+    /// How much of `message` is the outermost context; 0 when there is only one.
+    outer: u64 = 0
+}
 
 pub fn fail_with(move message: str) -> Fail { Fail { message } }
 
@@ -12,8 +16,16 @@ pub fn ensure(ok: bool, message: str) fails { Fail } {
 }
 
 /// Puts `context` in front, the way nested causes read in reports.
-pub fn Fail.within(move f: Fail, context: str) -> Fail { Fail { message: "$context: ${f.message}" } }
+pub fn Fail.within(move f: Fail, context: str) -> Fail { Fail { message: "$context: ${f.message}", outer: context.len() } }
+
+/// The outermost message alone, which is what MCP reports.
+pub fn Fail.first(f: Fail) -> str { if f.outer == 0 { f.message.clone() } else { f.message[0..f.outer].clone() } }
 
 pub fn need<T>(move o: Option<T>, message: str) -> T fails { Fail } {
     match move o { .Some(v) => v, .None => fail Fail { message: message.clone() } }
+}
+
+test "context goes in front and can be read alone" {
+    let f = fail_with("no such file").within("cannot read a").within("step 2")
+    assert f.message == "step 2: cannot read a: no such file" && f.first() == "step 2" && fail_with("x").first() == "x"
 }

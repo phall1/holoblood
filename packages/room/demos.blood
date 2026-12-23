@@ -1,4 +1,4 @@
-/// The demo scripts the mode buttons run, from `demo/*.js`. `tools/room-demos` writes this file.
+/// The demo scripts the mode buttons run, copied from `demo/*.js`. A test keeps them equal.
 namespace room
 
 pub const ROOM_JS: str = r##"// Meridian • global relay exercise. Run in a dedicated demo session.

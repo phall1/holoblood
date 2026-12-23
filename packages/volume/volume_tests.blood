@@ -1,0 +1,76 @@
+namespace volume
+
+const SAMPLES: str = r##"{"time":1,"entities":{"a":{"kind":"node","source":"feed","status":"observed","data":{"graph_position":[3,3,3],"keyframes":[{"time":0,"position":[-1,0,0]},{"time":2,"position":[0,0,0]}]}},"b":{"kind":"track","position":[-1,0,0],"source":"feed","status":"predicted","data":{"samples":[[0,0,0,0],[2,1,0,0]]}},"c":{"kind":"node","position":[0,0,0]},"d":{"kind":"node","source":"feed","status":"observed","hidden":true},"e":{"kind":"grid"}}}"##
+
+priv fn fixture() -> world.World fails { val.Fail } { world.World.from_value(val.parse(SAMPLES)?)? }
+
+priv fn run(mut w: world.World, request: str) -> val.Value fails { val.Fail } { apply(mut w, val.parse(request)?)? }
+
+priv fn said(mut w: world.World, request: str) -> str { try { let _ = run(mut w, request)?; "" } catch { val.Fail { message } => message } }
+
+priv fn bins(w: world.World, id: str) -> val.Value {
+    let .Some(e) = w.entities.get(id) else { return .Null }
+    let .Some(v) = e.data.get("volume") else { return .Null }
+    match v.get("bins") { .Some(b) => b.to_owned(), .None => .Null }
+}
+
+test "native sampling, thresholds and provenance" {
+    provide { real.Libm } {
+        let w = fixture()?
+        let before = scene.build(w, 800, 600)
+        assert run(mut w, "{\"id\":\"v\",\"cell\":1,\"threshold\":2}")?.encode() == "{\"id\":\"v\",\"cell\":1.0,\"threshold\":2,\"time\":1.0,\"samples\":3,\"bins\":2,\"voxels\":1,\"triangles\":12}"
+        let all = bins(w, "v").encode()
+        assert all.starts_with("[{\"index\":[-1,0,0],\"count\":2,\"members\":[{\"id\":\"a\"")
+        assert all.contains("{\"id\":\"b\",\"kind\":\"track\",\"position\":[-0.5,0.0,0.0],\"hidden\":false,\"source\":\"feed\",\"status\":\"predicted\",\"confidence\":null")
+        let after = scene.build(w, 800, 600)
+        assert after.vertices.len() > before.vertices.len() && !after.truncated
+        let _ = w.entities.remove("v")
+        assert w == fixture()?
+    }
+}
+
+test "filters and shared faces" {
+    let w = fixture()?
+    let out = run(mut w, "{\"id\":\"v\",\"cell\":1,\"source\":\"feed\",\"status\":\"observed\",\"include_hidden\":true}")?
+    assert (out.u64_of("samples") ?? 0) == 2 && (out.u64_of("triangles") ?? 0) == 20 && bins(w, "v").encode().contains("\"members\":[{\"id\":\"d\"")
+    assert (run(mut w, "{\"id\":\"tracks\",\"cell\":1,\"kind\":\"track\"}")?.u64_of("samples") ?? 0) == 1
+}
+
+test "missing and future fixes do not count" {
+    let text = r##"{"entities":{"g":{"kind":"node","data":{"graph_only":true}},"m":{"kind":"node","data":{"properties":{"missing":true}}},"t":{"kind":"track","source":"feed","status":"observed","data":{"samples":[[1,2,3,4],[3,8,9,10]],"interpolation":"step"}}}}"##
+    let w = world.World.from_value(val.parse(text)?)?
+    let request = "{\"id\":\"v\",\"cell\":1,\"include_hidden\":true}"
+    assert said(mut w, request) == "no matching volume samples"
+    w.time = 2.0
+    assert (run(mut w, request)?.u64_of("samples") ?? 0) == 1 && bins(w, "v").encode().starts_with("[{\"index\":[2,3,4]")
+}
+
+test "refusals keep the world" {
+    let w = fixture()?
+    for bad in [
+        "[\"v\",1,1,null,null,null,false,null]", "{\"id\":\"a\",\"cell\":1}", "{\"id\":\"v\",\"cell\":0}", "{\"id\":\"v\",\"cell\":1e-20}", "{\"id\":\"v\",\"cell\":1,\"source\":\"unknown\"}",
+        "{\"id\":\"v\",\"cell\":1,\"threshold\":3}", "{\"id\":\"v\",\"cell\":1,\"color\":\"invalid\"}", "{\"id\":\"v\",\"cell\":1,\"threshold\":0}",
+    ] { assert said(mut w, bad) != "" && w == fixture()? }
+    w.entities.items[1].data = val.parse("{\"samples\":[]}")?
+    assert said(mut w, "{\"id\":\"v\",\"cell\":1}") != "" && !w.entities.has("v")
+}
+
+test "sample and bin limits leave no partial mesh" {
+    let w = world.World {}
+    for i in 0..MAX_SAMPLES + 1 { w.entities.put("$i", world.Entity { kind: "node", position: [i.to_f32(), 0.0, 0.0] }) }
+    assert said(mut w, "{\"id\":\"v\",\"cell\":1}") == "too many volume bins; increase cell"
+    assert said(mut w, "{\"id\":\"v\",\"cell\":100}") == "too many volume samples; narrow filters" && !w.entities.has("v")
+}
+
+test "cell boundaries and the face budget" {
+    assert locate([-0.1, 0.1, 0.0], 0.1)? == Cell { x: -1, y: 1, z: 0 }
+    let b = Bins { cells: [], members: [], index: std.BTreeMap.new() }
+    for i in 0..1500i64 {
+        let c = Cell { x: 0, y: 0, z: 2 * i }
+        b.index.insert(c, b.cells.len())
+        b.cells.push(c)
+        b.members.push([val.int(i)])
+    }
+    let refused = try { let _ = surface(b, 1, 1.0)?; false } catch { val.Fail { .. } => true }
+    assert refused
+}

@@ -168,9 +168,18 @@ priv fn Reader.number(mut r: Reader, src: [u8]) -> Value fails { Fail } {
     }
     if r.at < src.len() && (src[r.at] == 'e' || src[r.at] == 'E') {
         plain = false
+        let digits_end = r.at
         r.at += 1
+        let shrinks = r.at < src.len() && src[r.at] == '-'
         if r.at < src.len() && (src[r.at] == '+' || src[r.at] == '-') { r.at += 1 }
+        let from = r.at
         if r.digits(src) == 0 { fail stopped(src, if r.at >= src.len() { "EOF while parsing a value" } else { "invalid number" }, r.at + 1) }
+        let vast = past_i32(src[from..r.at])
+        if vast > 0 {
+            let zero = src[start..digits_end].all({ c => c <= '0' })
+            if !shrinks && !zero { fail stopped(src, "number out of range", from + vast) }
+            return .Float(if negative { -0.0 } else { 0.0 })
+        }
     }
     let span = src[start..r.at]
     if plain {
@@ -179,6 +188,16 @@ priv fn Reader.number(mut r: Reader, src: [u8]) -> Value fails { Fail } {
     let x = std.num.parse_f64_bytes(span) ?? std.f64.INFINITY
     if !x.is_finite() { fail stopped(src, "number out of range", r.at) }
     .Float(x)
+}
+
+/// How many digits an exponent takes to pass a 32-bit integer; 0 when it never does.
+priv fn past_i32(digits: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        n = n * 10 + (digits[i] - '0').to_u64()
+        if n > 2_147_483_647 { return i + 1 }
+    }
+    0
 }
 
 /// `-0` and anything past 64 bits stay floats.
@@ -216,9 +235,18 @@ priv fn Reader.text(mut r: Reader, src: [u8]) -> str fails { Fail } {
     utf8(src, out.view_range(0, out.len()), r.at)?
 }
 
+/// The text of a string that ends at `at`, or where its first bad character is, as the Rust build
+/// says it.
 priv fn utf8(src: [u8], raw: [u8], at: u64) -> str fails { Fail } {
-    if !raw.is_valid_utf8() { fail stopped(src, "invalid unicode code point", at) }
+    if !raw.is_valid_utf8() { fail stopped(src, "invalid unicode code point", at - (raw.len() - sound_length(raw))) }
     std.text.from_utf8_lossy(raw)
+}
+
+/// How many bytes of `raw` whole characters take before the first bad one.
+priv fn sound_length(raw: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < raw.len() { i += (try std.bytes.utf8_step(raw, i)).ok() ?? (return i) }
+    i
 }
 
 priv fn Reader.escape(mut r: Reader, src: [u8], mut out: std.bytes.Bytes) fails { Fail } {

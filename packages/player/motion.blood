@@ -1,0 +1,200 @@
+/// Keyframes: what a track says at one moment.
+///
+/// Keys are sparse, so each property is a track of its own: it holds its first and last value
+/// outside its own keys, and eases by the key it departs from.
+namespace player
+
+@derive(Copy, Eq, Show)
+pub enum Ease { Linear, Smooth, In, Out, Step }
+
+pub fn Ease.at(e: Ease, t: f64) -> f64 {
+    match e {
+        .Linear => t
+        .Smooth => t * t * (3.0 - 2.0 * t)
+        .In => t * t
+        .Out => t * (2.0 - t)
+        .Step => 0.0
+    }
+}
+
+/// When a property's keys are, and how each leaves for the next.
+pub struct Beats { times: Vec<f64> = [], eases: Vec<Ease> = [] }
+
+/// The two keys around a moment and how far between them it is, already eased.
+@derive(Copy)
+pub struct Segment { from: u64, to: u64, t: f64 = 0.0 }
+
+pub fn Beats.push(mut b: Beats, time: f64, ease: Ease) {
+    b.times.push(time)
+    b.eases.push(ease)
+}
+
+/// `.None` when there are no keys.
+pub fn Beats.around(b: Beats, time: f64) -> Option<Segment> {
+    let count = b.times.len()
+    if count == 0 { return .None }
+    let after = b.times.view_of().partition_point({ t => t <= time })
+    if after == 0 { return .Some(Segment { from: 0, to: 0 }) }
+    let from = after - 1
+    if after == count { return .Some(Segment { from, to: from }) }
+    let t = (time - b.times[from]) / (b.times[after] - b.times[from])
+    .Some(Segment { from, to: after, t: b.eases[from].at(t) })
+}
+
+/// One property over time. A lone number is kept in `x`, a colour as its channels.
+pub struct Track { beats: Beats = Beats {}, values: Vec<Xyz> = [] }
+
+pub fn Track.push(mut k: Track, time: f64, ease: Ease, given: Option<Xyz>) {
+    let .Some(value) = given else { return }
+    k.beats.push(time, ease)
+    k.values.push(value)
+}
+
+/// The value at `time`, or `.None` when no key sets it.
+pub fn Track.sample(k: Track, time: f64) -> Option<Xyz> {
+    let s = k.beats.around(time)?
+    .Some(k.values[s.from].mix(k.values[s.to], s.t))
+}
+
+/// What is wrong with a key, decided while reading and told once the rest of the file is read.
+@derive(Copy)
+pub enum Fault { Order { key: u64 }, Range { key: u64 } }
+
+/// What every list of keys has to say about time.
+@derive(Copy)
+pub struct Clock { keys: u64 = 0, first: f64 = 0.0, last: f64 = 0.0, fault: Option<Fault> = .None }
+
+/// Counts a key. Times must increase, and a key needs at least one property, each within range.
+priv fn Clock.tick(mut c: Clock, time: f64, sound: bool) {
+    if c.fault is .None {
+        let later = c.keys == 0 || time > c.last
+        if !later || !within(time, 1e13) { c.fault = .Some(.Order { key: c.keys }) }
+        else if !sound { c.fault = .Some(.Range { key: c.keys }) }
+    }
+    if c.keys == 0 { c.first = time }
+    c.last = time
+    c.keys += 1
+}
+
+/// An entity's keyframes. `size` is checked and dropped: neither meshes nor paths have one.
+pub struct Motion {
+    clock: Clock = Clock {}
+    position: Track = Track {}
+    color: Track = Track {}
+    morph: Beats = Beats {}
+    shapes: Vec<Vec<Xyz>> = []
+}
+
+/// A panel's keyframes, which direct the camera.
+pub struct Shot {
+    clock: Clock = Clock {}
+    yaw: Track = Track {}
+    pitch: Track = Track {}
+    distance: Track = Track {}
+    target: Track = Track {}
+}
+
+priv const EASES: [str; 5] = ["linear", "smooth", "in", "out", "step"]
+
+priv fn Reader.ease(mut r: Reader) -> Ease fails { Stop } {
+    match r.word(EASES, "one of linear smooth in out step")? {
+        0 => .Linear
+        1 => .Smooth
+        2 => .In
+        3 => .Out
+        _ => .Step
+    }
+}
+
+priv const KEY: [str; 6] = ["time", "ease", "position", "size", "color", "points"]
+
+pub fn Reader.motion(mut r: Reader) -> Motion fails { Stop } {
+    let m = Motion {}
+    let first = true
+    r.open_list()?
+    while r.more(mut first)? { r.key_into(mut m)? }
+    m
+}
+
+priv fn Reader.key_into(mut r: Reader, mut m: Motion) fails { Stop } {
+    let time: f64 = 0.0
+    let ease: Ease = .Linear
+    let size: f64 = 0.0
+    let position: Option<Xyz> = .None
+    let color: Option<Xyz> = .None
+    let shape: Option<Vec<Xyz>> = .None
+    let f = r.open_object()?
+    while r.known_key(mut f, KEY)? is .Some(name) {
+        match name {
+            "time" => time = r.f64()?
+            "ease" => ease = r.ease()?
+            "position" => position = .Some(r.xyz()?)
+            "size" => size = r.f64()?
+            "color" => color = .Some(r.rgb()?.xyz())
+            _ => shape = .Some(r.shape()?)
+        }
+    }
+    r.require(f, 0, "time")?
+    m.clock.tick(time, f.given >> 2 != 0 && is_size(size))
+    m.position.push(time, ease, position)
+    m.color.push(time, ease, color)
+    let .Some(shape) = move shape else { return }
+    m.morph.push(time, ease)
+    m.shapes.push(move shape)
+}
+
+priv fn Reader.shape(mut r: Reader) -> Vec<Xyz> fails { Stop } {
+    let points: Vec<Xyz> = []
+    let first = true
+    r.open_list()?
+    while r.more(mut first)? { points.push(r.xyz()?) }
+    points
+}
+
+priv const CAMERA_KEY: [str; 6] = ["time", "ease", "yaw", "pitch", "distance", "target"]
+
+pub fn Reader.shot(mut r: Reader) -> Shot fails { Stop } {
+    let s = Shot {}
+    let first = true
+    r.open_list()?
+    while r.more(mut first)? { r.camera_key_into(mut s)? }
+    s
+}
+
+priv fn Reader.camera_key_into(mut r: Reader, mut s: Shot) fails { Stop } {
+    let time: f64 = 0.0
+    let ease: Ease = .Linear
+    let yaw: Option<Xyz> = .None
+    let pitch: Option<Xyz> = .None
+    let distance: Option<Xyz> = .None
+    let target: Option<Xyz> = .None
+    let f = r.open_object()?
+    while r.known_key(mut f, CAMERA_KEY)? is .Some(name) {
+        match name {
+            "time" => time = r.f64()?
+            "ease" => ease = r.ease()?
+            "target" => target = .Some(r.xyz()?)
+            "yaw" => yaw = .Some(Xyz { x: r.f64()? })
+            "pitch" => pitch = .Some(Xyz { x: r.f64()? })
+            _ => distance = .Some(Xyz { x: r.f64()? })
+        }
+    }
+    let turned = is_angle((yaw ?? Xyz {}).x) && is_angle((pitch ?? Xyz {}).x)
+    let sound = turned && is_camera_distance((distance ?? Xyz { x: 1.0 }).x)
+    r.require(f, 0, "time")?
+    s.clock.tick(time, f.given >> 2 != 0 && sound)
+    s.yaw.push(time, ease, yaw)
+    s.pitch.push(time, ease, pitch)
+    s.distance.push(time, ease, distance)
+    s.target.push(time, ease, target)
+}
+
+/// This camera with every property the shot sets replaced by the shot's value at `time`.
+pub fn Camera.follow(c: Camera, s: Shot, time: f64) -> Camera {
+    Camera {
+        yaw: (s.yaw.sample(time) ?? Xyz { x: c.yaw }).x
+        pitch: (s.pitch.sample(time) ?? Xyz { x: c.pitch }).x
+        distance: (s.distance.sample(time) ?? Xyz { x: c.distance }).x
+        target: s.target.sample(time) ?? c.target
+    }
+}

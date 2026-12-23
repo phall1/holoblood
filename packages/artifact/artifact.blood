@@ -1,0 +1,65 @@
+/// The commands over `.holo` programs, given parsed arguments.
+namespace artifact
+
+pub struct Compose {
+    /// JSON recipe or - for stdin.
+    file: str
+    /// Separate JSON array of records (instead of inline rows).
+    data: Option<str> = .None
+    /// Create this offline HTML file. Without it, validate and inspect only.
+    out: Option<str> = .None
+}
+
+pub fn compose(args: Compose) -> val.Value needs { engine.Math, std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    let value = val.parse_unique(input(args.file)?)?
+    if args.data is .Some(file) {
+        if !value.is_object() || value.has("rows") { fail refused("use either inline rows or --data") }
+        value.set("rows", val.parse_unique(input(file)?)?)
+    }
+    let package = compose.compile(move value)?
+    let report = package.report()
+    if args.out is .Some(path) {
+        let html = package.html()
+        report.set("bytes", val.uint(html.len()))
+        report.set("file", val.str(path))
+        write_exports([Export { path: path.clone(), bytes: std.bytes.of_str(html) }])?
+    }
+    report
+}
+
+pub struct Eval {
+    file: str = "-"
+    time: f64 = 0.0
+    /// Named scalar values, read by `parse_inputs`.
+    inputs: engine.Table<f64> = engine.Table {}
+    png: Option<str> = .None
+    wav: Option<str> = .None
+    /// Include structural addresses, clock and state in the receipt.
+    inspect: bool = false
+}
+
+pub fn parse_inputs(source: str) -> engine.Table<f64> fails { val.Fail } { engine.parse_inputs(source)? }
+
+/// Draws a scene as a PNG: `api.scene_png`, which `main` provides so this package needs no GPU.
+pub service Pictures {
+    fn scene_png(s: scene.Scene, width: u32, height: u32) -> Vec<u8> fails { val.Fail };
+}
+
+pub fn eval(args: Eval) -> val.Value
+    needs { engine.Math, Pictures, std.sys.Fs, std.sys.Stdio } fails { val.Fail }
+{
+    let e = engine.Engine.new()
+    let receipt = e.load_str(input(args.file)?)?
+    e.sample(args.time, args.inputs, false)?
+    let report = val.object([("receipt", receipt.to_value()), ("outputs", e.summary())])
+    if args.inspect { report.set("inspect", e.inspect()?) }
+    let files: Vec<Export> = []
+    if args.png is .Some(path) {
+        let drawn = materialize.scene(e.outputs(), 1600, 1000)?
+        report.set("truncated", val.bool(drawn.truncated))
+        files.push(Export { path: path.clone(), bytes: Pictures.scene_png(drawn, 1600, 1000)? })
+    }
+    if args.wav is .Some(path) { files.push(Export { path: path.clone(), bytes: materialize.wav(e.outputs(), 48000)? }) }
+    write_exports(files)?
+    report
+}

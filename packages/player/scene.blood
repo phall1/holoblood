@@ -1,0 +1,356 @@
+/// One frame: clip-space triangles in linear light, and where each label goes.
+///
+/// Points travel as four 32-bit lanes. Every sum keeps the order of the native renderer's, so a
+/// frame has its exact bits.
+namespace player
+
+/// Nothing nearer the eye than this is drawn.
+priv const NEAR: f32 = 0.001
+/// Line widths and strengths, in CSS pixels, from the native renderer.
+priv const CABLE: Stroke = Stroke { width: 1.45, alpha: 0.72 }
+priv const WIRE: Stroke = Stroke { width: 1.1, alpha: 0.44 }
+
+@derive(Copy)
+priv struct Stroke { width: f32, alpha: f32 }
+
+/// The vertex both GPU backends read: 32 bytes, clip position then linear RGBA.
+@repr(C)
+@derive(Copy)
+pub struct Vertex { pub at: simd<f32, 4>, pub color: simd<f32, 4> }
+
+/// Where label `slot` goes, in CSS pixels from the top left.
+@repr(C)
+@derive(Copy)
+pub struct Placed { pub slot: u32, pub x: f32, pub y: f32 }
+
+/// A see-through quad or triangle waiting to be drawn far to near: the least `rank` first.
+@derive(Copy)
+priv struct Pane { rank: u32, first: u32, count: u32 }
+
+/// The size of the picture in CSS pixels.
+@derive(Copy)
+pub struct Viewport { pub width: f32, pub height: f32 }
+
+/// The camera at one moment, over one viewport.
+pub struct Lens {
+    eye: simd<f32, 4>
+    /// What each world axis adds to right, up, depth and depth again.
+    x: simd<f32, 4>
+    y: simd<f32, 4>
+    z: simd<f32, 4>
+    /// From seen to clip space: times `focal`, over `half`, less `near`.
+    focal: simd<f32, 4>
+    half: simd<f32, 4>
+    near: simd<f32, 4>
+    /// Towards a light carried by the camera, so no side is ever black.
+    light: simd<f32, 4>
+}
+
+@inline
+priv fn four(x: f32, y: f32, z: f32, w: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, w]) }
+@inline
+priv fn all(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+@inline
+priv fn lane(v: simd<f32, 4>, i: u64) -> f32 { std.simd.f32x4.lane(v, i) }
+@inline
+priv fn dot(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 {
+    let c = a * b
+    lane(c, 0) + lane(c, 1) + lane(c, 2)
+}
+
+@inline
+priv fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    let (ax, ay, az) = (lane(a, 0), lane(a, 1), lane(a, 2))
+    let (bx, by, bz) = (lane(b, 0), lane(b, 1), lane(b, 2))
+    four(ay * bz - by * az, az * bx - bz * ax, ax * by - bx * ay, 0.0)
+}
+
+/// What scales a vector of this squared length to one, or 0 when nothing does.
+@inline
+priv fn unit(squared: f32) -> f32 {
+    let r = 1.0 / squared.sqrt()
+    if r > 0.0 && r < std.f32.INFINITY { r } else { 0.0 }
+}
+
+pub fn Lens.new(c: Camera, view: Viewport) -> Lens {
+    let (sin_yaw, cos_yaw) = sin_cos(c.yaw.to_f32())
+    let (sin_pitch, cos_pitch) = sin_cos(c.pitch.to_f32())
+    let forward = -four(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch, 0.0)
+    let right = four(cos_yaw, 0.0, -sin_yaw, 0.0)
+    let up = cross(right, forward)
+    let (across, down) = (view.width * 0.5, view.height * 0.5)
+    let focal = (if across < down { across } else { down }) * 2.45
+    let light = up * all(0.8) - right * all(0.55) - forward
+    Lens {
+        eye: c.target.point() - forward * all(c.distance.to_f32())
+        x: four(lane(right, 0), lane(up, 0), lane(forward, 0), lane(forward, 0))
+        y: four(lane(right, 1), lane(up, 1), lane(forward, 1), lane(forward, 1))
+        z: four(lane(right, 2), lane(up, 2), lane(forward, 2), lane(forward, 2))
+        focal: four(focal, focal, 1.0, 1.0)
+        half: four(across, down, 1.0, 1.0)
+        near: four(0.0, 0.0, NEAR, 0.0)
+        light: light * all(unit(dot(light, light)))
+    }
+}
+
+/// `p` along the camera's own axes: right, up, depth, and depth again.
+@inline
+priv fn Lens.see(l: Lens, p: simd<f32, 4>) -> simd<f32, 4> {
+    let v = p - l.eye
+    all(lane(v, 0)) * l.x + all(lane(v, 1)) * l.y + all(lane(v, 2)) * l.z
+}
+
+/// Seen point to clip space. Depth is `1 - NEAR / depth`, near to far, as in the native renderer.
+@inline
+priv fn Lens.clip(l: Lens, seen: simd<f32, 4>) -> simd<f32, 4> { seen * l.focal / l.half - l.near }
+
+/// Pixels from the top left, or `.None` off screen or behind the eye.
+priv fn Lens.pixel(l: Lens, p: simd<f32, 4>) -> Option<(f32, f32)> {
+    let seen = l.see(p)
+    let depth = lane(seen, 2)
+    if !(depth >= NEAR) { return .None }
+    let scale = lane(l.focal, 0) / depth
+    let (x, y) = (lane(seen, 0) * scale, lane(seen, 1) * scale)
+    let (across, down) = (lane(l.half, 0), lane(l.half, 1))
+    if !(x.abs() <= across && y.abs() <= down) { return .None }
+    .Some((across + x, down - y))
+}
+
+/// The frame being built. Its buffers are kept, so a warm frame allocates nothing.
+pub struct Canvas {
+    /// `opaque` solid vertices, then the see-through ones far to near.
+    pub vertices: Vec<Vertex> = []
+    pub opaque: u64 = 0
+    pub labels: Vec<Placed> = []
+    /// Each channel value in linear light, the space meshes are shaded and blended in.
+    pub light: Vec<f32> = light_table()
+    priv glass: Vec<Vertex> = []
+    priv panes: Vec<Pane> = []
+    priv spare: Vec<Pane> = []
+    /// A shape part way between two others.
+    priv morph: Vec<simd<f32, 4>> = []
+}
+
+priv fn light_table() -> Vec<f32> { Vec.from_fn(256, { channel => linear(channel) }) }
+
+priv fn linear(channel: u64) -> f32 {
+    let x = channel.to_f32() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { power_2_4((x + 0.055) / 1.055) }
+}
+
+/// Draws every shown entity as it is at `time`.
+pub fn Canvas.draw(mut c: Canvas, entities: [Entity], ink: Rgb, lens: Lens, time: f64) {
+    c.vertices.clear()
+    c.labels.clear()
+    c.glass.clear()
+    c.panes.clear()
+    for slot in 0..entities.len() {
+        let e = entities[slot]
+        if !e.is_drawable() || !e.shown() { continue }
+        let .Some(data) = e.data else { continue }
+        c.entity(e, data, slot.to_u32(), ink, lens, time)
+    }
+    c.opaque = c.vertices.len()
+    c.sort_panes()
+    for pane in c.panes {
+        for i in pane.first..pane.first + pane.count { c.vertices.push(c.glass[i.to_u64()]) }
+    }
+}
+
+priv fn Canvas.entity(mut c: Canvas, e: Entity, data: Data, slot: u32, ink: Rgb, lens: Lens, time: f64) {
+    let place = e.position
+    let paint = e.color ?? ink
+    let moving = false
+    if data.motion is .Some(motion) {
+        if motion.position.sample(time) is .Some(p) { place = p }
+        if motion.color.sample(time) is .Some(p) { paint = Rgb.nearest(p) }
+        if motion.morph.around(time) is .Some(s) {
+            moving = true
+            blend(mut c.morph, motion.shapes[s.from], motion.shapes[s.to], s.t)
+            if e.is_mesh() { face_out(mut c.morph) }
+        }
+    }
+    let origin = place.point()
+    let color = four(c.light[paint.r.to_u64()], c.light[paint.g.to_u64()], c.light[paint.b.to_u64()], data.opacity)
+    let morph = std.mem.take(mut c.morph)
+    let shape: [simd<f32, 4>] = if moving { morph } else { data.points }
+    if e.is_mesh() { c.mesh(lens, shape, origin, color, data.wireframe) } else { c.path(lens, shape, origin, color) }
+    if !e.label.is_empty() {
+        let anchor = if !e.is_mesh() { origin } else { origin + (if moving { crown(shape) } else { data.crown }) }
+        if lens.pixel(anchor) is .Some((x, y)) { c.labels.push(Placed { slot, x, y }) }
+    }
+    c.morph = move morph
+}
+
+/// Two shapes of one length, mixed.
+priv fn blend(mut out: Vec<simd<f32, 4>>, from: [Xyz], to: [Xyz], t: f64) {
+    out.clear()
+    out.reserve(from.len())
+    for i in 0..from.len() { out.push(from[i].mix(to[i], t).point()) }
+}
+
+priv fn Canvas.path(mut c: Canvas, lens: Lens, shape: [simd<f32, 4>], origin: simd<f32, 4>, color: simd<f32, 4>) {
+    if shape.len() == 0 { return }
+    let from = lens.see(origin + shape[0])
+    for i in 1..shape.len() {
+        let to = lens.see(origin + shape[i])
+        c.line(lens, from, to, color, CABLE)
+        from = to
+    }
+}
+
+/// Flat faces under the camera's light.
+priv fn Canvas.mesh(
+    mut c: Canvas, lens: Lens, shape: [simd<f32, 4>], origin: simd<f32, 4>, color: simd<f32, 4>, wireframe: bool,
+) {
+    let i: u64 = 0
+    while i + 3 <= shape.len() {
+        let (p, q, r) = (shape[i], shape[i + 1], shape[i + 2])
+        i += 3
+        let facing = lane(p, 3) * lane(lens.light, 0) + lane(q, 3) * lane(lens.light, 1) + lane(r, 3) * lane(lens.light, 2)
+        let shade = 0.28 + 0.72 * facing.abs()
+        let paint = color * four(shade, shade, shade, 1.0)
+        let (a, b, d) = (lens.see(origin + p), lens.see(origin + q), lens.see(origin + r))
+        c.triangle(lens.clip(a), lens.clip(b), lens.clip(d), paint)
+        if wireframe {
+            c.line(lens, a, b, color, WIRE)
+            c.line(lens, b, d, color, WIRE)
+            c.line(lens, d, a, color, WIRE)
+        }
+    }
+}
+
+/// Solid triangles are drawn now, see-through ones wait to be sorted.
+@inline
+priv fn Canvas.triangle(mut c: Canvas, p: simd<f32, 4>, q: simd<f32, 4>, r: simd<f32, 4>, color: simd<f32, 4>) {
+    if lane(color, 3) == 1.0 {
+        c.vertices.push(Vertex { at: p, color })
+        c.vertices.push(Vertex { at: q, color })
+        c.vertices.push(Vertex { at: r, color })
+        return
+    }
+    c.pane((lane(p, 3) + lane(q, 3) + lane(r, 3)) / 3.0, 3)
+    c.glass.push(Vertex { at: p, color })
+    c.glass.push(Vertex { at: q, color })
+    c.glass.push(Vertex { at: r, color })
+}
+
+/// Queues the next `count` see-through vertices, all at `depth`.
+priv fn Canvas.pane(mut c: Canvas, depth: f32, count: u32) {
+    // The order of the numbers as signed bits, turned round: far before near.
+    let bits = depth.to_bits()
+    let rank = if bits >> 31 == 0 { 0x7fff_ffff - bits } else { bits }
+    c.panes.push(Pane { rank, first: c.glass.len().to_u32(), count })
+}
+
+/// A segment of constant width on screen, cut where it passes the eye. Its ends are seen points.
+priv fn Canvas.line(
+    mut c: Canvas, lens: Lens, from: simd<f32, 4>, to: simd<f32, 4>, color: simd<f32, 4>, stroke: Stroke,
+) {
+    let (a, b) = (from, to)
+    if lane(a, 2) < NEAR && lane(b, 2) < NEAR { return }
+    if lane(a, 2) < NEAR { a = cut(a, b) }
+    if lane(b, 2) < NEAR { b = cut(b, a) }
+    let along = b / all(lane(b, 2)) - a / all(lane(a, 2))
+    let (x, y) = (lane(along, 0), lane(along, 1))
+    let scale = unit(x * x + y * y)
+    // Half the width across the line, in clip units at depth 1.
+    let side = four(-(y * scale), x * scale, 0.0, 0.0) / lens.half * all(stroke.width * 0.5)
+    let (p, q) = (lens.clip(a), lens.clip(b))
+    let (near, far) = (lane(p, 3), lane(q, 3))
+    let (dp, dq) = (side * all(near), side * all(far))
+    let ink = four(lane(color, 0), lane(color, 1), lane(color, 2), stroke.alpha)
+    c.pane((near + far + far + near + far + near) / 6.0, 6)
+    c.glass.push(Vertex { at: p - dp, color: ink })
+    c.glass.push(Vertex { at: q - dq, color: ink })
+    c.glass.push(Vertex { at: q + dq, color: ink })
+    c.glass.push(Vertex { at: p - dp, color: ink })
+    c.glass.push(Vertex { at: q + dq, color: ink })
+    c.glass.push(Vertex { at: p + dp, color: ink })
+}
+
+/// The point between `behind` and `ahead` that is just far enough from the eye.
+priv fn cut(behind: simd<f32, 4>, ahead: simd<f32, 4>) -> simd<f32, 4> {
+    let t = (NEAR - lane(behind, 2)) / (lane(ahead, 2) - lane(behind, 2))
+    behind * all(1.0 - t) + ahead * all(t)
+}
+
+/// A radix sort: equal ranks keep their order.
+@overflow(wrap)
+priv fn Canvas.sort_panes(mut c: Canvas) {
+    let count = c.panes.len()
+    if count < 2 { return }
+    for _ in c.spare.len()..std.num.max(count, c.spare.len()) { c.spare.push(Pane { rank: 0, first: 0, count: 0 }) }
+    for shift in [0u32, 8, 16, 24] {
+        let starts: [u32; 256] = [0; 256]
+        for pane in c.panes { starts[((pane.rank >> shift) & 255).to_u64()] += 1 }
+        let next: u32 = 0
+        for i in 0..256 {
+            let here = starts[i]
+            starts[i] = next
+            next += here
+        }
+        for pane in c.panes {
+            let digit = ((pane.rank >> shift) & 255).to_u64()
+            c.spare[starts[digit].to_u64()] = pane
+            starts[digit] += 1
+        }
+        c.spare.truncate(count)
+        std.mem.swap(mut c.panes, mut c.spare)
+    }
+}
+
+/// Puts each face's normal in its corners' fourth lanes.
+pub fn face_out(mut shape: [simd<f32, 4>]) {
+    let i: u64 = 0
+    while i + 3 <= shape.len() {
+        let (p, q, r) = (shape[i], shape[i + 1], shape[i + 2])
+        let across = cross(q - p, r - p)
+        let normal = across * all(unit(dot(across, across)))
+        shape[i] = with_fourth(p, lane(normal, 0))
+        shape[i + 1] = with_fourth(q, lane(normal, 1))
+        shape[i + 2] = with_fourth(r, lane(normal, 2))
+        i += 3
+    }
+}
+
+priv fn with_fourth(p: simd<f32, 4>, w: f32) -> simd<f32, 4> { four(lane(p, 0), lane(p, 1), lane(p, 2), w) }
+
+/// Where a label clears the shape it names: the top centre of its bounds, or above its highest face
+/// when nothing lies under that centre, as between two towers.
+pub fn crown(shape: [simd<f32, 4>]) -> simd<f32, 4> {
+    let least = [std.f32.INFINITY; 3]
+    let most = [-std.f32.INFINITY; 3]
+    for p in shape {
+        for k in 0..3 {
+            let v = lane(p, k)
+            if v < least[k] { least[k] = v }
+            if v > most[k] { most[k] = v }
+        }
+    }
+    let middle = four((least[0] + most[0]) * 0.5, most[1], (least[2] + most[2]) * 0.5, 0.0)
+    let highest = four(lane(middle, 0), -std.f32.INFINITY, lane(middle, 2), 0.0)
+    let i: u64 = 0
+    while i + 3 <= shape.len() {
+        if covers(shape[i], shape[i + 1], shape[i + 2], middle) { return middle }
+        let centre = (shape[i] + shape[i + 1] + shape[i + 2]) / all(3.0)
+        if lane(centre, 1) > lane(highest, 1) { highest = centre }
+        i += 3
+    }
+    if least[0] == most[0] || least[2] == most[2] { middle } else { highest }
+}
+
+/// Whether a face, seen from above, has `p` inside it or on its edge.
+priv fn covers(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, p: simd<f32, 4>) -> bool {
+    let area = turn(a, b, c)
+    let sign: f32 = if area < 0.0 { -1.0 } else { 1.0 }
+    let least = -1e-6 * area.abs()
+    area != 0.0 && turn(a, b, p) * sign >= least && turn(b, c, p) * sign >= least && turn(c, a, p) * sign >= least
+}
+
+/// Twice the signed area, from above, of the triangle `from`, `to`, `p`.
+@inline
+priv fn turn(from: simd<f32, 4>, to: simd<f32, 4>, p: simd<f32, 4>) -> f32 {
+    let (x, z) = (lane(from, 0), lane(from, 2))
+    (lane(to, 0) - x) * (lane(p, 2) - z) - (lane(to, 2) - z) * (lane(p, 0) - x)
+}

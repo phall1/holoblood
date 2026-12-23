@@ -1,0 +1,273 @@
+/// The parts of the page. `tools/evidence-assets` writes this file; do not edit it.
+namespace compare
+
+priv const PAGE: str = r##"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Image review</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#222622;background:#181a1d;--rule:#d7d7ce;--accent:#ff9955}
+body{margin:0;display:grid;grid-template:60px minmax(0,1fr)/minmax(0,1fr) 324px;height:100dvh}
+button,input,textarea{font:inherit}button{cursor:pointer;background:transparent;border:0;color:inherit;border-radius:6px;min-height:32px;padding:6px 11px;font-size:13px;font-weight:500}
+button:hover{background:#87878029}button:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+header,nav,footer,.row{display:flex;align-items:center;gap:8px}
+header{grid-column:1/-1;background:#f6f5f0;padding:0 20px;border-bottom:1px solid var(--rule);gap:16px}
+header svg{flex:none}h1{font-size:17px;font-weight:600;letter-spacing:-.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}
+.space{flex:1}.caps,dt{font-size:11px;letter-spacing:1px;text-transform:uppercase;font-weight:650}
+.caps{color:#63675e}.primary{background:#222722;color:white;white-space:nowrap}.primary:hover{background:#424841}
+main{display:grid;grid-template-rows:auto minmax(0,1fr) auto;color:#f3f1eb;min-width:0}
+nav,footer{justify-content:center;padding:12px;flex-wrap:wrap}
+nav button[aria-pressed=true]{background:#f3f1eb;color:#191b1b}
+#stage{position:relative;overflow:hidden}canvas{touch-action:none;width:100%;height:100%;display:block;cursor:grab}
+canvas:active{cursor:grabbing}
+#divider{position:absolute;top:0;bottom:0;margin-left:-20px;width:40px;cursor:ew-resize;touch-action:none;background:linear-gradient(to right,transparent 19px,#fff 19px 21px,transparent 21px);padding:0}
+#divider:after{content:"‹  ›";display:grid;place-items:center;margin:auto;width:34px;height:34px;background:#fff;color:#222;border-radius:50%;font:600 18px system-ui;box-shadow:0 1px 8px #0004}
+#dates{position:absolute;inset:12px 14px auto;display:flex;justify-content:space-between;pointer-events:none;gap:16px}
+#dates span{font:500 12px system-ui;background:#131615dc;border-radius:4px;padding:6px 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+footer{justify-content:flex-start;font-variant-numeric:tabular-nums;color:#cbcfc9;font-size:12px}footer button{background:#262a2c}
+aside{background:#f6f5f0;overflow:auto;padding:0 22px 22px}
+section{border-bottom:1px solid var(--rule);padding:20px 0}section:last-child{border:0}
+h2{font-size:15px;letter-spacing:-.3px;margin:0 0 14px}
+.row{justify-content:space-between;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.big{font-size:34px;font-weight:500;letter-spacing:-1.6px;line-height:1.2}
+.track{height:7px;margin:14px 0;border-radius:8px;overflow:hidden;background:#dadbd3;display:flex}
+#strong{background:#d94c37}#uncertain{background:#e4a847}
+.key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:7px}
+p,small,summary{color:#60635c;font-size:12px}p{margin:9px 0 0}summary{cursor:pointer}
+dl{margin:0}dt{color:#61645b;font-size:10px}dd{font-weight:550;margin:0}
+dl .row{padding:5px 0}input,textarea{width:100%;padding:8px 10px;background:white;border:1px solid #cfcec5;border-radius:6px;color:#252822}
+textarea{min-height:64px;resize:vertical}#notes{padding:0;list-style:none;overflow-wrap:anywhere}
+#notes li{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+#notes button{text-align:left;padding:4px}
+code{display:block;overflow-wrap:anywhere;font-size:11px;margin:6px 0}#credit{overflow-wrap:anywhere}
+@media(max-width:800px){body{display:block}header{height:55px;padding:0 12px;gap:8px}header .caps{display:none}main{height:72dvh;min-height:400px}nav,footer{gap:4px;padding:8px}button{padding:5px 8px}aside{overflow:visible}#pixel{font-size:11px}}
+</style>
+<header>
+  <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 3h9v18H1zM14 3h9v6h-9zM14 12h9v9h-9z"/></svg>
+  <span class="caps">Image review</span><h1 id="title"></h1><div class="space"></div>
+  <button id="report">Report</button><button class="primary" id="export">Export case ↗</button>
+</header>
+<main>
+  <nav aria-label="Image mode">
+    <button data-mode="before">Before</button><button data-mode="split" aria-pressed="true">Split</button>
+    <button data-mode="after">After</button><button data-mode="change">Changes</button>
+    <button data-mode="residual">Residual</button>
+  </nav>
+  <div id="stage">
+    <canvas tabindex="0" aria-label="Aligned imagery. Arrow keys pan, plus and minus zoom. Click to mark a pixel."></canvas>
+    <div id="dates"><span></span><span></span></div>
+    <button id="divider" role="slider" aria-label="Comparison divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></button>
+  </div>
+  <footer><button id="less" aria-label="Zoom out">−</button><span id="scale"></span><button id="more" aria-label="Zoom in">+</button><button id="fit">Fit</button><div class="space"></div><span id="pixel">Click a point to inspect</span></footer>
+</main>
+<aside>
+  <section><h2>Visual difference</h2>
+    <div class="row"><span class="big" id="percent"></span><small>of shared pixels</small></div>
+    <div class="track"><div id="strong"></div><div id="uncertain"></div></div>
+    <div class="row"><span><i class="key" style="background:#d94c37"></i>Strong</span><span id="strongCount"></span></div>
+    <div class="row"><span><i class="key" style="background:#e4a847"></i>Uncertain</span><span id="uncertainCount"></span></div>
+    <p>Pixel differences can reflect light, cloud, annotation or alignment. They do not establish a cause or physical area.</p>
+  </section>
+  <section><h2>Alignment</h2><dl id="quality"></dl></section>
+  <section><div class="row"><h2>Observations</h2><small id="coords">No point selected</small></div>
+    <form><textarea maxlength="750" placeholder="Describe what you can see…" required aria-label="Observation"></textarea>
+    <div class="row"><small id="hint" role="status">Notes stay in this tab until exported.</small><button class="primary">Add note</button></div></form>
+    <ol id="notes"></ol>
+  </section>
+  <section><details><summary>Sources and SHA-256</summary><div id="sources"></div></details><p id="credit"></p></section>
+</aside>
+<script type="application/json" id="bundle"><!--BUNDLE--></script>
+<script type="module">/*SCRIPT*/</script>
+</html>
+"##
+
+priv const REVIEW: str = r##"const $ = id => document.getElementById(id);
+const data = JSON.parse($("bundle").textContent);
+const {report, images} = data;
+const {width:w, height:h, change, registration:fit, sources} = report;
+const canvas = document.querySelector("canvas"), ctx = canvas.getContext("2d");
+const divider = $("divider"), dates = [...$("dates").children];
+const percent = n => `${(100*n).toFixed(2)}%`;
+const label = key => data[key] || sources[key].name;
+function element(tag,text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  return el;
+}
+document.title = $("title").textContent = data.title;
+$("credit").textContent = data.credit || "";
+$("percent").textContent = percent(change.strong_fraction);
+for (const key of ["strong","uncertain"]) {
+  $(key).style.width = `${100*change[key+"_fraction"]}%`;
+  $(key+"Count").textContent = change[key+"_pixels"].toLocaleString();
+}
+for (const [key,value] of [
+  ["Overlap",percent(fit.overlap_fraction)],["Inliers",`${fit.inliers} / ${fit.matches}`],
+  ["Median error",`${fit.median_error_px.toFixed(2)} px`],["Frame",`${w} × ${h}`]
+]) {
+  const row = element("div","");
+  row.className="row";
+  row.append(element("dt",key),element("dd",value));
+  $("quality").append(row);
+}
+for (const key of ["before","after"]) {
+  $("sources").append(element("p",label(key)),element("code",sources[key].sha256));
+}
+await Promise.all(Object.keys(images).map(async key=>{
+  const img = new Image();
+  img.src = "data:image/png;base64,"+images[key];
+  await img.decode();
+  images[key] = img;
+}));
+const sample = document.createElement("canvas");
+sample.width=sample.height=1;
+const reader=sample.getContext("2d",{willReadFrequently:true});
+const clamp=(v,min,max)=>Math.max(min,Math.min(v,max));
+let mode="split", split=.5, zoom=1, x=0, y=0, point=null, drag=null;
+const notes=[];
+function frame() {
+  const {width,height}=canvas.getBoundingClientRect();
+  const k=Math.min(width/w,height/h)*zoom;
+  const dx=Math.max(0,(w*k-width)/2), dy=Math.max(0,(h*k-height)/2);
+  x=clamp(x,-dx,dx); y=clamp(y,-dy,dy);
+  return {width,height,k,left:(width-w*k)/2+x,top:(height-h*k)/2+y};
+}
+function draw() {
+  const {width,height,k,left,top}=frame();
+  const ratio=Math.min(2,window.devicePixelRatio);
+  if(!width||!height)return;
+  canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
+  ctx.scale(ratio,ratio);
+  ctx.imageSmoothingEnabled=k<3;
+  const image = key=>ctx.drawImage(images[key],left,top,w*k,h*k);
+  if (mode==="split") {
+    image("before");
+    ctx.save();
+    ctx.beginPath();ctx.rect(width*split,0,width,height);ctx.clip();
+    image("after");ctx.restore();
+  } else image(mode);
+  notes.forEach((note,i)=>mark(note,String(i+1)));
+  if(point)mark(point,"+");
+  function mark(p,name) {
+    const px=left+(p.x+.5)*k,py=top+(p.y+.5)*k;
+    ctx.fillStyle="#ff9955";ctx.strokeStyle="#222";ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.arc(px,py,10,0,2*Math.PI);ctx.fill();ctx.stroke();
+    ctx.fillStyle="#171818";ctx.font="bold 12px system-ui";ctx.textAlign="center";
+    ctx.fillText(name,px,py+4);
+  }
+  divider.hidden=mode!=="split";
+  divider.style.left=`${split*100}%`;
+  divider.setAttribute("aria-valuenow",Math.round(split*100));
+  $("scale").textContent=Math.round(zoom*100)+"%";
+  dates[0].textContent=mode==="split"?label("before"):({change:"Difference classes",residual:"Residual intensity"}[mode]||label(mode));
+  dates[1].hidden=mode!=="split";
+  dates[1].textContent=label("after");
+}
+new ResizeObserver(draw).observe($("stage"));
+for (const button of document.querySelectorAll("[data-mode]")) {
+  button.onclick=()=>{
+    mode=button.dataset.mode;
+    for(const b of document.querySelectorAll("[data-mode]"))b.setAttribute("aria-pressed",b===button);
+    draw();
+  };
+}
+function magnify(factor,px=0,py=0) {
+  const next=clamp(zoom*factor,1,16);
+  x=px+(x-px)*next/zoom; y=py+(y-py)*next/zoom;
+  zoom=next;draw();
+}
+$("fit").onclick=()=>magnify(0);
+$("less").onclick=()=>magnify(1/1.5);
+$("more").onclick=()=>magnify(1.5);
+canvas.onwheel=e=>{
+  e.preventDefault();
+  magnify(Math.exp(-e.deltaY*.002),e.offsetX-canvas.clientWidth/2,e.offsetY-canvas.clientHeight/2);
+};
+function slide(e) {
+  const bounds=canvas.getBoundingClientRect();
+  split=clamp((e.clientX-bounds.left)/bounds.width,.04,.96);draw();
+}
+divider.onpointerdown=e=>{divider.setPointerCapture(e.pointerId);slide(e)};
+divider.onpointermove=e=>{if(divider.hasPointerCapture(e.pointerId))slide(e)};
+divider.onkeydown=e=>{
+  if(!["ArrowLeft","ArrowRight"].includes(e.key))return;
+  e.preventDefault();split=clamp(split+(e.key==="ArrowLeft"?-.04:.04),.04,.96);draw();
+};
+canvas.onkeydown=e=>{
+  if(e.key==="+"||e.key==="=")return magnify(1.5);
+  if(e.key==="-")return magnify(1/1.5);
+  if(e.key==="Enter")return inspect(canvas.clientWidth/2,canvas.clientHeight/2);
+  const step={ArrowRight:[-30,0],ArrowLeft:[30,0],ArrowDown:[0,-30],ArrowUp:[0,30]}[e.key];
+  if(step){e.preventDefault();x+=step[0];y+=step[1];draw()}
+};
+function inspect(px,py){
+  const {left,top,k}=frame();
+  const u=Math.floor((px-left)/k),v=Math.floor((py-top)/k);
+  if(u<0||v<0||u>=w||v>=h)return;
+  reader.drawImage(images.classes,u,v,1,1,0,0,1,1);
+  const value=reader.getImageData(0,0,1,1).data[0];
+  const verdict=["Below threshold","Uncertain","Strong"][value]||"Outside overlap";
+  point={x:u,y:v,verdict};
+  $("coords").textContent=`${u}, ${v} px`;
+  $("pixel").textContent=`${u}, ${v} · ${verdict}`;
+  draw();
+}
+canvas.onpointerdown=e=>{
+  canvas.setPointerCapture(e.pointerId);
+  drag={id:e.pointerId,x,y,px:e.clientX,py:e.clientY};
+};
+canvas.onpointermove=e=>{
+  if(drag?.id!==e.pointerId)return;
+  x=drag.x+e.clientX-drag.px;y=drag.y+e.clientY-drag.py;draw();
+};
+canvas.onpointerup=e=>{
+  if(drag?.id!==e.pointerId)return;
+  if(Math.hypot(e.clientX-drag.px,e.clientY-drag.py)<4)inspect(e.offsetX,e.offsetY);
+  drag=null;
+};
+canvas.onpointercancel=()=>{drag=null};
+function list(){
+  $("notes").replaceChildren(...notes.map((note,i)=>{
+    const li=element("li",""),go=element("button",`${i+1}. ${note.text}`),remove=element("button","×");
+    go.onclick=()=>{zoom=3;const {k}=frame();x=(w/2-note.x-.5)*k;y=(h/2-note.y-.5)*k;draw()};
+    remove.setAttribute("aria-label",`Remove note ${i+1}`);
+    remove.onclick=()=>{notes.splice(i,1);list();draw()};
+    li.append(go,remove);return li;
+  }));
+}
+document.querySelector("form").onsubmit=e=>{
+  e.preventDefault();
+  const field=document.querySelector("textarea"),text=field.value.trim();
+  if(!point || !text){$("hint").textContent="Select a point and enter a note.";return}
+  if(notes.length>=60){$("hint").textContent="60 notes per export.";return}
+  notes.push({...point,text,at:Math.floor(Date.now()/1000)});
+  field.value="";point=null;$("coords").textContent="No point selected";
+  $("hint").textContent="Export to save your notes.";
+  list();draw();
+};
+function download(file,obj){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:"application/json"}));
+  const link=document.createElement("a");link.download=file;link.href=url;link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+$("report").onclick=()=>download("comparison.json",{...report,credit:data.credit,notes});
+$("export").onclick=()=>{
+  const at=Math.floor(Date.now()/1000);
+  const add=fields=>({op:"case",input:{action:"add",case:"comparison",at,...fields}});
+  const steps=["before","after"].map(key=>add({
+    kind:"source",id:`image:${key}`,text:`${key}: ${label(key)}`.slice(0,512),
+    source:(data.credit||"Local image").slice(0,400),reference:"sha256:"+sources[key].sha256
+  }));
+  const cites=["image:before","image:after"];
+  steps.push(add({kind:"annotation",id:"comparison:alignment",source:"HoloRune image registration",cites,
+    text:`${fit.inliers}/${fit.matches} inliers; median residual ${fit.median_error_px.toFixed(2)} px. ${percent(change.strong_fraction)} strong visual difference in overlap.`}));
+  notes.forEach((n,i)=>steps.push(add({kind:"annotation",id:`note:${i+1}`,source:"Local reviewer",at:n.at,cites,
+    text:`Before pixel (${n.x}, ${n.y}), ${n.verdict}: ${n.text}`})));
+  steps.push({op:"layout",input:{steps:48,planar:true}});
+  download("comparison.plan.json",{create:true,steps});
+};
+draw();
+"##

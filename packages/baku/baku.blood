@@ -1,0 +1,240 @@
+/// Baku scenes as room entities. The bridge only reads: it never edits or closes the Baku session.
+namespace baku
+
+pub const GUIDE: str = "Start or open a named local Baku scene with ba. Run `holo --session ROOM baku NAME`\nto import from Baku session NAME into an existing HoloRune session ROOM.\nThe bridge runs `ba session watch NAME --once --format binary` (Baku 0.7.5).\nIt reads the current visible triangles and base colors, converting Blender's\nZ-up coordinates to Y-up (x, z, -y). Cameras and animation stay in Baku.\nFor live updates, run `ba session watch NAME --format binary | holo -s ROOM baku NAME --stream`.\nUse the same NAME on both sides. Start with a fresh watch; each revision prints\none JSON receipt with the Baku and room revisions and visible mesh count.\nRestart the pipe after a skipped revision, truncated packet or cache error.\nThe last successful commit remains available. Neither mode edits or closes\nthe Baku scene."
+
+priv const CACHE_LIMIT: u64 = 134_217_728
+priv const ITEM_LIMIT: u64 = 100_000
+priv const GEOMETRY_LIMIT: u64 = 500_000
+
+/// The scene as the packets so far describe it.
+priv struct Scene {
+    objects: Map<str, Object> = Map.new()
+    buffers: Map<str, Vec<u8>> = Map.new()
+    frame: i64 = 0
+    revision: Option<u64> = .None
+}
+
+priv fn check_session(session: str) fails { val.Fail } {
+    let ok = session.len() >= 1 && session.len() <= 64 && word(session.byte(0))
+    for i in 0..session.len() {
+        let c = session.byte(i)
+        if !word(c) && c != '.' && c != '_' && c != '-' { ok = false }
+    }
+    val.ensure(ok, "expected a local Baku session name")?
+}
+
+priv fn word(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+// Packets
+
+/// Applies the next packet and answers its revision, or nothing at the end.
+priv fn Scene.decode(mut s: Scene, mut r: Reader) -> Option<u64> needs { input.Feed } fails { val.Fail } {
+    let .Some(delta) = header(mut r)? else { return .None }
+    let revision = delta.revision
+    // The watch cursor starts at 1, independently of scene_revision. Skipping even one patch can
+    // silently leave stale transforms or objects.
+    let last = s.revision ?? 0
+    if last == std.u64.MAX || revision != last + 1 { fail bad("unexpected Baku revision $revision; restart with a fresh watch") }
+    let known: Option<i64> = if s.revision.is_some() { .Some(s.frame) } else { .None }
+    s.frame = match delta.frame { .Some(f) => f, .None => val.need(known, "missing initial frame")? }
+    s.update_objects(delta.removed, delta.objects)?
+    s.read_meshes(mut r, delta.meshes)?
+    s.revision = .Some(revision)
+    .Some(revision)
+}
+
+priv fn Scene.update_objects(mut s: Scene, removed: Vec<str>, patches: Vec<Patch>) fails { val.Fail } {
+    for name in removed { let _ = s.objects.remove(name) }
+    let seen: Set<str> = Set.new()
+    for patch in patches {
+        val.ensure(!seen.contains(patch.name), "duplicate object")?
+        seen.insert(patch.name.clone())
+        let object = merged(patch, s.objects.get_cloned(patch.name))?
+        s.objects.insert(patch.name.clone(), move object)
+        val.ensure(s.objects.len() <= ITEM_LIMIT, "too many Baku objects")?
+    }
+}
+
+priv fn Scene.read_meshes(mut s: Scene, mut r: Reader, meshes: Vec<Mesh>) needs { input.Feed } fails { val.Fail } {
+    let budget = CACHE_LIMIT
+    val.ensure(meshes.len() <= ITEM_LIMIT, "too many Baku meshes")?
+    for mesh in meshes {
+        val.ensure(mesh.mesh_hash.len() >= 1 && mesh.mesh_hash.len() <= 128, "invalid mesh hash")?
+        val.ensure(!s.buffers.contains(mesh.mesh_hash), "duplicate mesh")?
+        val.ensure(mesh.bytes <= budget, "Baku packet exceeds mesh limit")?
+        budget -= mesh.bytes
+        let bytes = exact(mut r, mesh.bytes, "truncated Baku mesh")?
+        let _ = geometry(bytes)?
+        s.buffers.insert(mesh.mesh_hash.clone(), move bytes)
+    }
+    s.trim_cache()?
+}
+
+priv fn Scene.cached(s: Scene) -> u64 {
+    let n: u64 = 0
+    for b in s.buffers.values_view() { n += b.len() }
+    n
+}
+
+/// Drops unused meshes, but only once the cache is over its limits: a later object can reuse a
+/// previously removed mesh without resending it.
+priv fn Scene.trim_cache(mut s: Scene) fails { val.Fail } {
+    if s.cached() <= CACHE_LIMIT && s.buffers.len() <= ITEM_LIMIT { return }
+    let live: Set<str> = Set.new()
+    for o in s.objects.values_view() { live.insert(o.mesh_hash.clone()) }
+    for hash in s.buffers.keys() { if !live.contains(hash) { let _ = s.buffers.remove(hash) } }
+    val.ensure(s.cached() <= CACHE_LIMIT, "active Baku meshes exceed 128 MiB")?
+}
+
+// The room
+
+/// Rust's default hash of the source and the name, so a room keeps its IDs.
+priv fn entity_id(source: str, name: str) -> str {
+    let key = std.bytes.Bytes.new()
+    for part in [source.clone(), name.clone()] {
+        key.push_str(part)
+        key.push_byte(255)
+    }
+    let hash = std.crypto.siphash13(0, 0, key.view_range(0, key.len()))
+    let bytes: Vec<u8> = [((hash >> (56 - 8 * i)) & 255).to_u8() for i in 0..8u64]
+    "baku-${std.enc.hex_str(bytes)}"
+}
+
+priv fn instances(source: str, s: Scene) -> world.Entities fails { val.Fail } {
+    let out = world.Entities {}
+    let left = GEOMETRY_LIMIT
+    for o in s.objects.values_view() {
+        if !o.visible { continue }
+        let .Some(mesh) = s.buffers.get_view(o.mesh_hash) else { fail bad("missing Baku mesh") }
+        let g = geometry(mesh.view_of())?
+        // A wire-only object has no triangles.
+        if g.indices == 0 { continue }
+        val.ensure(g.indices <= left, "Baku scene exceeds geometry limit")?
+        left -= g.indices
+        let id = entity_id(source, o.name)
+        val.ensure(!out.has(id), "duplicate object")?
+        out.put(id, entity(o, mesh.view_of(), g, source, s.frame)?)
+    }
+    out
+}
+
+/// Replaces what this session put in the room. Everything is checked before anything changes.
+priv fn replace(mut w: world.World, session: str, s: Scene) -> u64 fails { val.Fail } {
+    let source = "baku:$session"
+    let imported = instances(source, s)?
+    for id in imported.ids {
+        if w.entities.get(id) is .Some(e) && e.source != source { fail bad("entity conflict: $id") }
+    }
+    let count = imported.len()
+    let removed: Set<str> = Set.new()
+    for i in 0..w.entities.len() {
+        let id = w.entities.ids[i]
+        if id.starts_with("baku-") && w.entities.items[i].source == source && !imported.has(id) { removed.insert(id.clone()) }
+    }
+    let kept = world.Entities {}
+    let (ids, items) = (std.mem.replace(mut w.entities.ids, []), std.mem.replace(mut w.entities.items, []))
+    for i in 0..ids.len() {
+        if removed.contains(ids[i]) { continue }
+        let e = items[i].clone()
+        e.links = [l.clone() for l in e.links if !removed.contains(l)]
+        // Links are room edits; Baku never sends them.
+        if imported.find(ids[i]) is .Some(at) && !e.links.is_empty() { imported.items[at].links = e.links.clone() }
+        kept.ids.push(ids[i].clone())
+        kept.items.push(move e)
+    }
+    w.entities = kept
+    w.entities.extend(imported.ids, imported.items)
+    if w.selected is .Some(id) && removed.contains(id) { w.selected = .None }
+    count
+}
+
+/// Applies the one packet in `packet`.
+priv fn apply(mut w: world.World, session: str, packet: [u8]) -> u64 fails { val.Fail } {
+    let s = Scene {}
+    let r = Reader { held: std.bytes.Bytes.new() }
+    r.held.push_bytes(packet)
+    provide { Whole } { val.ensure(s.decode(mut r)?.is_some(), "empty Baku snapshot")? }
+    val.ensure(unread(r) == 0, "unexpected trailing Baku data")?
+    replace(mut w, session, s)?
+}
+
+// Commands
+
+/// No snapshot is longer: the length, the header and the meshes at their limits.
+priv const SNAPSHOT_LIMIT: u64 = 150_994_948
+
+priv fn lossy(b: [u8]) -> str {
+    let raw = std.bytes.Bytes.new()
+    raw.push_bytes(b)
+    std.bytes.Bytes.into_str_lossy(move raw).trim().clone()
+}
+
+priv const SIGNALS: [str; 32] = [
+    "", "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGEMT", "SIGFPE", "SIGKILL", "SIGBUS", "SIGSEGV", "SIGSYS", "SIGPIPE",
+    "SIGALRM", "SIGTERM", "SIGURG", "SIGSTOP", "SIGTSTP", "SIGCONT", "SIGCHLD", "SIGTTIN", "SIGTTOU", "SIGIO", "SIGXCPU", "SIGXFSZ", "SIGVTALRM",
+    "SIGPROF", "SIGWINCH", "SIGINFO", "SIGUSR1", "SIGUSR2",
+]
+
+priv fn ending(e: std.sys.Exit) -> str {
+    match e {
+        .Code { code } => "exit status: $code"
+        .Signal { number } => if number > 0 && number < 32 { "signal: $number (${SIGNALS[number.to_u64()]})" } else { "signal: $number" }
+        .Unknown => "unknown status"
+    }
+}
+
+/// Imports a Baku session's current scene, and answers how many meshes it has.
+pub fn import(mut w: world.World, session: str) -> u64 needs { std.sys.Process } fails { val.Fail } {
+    check_session(session)?
+    let command = std.sys.command("ba")
+    for a in ["session", "watch", session.clone(), "--once", "--format", "binary"] { std.sys.arg(mut command, a) }
+    let options = std.sys.SpawnOptions { stdin: .Null, own_group: false, ..std.sys.SpawnOptions.piped() }
+    let child = try { std.sys.spawn_io(command, options)? } catch { e => fail store.io_fail(e).within("could not run ba; install Baku and put ba on PATH") }
+    let packet = std.bytes.Bytes.new()
+    let failed: Option<val.Fail> = try {
+        while child.read_stdout_some(mut packet)? > 0 { if packet.len() > SNAPSHOT_LIMIT { break } }
+        .None
+    } catch { e => .Some(store.io_fail(e)) }
+    if failed is .Some(_) || packet.len() > SNAPSHOT_LIMIT {
+        std.sys.IoChild.abort(move child)
+        if failed is .Some(e) { fail e.clone() }
+        fail bad("invalid Baku scene snapshot: unexpected trailing Baku data")
+    }
+    let done = try { std.sys.IoChild.close(move child)? } catch { e => fail store.io_fail(e) }
+    let ok = done.status is .Code { code } && code == 0
+    if !ok {
+        let start = packet.view_range(0, std.num.min(packet.len(), 1024))
+        fail bad("ba session watch $session failed (${ending(done.status)}): ${done.stderr.trim()}${lossy(start)}")
+    }
+    try { apply(mut w, session, packet.view_range(0, packet.len()))? } catch { e => fail e.within("invalid Baku scene snapshot") }
+}
+
+/// Commits the scene to the room and answers the receipt. The room is reloaded after waiting for
+/// the packet, to keep unrelated edits.
+priv fn Scene.commit(s: Scene, room: store.Store, name: str, source: str, revision: u64) -> val.Value needs { std.sys.Fs } fails { val.Fail } {
+    let w = room.load(name)?
+    let count = replace(mut w, source, s)?
+    let saved = room.commit(name, w.revision, w)?
+    val.object([
+        ("source", val.str(source)), ("baku_revision", val.uint(revision)), ("revision", val.uint(saved.revision)), ("meshes", val.uint(count)),
+        ("frame", val.int(s.frame)),
+    ])
+}
+
+/// Commits every packet on standard input to the room `name`, with one receipt line each.
+pub fn stream(room: store.Store, name: str, source: str) needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    provide { input.FromStdin } { follow(room, name, source)? }
+}
+
+priv fn follow(room: store.Store, name: str, source: str) needs { input.Feed, std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    check_session(source)?
+    let _ = room.load(name)?
+    let r = Reader { held: std.bytes.Bytes.new() }
+    let s = Scene {}
+    while s.decode(mut r)? is .Some(revision) {
+        let line = s.commit(room, name, source, revision)?.encode()
+        try { std.sys.Stdio.write_out("$line\n")? } catch { e => fail store.io_fail(e) }
+    }
+    val.ensure(s.revision.is_some(), "empty Baku stream")?
+}

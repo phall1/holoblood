@@ -39,8 +39,8 @@ pub fn Table.put<T>(mut t: Table<T>, move name: str, move item: T) -> bool {
         t.items[at] = item
         return false
     }
-    let _ = try t.names.insert(at, move name)
-    let _ = try t.items.insert(at, move item)
+    t.names.insert(at, move name) ?? ()
+    t.items.insert(at, move item) ?? ()
     true
 }
 

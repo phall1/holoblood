@@ -1,0 +1,105 @@
+/// Exact-area coverage after font-rs (Raph Levien, Apache 2.0), as the ab_glyph crate has it. Each
+/// edge adds to a running sum along the rows. Kept to its order of arithmetic, so the pixels match.
+namespace font
+
+/// Coverage per pixel, 0 to about 1, for the pixels whose corner is at `x`, `y`.
+pub struct Mask { x: i32, y: i32, w: u64, h: u64, coverage: Vec<f32> }
+
+/// Draws a glyph with its origin at `x` on the baseline; y goes down. Nothing for a blank.
+pub fn Font.mask(f: Font, glyph: u64, scale: f32, x: f32) -> Option<Mask> {
+    let o = f.outline(glyph)
+    if !(o.min.x < o.max.x && o.min.y < o.max.y) { return .None }
+    let (whole, part) = (x.trunc(), x - x.trunc())
+    let left = (o.min.x * scale + part).floor() + whole
+    let right = (o.max.x * scale + part).ceil() + whole
+    let top = (o.max.y * -scale).floor()
+    let bottom = (o.min.y * -scale).ceil()
+    let r = Raster.new((right - left).to_u64(), (bottom - top).to_u64())
+    let shift = math.Vec2 { x: x - left, y: 0.0 - top }
+    let size = math.Vec2 { x: scale, y: -scale }
+    for c in o.curves {
+        let (from, to) = (c.from.mul(size).add(shift), c.to.mul(size).add(shift))
+        match c.bend { .Some(b) => r.curve(from, b.mul(size).add(shift), to), .None => r.line(from, to) }
+    }
+    .Some(Mask { x: left.to_i32(), y: top.to_i32(), w: r.w, h: r.h, coverage: r.coverage() })
+}
+
+/// What each pixel adds to the coverage left of it.
+priv struct Raster { w: u64, h: u64, steps: Vec<f32> }
+
+priv fn Raster.new(w: u64, h: u64) -> Raster { Raster { w, h, steps: [0.0f32 for _ in 0..w * h + 4] } }
+
+priv fn Raster.coverage(r: Raster) -> Vec<f32> {
+    let sum: f32 = 0.0
+    let out: Vec<f32> = Vec.with_capacity(r.w * r.h)
+    for i in 0..r.w * r.h {
+        sum += r.steps[i]
+        out.push(sum.abs())
+    }
+    out
+}
+
+priv fn Raster.curve(mut r: Raster, a: math.Vec2, b: math.Vec2, c: math.Vec2) {
+    let dx = a.x - 2.0 * b.x + c.x
+    let dy = a.y - 2.0 * b.y + c.y
+    let bow = dx * dx + dy * dy
+    if bow < 0.333 { return r.line(a, c) }
+    let pieces = 1 + (3.0 * bow).sqrt().sqrt().floor().to_u64()
+    let step = 1.0 / pieces.to_f32()
+    let (here, t) = (a, 0.0f32)
+    for _ in 1..pieces {
+        t += step
+        let next = a.lerp(b, t).lerp(b.lerp(c, t), t)
+        r.line(here, next)
+        here = next
+    }
+    r.line(here, c)
+}
+
+priv fn Raster.line(mut r: Raster, from: math.Vec2, to: math.Vec2) {
+    if (from.y - to.y).abs() <= std.f32.EPSILON { return }
+    let down = from.y < to.y
+    let (a, b) = if down { (from, to) } else { (to, from) }
+    let sign: f32 = if down { 1.0 } else { -1.0 }
+    let slope = (b.x - a.x) / (b.y - a.y)
+    let x = if a.y < 0.0 { a.x - a.y * slope } else { a.x }
+    for y in a.y.to_u64()..std.num.min(r.h, b.y.ceil().to_u64()) {
+        let dy = (y + 1).to_f32().min(b.y) - y.to_f32().max(a.y)
+        let next = x + slope * dy
+        if r.span(y, x, next, dy * sign) { x = next }
+    }
+}
+
+/// One edge within one row: `d` of the row's height, from `x` to `next`. False when it starts before
+/// the first pixel.
+priv fn Raster.span(mut r: Raster, y: u64, x: f32, next: f32, d: f32) -> bool {
+    let (x0, x1) = if x < next { (x, next) } else { (next, x) }
+    let (left, right) = (x0.floor(), x1.ceil())
+    let first = (y * r.w).to_i64() + left.to_i64()
+    if first < 0 { return false }
+    let at = first.to_u64()
+    let wide = right.to_i64() - left.to_i64()
+    if wide <= 1 {
+        let part = 0.5 * (x + next) - left
+        r.add(at, d - d * part)
+        r.add(at + 1, d * part)
+        return true
+    }
+    let s = 1.0 / (x1 - x0)
+    let start = x0 - left
+    let end = x1 - right + 1.0
+    let head = 0.5 * s * (1.0 - start) * (1.0 - start)
+    let tail = 0.5 * s * end * end
+    r.add(at, d * head)
+    if wide == 2 { r.add(at + 1, d * (1.0 - head - tail)) } else {
+        let second = s * (1.5 - start)
+        r.add(at + 1, d * (second - head))
+        for i in 2..wide.to_u64() - 1 { r.add(at + i, d * s) }
+        r.add(at + wide.to_u64() - 1, d * (1.0 - (second + (wide - 3).to_f32() * s) - tail))
+    }
+    r.add(at + wide.to_u64(), d * tail)
+    true
+}
+
+@inline
+priv fn Raster.add(mut r: Raster, at: u64, v: f32) { if at < r.steps.len() { r.steps[at] += v } }

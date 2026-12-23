@@ -32,9 +32,9 @@ priv fn status_line(value: str, mut v: ui.View<Action>) {
 }
 
 /// `value` cut in the middle, with the whole of it as its tip.
-priv fn cut(mut v: ui.View<Action>, mut tip: str, key: str, value: str, help: str, size: f32, hex: u32, width: f32, face: u8 = 0) {
+priv fn cut(mut v: ui.View<Action>, mut tip: str, key: str, value: str, help: str, size: f32, hex: u32, width: f32, face: u8 = ui.FACE_MEDIUM) {
     let id = v.scope_id().child(key)
-    v.text_box(key, middle(mut v, value, size, width, face), .Fill, .Hug, type_style(mut v, size, hex, face))
+    v.text_box(key, middle(mut v, value, size, width, face), .Fill, line_box(size), type_style(mut v, size, hex, face))
     if v.is_hovered(id) { tip = help.clone() }
 }
 
@@ -130,7 +130,7 @@ priv fn records(f: Face, mut v: ui.View<Action>, mut tip: str) {
 priv fn search_row(f: Face, mut v: ui.View<Action>, mut tip: str) {
     v.row("search", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         let style = v.style(ui.Style {
-            font: ui.Font.sized(12.5, 0), color: .Some(shade(if f.search.is_empty() { MUTED } else { INK }, 1.0)), caret_ink: .Some(shade(INK, 1.0))
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(shade(if f.search.is_empty() { MUTED } else { INK }, 1.0)), caret_ink: .Some(shade(INK, 1.0))
             bg: .Some(shade(BASE, 1.0)), hover_bg: .Some(shade(BASE, 1.0)), pressed_bg: .Some(shade(BASE, 1.0))
             border_w: 1.0, border: .Some(shade(LINE, 1.0)), pressed_border: .Some(shade(SAGE, 1.0)), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0)
         })

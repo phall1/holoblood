@@ -1,0 +1,54 @@
+namespace compose
+
+priv fn example() -> val.Value { (guide().get("example") ?? val.Value.Null).to_owned() }
+
+priv fn refuses(move spec: val.Value) -> bool needs { engine.Math } { (try compile(move spec)).is_err() }
+
+test "examples compile and preserve identity" {
+    provide { std.sys.Host, engine.Math.Host, real.Libm } {
+        let recipe = val.parse(std.sys.Fs.read_text("demo/seismic.compose.json")?)?
+        let rows = val.parse(std.sys.Fs.read_text("demo/seismic.rows.json")?)?
+        let ids: Vec<str> = []
+        for i in [1u64, 0] {
+            if rows.at(i) is .Some(row) { ids.push((row.str_of("id") ?? "").to_owned()) }
+        }
+        recipe.set("rows", rows)
+        recipe.set("links", .List([val.strs(ids)]))
+        let page = compile(recipe)?
+        assert (page.payload.get("edges") ?? val.Value.Null).encode() == "[[1,0]]"
+        assert page.report().encode().contains("\"y\":{\"len\":928,")
+        let harmonics = compile(val.parse(std.sys.Fs.read_text("demo/harmonics.compose.json")?)?)?
+        assert harmonics.report.u64_of("rows") == .Some(4096)
+        assert harmonics.payload.encode().contains("{\"id\":\"Sample 4095\",\"index\":4095,\"u\":1.0}")
+    }
+}
+
+test "rejects bad data and expressions" {
+    provide { engine.Math.Host, real.Libm } {
+        let row = (example().get("rows") ?? val.Value.Null).at(0) ?? val.Value.Null
+        let twice = val.list()
+        twice.push(row.to_owned())
+        twice.push(row.to_owned())
+        let patches = [
+            ("links", "[[\"one\",\"missing\"]]"), ("rows", twice.encode()), ("count", "2"),
+            ("views", "[{\"name\":\"A\",\"xyz\":[0,0,\"missing\"]}]"), ("views", "[{\"name\":\"A\",\"xyz\":[0,0,0],\"tone\":2}]"),
+            ("views", "[{\"name\":\"A\",\"xyz\":[0,0,[\"sin\"]]}]"), ("views", "[{\"name\":\"A\",\"globe\":[\"lat\",\"lon\"]}]"),
+        ]
+        assert !refuses(example())
+        for (key, value) in patches {
+            let spec = example()
+            spec.set(key, val.parse(value)?)
+            assert refuses(move spec)
+        }
+    }
+}
+
+test "untrusted text never enters script source" {
+    provide { engine.Math.Host, real.Libm } {
+        let attack = "</script><script>alert(42)</script>"
+        let spec = example()
+        spec.set("title", val.str(attack))
+        let html = compile(move spec)?.html()
+        assert !html.contains(attack) && html.split("</script>").len() == 2
+    }
+}

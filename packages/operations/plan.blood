@@ -1,0 +1,124 @@
+/// Plans: their shape, read with serde's messages.
+namespace operations
+
+const MAX_STEPS: u64 = 64
+
+pub struct Plan {
+    create: bool = false
+    dry_run: bool = false
+    priv expect: Option<u64> = .None
+    priv steps: Vec<Step> = []
+}
+
+pub enum Step {
+    Style { request: val.Value }
+    Project { request: val.Value }
+    Case { request: val.Value }
+    Path { request: val.Value }
+    Nearby { request: val.Value }
+    Query { filter: val.Value }
+    Measure { a: str, b: str }
+    Ingest { batch: val.Value }
+    Maritime { data: val.Value }
+    Terrain { request: val.Value }
+    Volume { request: val.Value }
+    Script { code: str }
+    Timeline { time: f64, speed: Option<f64> }
+    View { name: str }
+    Layout { steps: u32, planar: bool }
+}
+
+const OPS: [str; 15] = ["style", "project", "case", "path", "nearby", "query", "measure", "ingest", "maritime", "terrain", "volume", "script", "timeline", "view", "layout"]
+
+/// Reads a plan. Its own members are taken by name, so their order does not decide which error shows.
+pub fn Plan.from_value(v: val.Value) -> Plan fails { val.Fail } {
+    let .Object(f) = v else { fail world.wrong_type(v, "a map") }
+    let plan = Plan {}
+    if f.find("create") is .Some(i) { plan.create = world.bool_from(f.items[i])? }
+    if f.find("dry_run") is .Some(i) { plan.dry_run = world.bool_from(f.items[i])? }
+    if f.find("expect") is .Some(i) { plan.expect = .Some(world.count_from(f.items[i], "u64")?) }
+    let at = val.need(f.find("steps"), "missing steps")?
+    let .List(rows) = f.items[at] else { fail val.Fail { message: "expected steps array" } }
+    for key in f.keys {
+        val.ensure(key == "create" || key == "dry_run" || key == "expect" || key == "steps", "unknown plan field")?
+    }
+    val.ensure(rows.len() <= MAX_STEPS, "too many steps")?
+    for row in rows.view_of() { plan.steps.push(step_from(row)?) }
+    plan
+}
+
+pub fn Plan.prepend_maritime(mut p: Plan, move data: val.Value) {
+    p.steps.insert(0, .Maritime { data: move data }) ?? ()
+}
+
+priv fn step_from(row: val.Value) -> Step fails { val.Fail } {
+    val.ensure(row.is_object() && row.has("input"), "expected step with op and input")?
+    let input = row.get("input") ?? row
+    let op = row.str_of("op") ?? ""
+    if takes_object(op) { val.ensure(input.is_object(), "expected object input")? }
+    if row is .Object(f) {
+        for key in f.keys {
+            if key != "op" && key != "input" { fail val.Fail { message: "invalid value: string ${val.debug(key)}, expected \"op\" or \"input\"" } }
+        }
+    }
+    let name = match row.get("op") {
+        .Some(.Str(s)) => s.clone()
+        .Some(other) => fail world.wrong_type(other, "string or map")
+        .None => fail val.Fail { message: "missing field `op`" }
+    }
+    let whole = input.to_owned()
+    match name {
+        "style" => .Style { request: whole }
+        "project" => .Project { request: whole }
+        "case" => .Case { request: whole }
+        "path" => .Path { request: whole }
+        "nearby" => .Nearby { request: whole }
+        "query" => .Query { filter: whole }
+        "measure" => measure_from(input)?
+        "ingest" => .Ingest { batch: whole }
+        "maritime" => .Maritime { data: whole }
+        "terrain" => .Terrain { request: whole }
+        "volume" => .Volume { request: whole }
+        "script" => .Script { code: world.str_from(input)? }
+        "timeline" => timeline_from(input)?
+        "view" => .View { name: world.str_from(input)? }
+        "layout" => layout_from(input)?
+        _ => fail world.unknown_variant(name, OPS)
+    }
+}
+
+priv fn takes_object(op: str) -> bool {
+    op == "timeline" || op == "layout" || op == "measure" || op == "project" || op == "style" || op == "case"
+}
+
+priv fn measure_from(v: val.Value) -> Step fails { val.Fail } {
+    let names = ["a", "b"]
+    let (a, b) = ("", "")
+    for i in 0..world.member_count(v, "")? {
+        if world.member_key(v, i, names)? == "a" { a = world.str_from(world.member(v, i))? } else { b = world.str_from(world.member(v, i))? }
+    }
+    world.require(v, "", names, names, [])?
+    .Measure { a, b }
+}
+
+priv fn timeline_from(v: val.Value) -> Step fails { val.Fail } {
+    let names = ["time", "speed"]
+    let time: f64 = 0.0
+    let speed: Option<f64> = .None
+    for i in 0..world.member_count(v, "")? {
+        if world.member_key(v, i, names)? == "time" { time = world.f64_from(world.member(v, i))? } else { speed = world.opt_f64_from(world.member(v, i))? }
+    }
+    world.require(v, "", names, ["time"], [])?
+    .Timeline { time, speed }
+}
+
+priv fn layout_from(v: val.Value) -> Step fails { val.Fail } {
+    let names = ["steps", "planar"]
+    let steps: u64 = 0
+    let planar = false
+    for i in 0..world.member_count(v, "")? {
+        if world.member_key(v, i, names)? == "steps" { steps = world.count_from(world.member(v, i), "u32", 4_294_967_295)? } else { planar = world.bool_from(world.member(v, i))? }
+    }
+    world.require(v, "", names, ["steps"], [])?
+    .Layout { steps: steps.to_u32(), planar }
+}

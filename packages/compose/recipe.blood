@@ -1,0 +1,194 @@
+/// What a recipe holds, read in serde's order and words.
+namespace compose
+
+priv struct Recipe {
+    title: str = ""
+    subtitle: str = ""
+    source: str = ""
+    id: str = ""
+    label: str = ""
+    metric: Option<str> = .None
+    clock: Option<str> = .None
+    links: Vec<[str; 2]> = []
+    rows: Vec<engine.Table<val.Value>> = []
+    views: Vec<View> = []
+}
+
+priv struct View {
+    name: str = ""
+    globe: Option<[str; 2]> = .None
+    xyz: Option<[val.Value; 3]> = .None
+    axes: Vec<str> = []
+    radius: Option<val.Value> = .None
+    tone: Option<val.Value> = .None
+}
+
+priv const RECIPE_FIELDS: [str; 10] = ["title", "subtitle", "source", "id", "label", "metric", "clock", "links", "rows", "views"]
+priv const VIEW_FIELDS: [str; 6] = ["name", "globe", "xyz", "axes", "radius", "tone"]
+
+priv fn refused(message: str) -> val.Fail { val.Fail { message: message.clone() } }
+
+priv fn read_recipe(v: val.Value) -> Recipe fails { val.Fail } {
+    let r = Recipe {}
+    let f = engine.read_map(v)?
+    for i in 0..f.len() {
+        let item = f.items[i]
+        match f.keys[i] {
+            "title" => { r.title = engine.read_str(item)? }
+            "subtitle" => { r.subtitle = engine.read_str(item)? }
+            "source" => { r.source = engine.read_str(item)? }
+            "id" => { r.id = engine.read_str(item)? }
+            "label" => { r.label = engine.read_str(item)? }
+            "metric" => { r.metric = read_name(item)? }
+            "clock" => { r.clock = read_name(item)? }
+            "links" => { r.links = [ read_pair(x)? for x in engine.read_list(item)? ] }
+            "rows" => { r.rows = [ read_row(x)? for x in engine.read_list(item)? ] }
+            "views" => { r.views = [ read_view(x)? for x in engine.read_list(item)? ] }
+            _ => fail engine.unknown_field(f.keys[i], RECIPE_FIELDS)
+        }
+    }
+    for key in ["title", "source", "id", "label", "rows", "views"] {
+        if !v.has(key) { fail refused("missing field `$key`") }
+    }
+    r
+}
+
+priv fn read_name(v: val.Value) -> Option<str> fails { val.Fail } {
+    if v.is_null() { .None } else { .Some(engine.read_str(v)?) }
+}
+
+/// The items of a fixed-size array.
+priv fn read_array(v: val.Value, count: u64) -> [val.Value] from { v } fails { val.Fail } {
+    let .List(items) = v else { fail engine.misfit(v, "an array of length $count") }
+    if items.len() < count { fail refused("invalid length ${items.len()}, expected an array of length $count") }
+    items.view_of()
+}
+
+/// Serde reads the items it wants before it counts them.
+priv fn check_length(items: [val.Value], count: u64) fails { val.Fail } {
+    if items.len() > count { fail refused("invalid length ${items.len()}, expected fewer elements in array") }
+}
+
+priv fn read_pair(v: val.Value) -> [str; 2] fails { val.Fail } {
+    let items = read_array(v, 2)?
+    let pair = [engine.read_str(items[0])?, engine.read_str(items[1])?]
+    check_length(items, 2)?
+    pair
+}
+
+priv fn read_row(v: val.Value) -> engine.Table<val.Value> fails { val.Fail } {
+    let row: engine.Table<val.Value> = engine.Table {}
+    let f = engine.read_map(v)?
+    for i in 0..f.len() { let _ = row.put(f.keys[i].clone(), f.items[i].clone()) }
+    row
+}
+
+priv fn read_view(v: val.Value) -> View fails { val.Fail } {
+    let view = View {}
+    if v is .List(items) {
+        for i in 0..VIEW_FIELDS.len() {
+            if i < items.len() { view.set(VIEW_FIELDS[i], items[i])? }
+            else if VIEW_FIELDS[i] != "axes" { fail refused("invalid length $i, expected struct View with 6 elements") }
+        }
+        check_length(items, 6)?
+        return view
+    }
+    let .Object(f) = v else { fail engine.misfit(v, "struct View") }
+    for i in 0..f.len() { view.set(f.keys[i], f.items[i])? }
+    if !v.has("name") { fail refused("missing field `name`") }
+    view
+}
+
+priv fn View.set(mut view: View, key: str, v: val.Value) fails { val.Fail } {
+    match key {
+        "name" => { view.name = engine.read_str(v)? }
+        "globe" => { view.globe = if v.is_null() { .None } else { .Some(read_pair(v)?) } }
+        "xyz" => { view.xyz = if v.is_null() { .None } else { .Some(read_triple(v)?) } }
+        "axes" => { view.axes = engine.read_strs(v)? }
+        "radius" => { view.radius = if v.is_null() { .None } else { .Some(v.clone()) } }
+        "tone" => { view.tone = if v.is_null() { .None } else { .Some(v.clone()) } }
+        _ => fail engine.unknown_field(key, VIEW_FIELDS)
+    }
+}
+
+priv fn read_triple(v: val.Value) -> [val.Value; 3] fails { val.Fail } {
+    let items = read_array(v, 3)?
+    check_length(items, 3)?
+    [items[0].clone(), items[1].clone(), items[2].clone()]
+}
+
+priv fn row_value(row: engine.Table<val.Value>) -> val.Value { .Object(val.Fields { keys: row.names.clone(), items: row.items.clone() }) }
+
+priv fn recipe_value(r: Recipe) -> val.Value {
+    let rows = val.list()
+    for row in r.rows { rows.push(row_value(row)) }
+    let views = val.list()
+    for view in r.views { views.push(view.to_value()) }
+    let links = val.list()
+    for link in r.links { links.push(val.strs(link)) }
+    val.object([
+        ("title", val.str(r.title)), ("subtitle", val.str(r.subtitle)), ("source", val.str(r.source)),
+        ("id", val.str(r.id)), ("label", val.str(r.label)), ("metric", val.opt_str(r.metric)), ("clock", val.opt_str(r.clock)),
+        ("links", links), ("rows", rows), ("views", views),
+    ])
+}
+
+priv fn View.to_value(v: View) -> val.Value {
+    let xyz: val.Value = .Null
+    if v.xyz is .Some(items) { xyz = .List([items[0].clone(), items[1].clone(), items[2].clone()]) }
+    val.object([
+        ("name", val.str(v.name)), ("globe", match v.globe { .Some(pair) => val.strs(pair), .None => .Null }), ("xyz", xyz),
+        ("axes", val.strs(v.axes)), ("radius", v.radius.clone() ?? .Null), ("tone", v.tone.clone() ?? .Null),
+    ])
+}
+
+priv const SAFE: f64 = 9_007_199_254_740_991.0
+
+priv fn numeric(row: engine.Table<val.Value>, key: str) -> f64 fails { val.Fail } {
+    let n: Option<f64> = match row.get(key) { .Some(v) => v.as_f64(), .None => .None }
+    let .Some(x) = n else { fail refused("expected numeric field ${engine.quoted(key)}") }
+    if !(x.abs() <= SAFE) { fail refused("${engine.quoted(key)} exceeds safe numeric range") }
+    x
+}
+
+priv fn text(row: engine.Table<val.Value>, key: str) -> str fails { val.Fail } {
+    if row.get(key) is .Some(v) {
+        if v.as_str() is .Some(s) { if !world.blank(s) { return s.to_owned() } }
+    }
+    fail refused("expected nonempty string field ${engine.quoted(key)}")
+}
+
+/// Answers the record's ID.
+priv fn Recipe.check_row(r: Recipe, row: engine.Table<val.Value>) -> str fails { val.Fail } {
+    for v in row.items {
+        if v is .List(_) | .Object(_) { fail refused("expected flat record") }
+        if v.as_f64() is .Some(x) {
+            if !(x.abs() <= SAFE) { fail refused("number exceeds safe range; encode long IDs as strings") }
+        }
+    }
+    let _ = text(row, r.label)?
+    if r.metric is .Some(key) { let _ = numeric(row, key)? }
+    if r.clock is .Some(key) { let _ = numeric(row, key)? }
+    text(row, r.id)?
+}
+
+/// Answers the links as record indices.
+priv fn edges_of(r: Recipe) -> Vec<[u64; 2]> fails { val.Fail } {
+    if world.blank(r.title) || world.blank(r.source) { fail refused("title and source required") }
+    if r.rows.is_empty() || r.rows.len() > 16384 { fail refused("expected 1..16384 rows") }
+    if r.views.is_empty() || r.views.len() > 8 { fail refused("expected 1..8 views") }
+    if r.links.len() > 32768 { fail refused("too many links") }
+    let ids: Map<str, u64> = Map.new()
+    for i in 0..r.rows.len() {
+        let id = try { r.check_row(r.rows[i])? } catch { val.Fail { message } => fail refused("row $i: $message") }
+        if ids.contains(id) { fail refused("duplicate record ID ${engine.quoted(id)}") }
+        ids.insert(move id, i)
+    }
+    let edges: Vec<[u64; 2]> = []
+    for link in r.links { edges.push([endpoint(ids, link[0])?, endpoint(ids, link[1])?]) }
+    edges
+}
+
+priv fn endpoint(ids: Map<str, u64>, id: str) -> u64 fails { val.Fail } {
+    match ids.lookup(id) { .Some(i) => i, .None => fail refused("unknown link endpoint ${engine.quoted(id)}") }
+}

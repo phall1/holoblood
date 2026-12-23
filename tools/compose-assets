@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Writes packages/compose/assets.blood: Blood cannot embed a file, so the page's parts become text."""
+import base64
+import pathlib
+
+root = pathlib.Path(__file__).resolve().parent.parent
+out = [
+    "/// The parts of an offline page. `tools/compose-assets` writes this file; do not edit it.",
+    "namespace compose",
+]
+for name, path in [
+    ("PAGE", "compose/page.html"),
+    ("BINDINGS", "site/holorune.js"),
+    ("STAGE", "compose/stage.js"),
+    ("HOST", "compose/host.js"),
+    ("LAND", "site/land.json"),
+]:
+    text = (root / path).read_text()
+    assert '"##' not in text, path
+    out.append(f'\npriv const {name}: str = r##"{text}"##')
+wasm = base64.b64encode((root / "site/holorune_bg.wasm").read_bytes()).decode()
+out.append(f'\npriv const WASM_BASE64: str = "{wasm}"')
+(root / "packages/compose/assets.blood").write_text("\n".join(out) + "\n")

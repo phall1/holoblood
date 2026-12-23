@@ -1,0 +1,44 @@
+namespace operations
+
+priv fn plan_of(text: str) -> Plan fails { val.Fail } { Plan.from_value(val.parse(text)?)? }
+
+priv fn refused(text: str) -> str {
+    try { let _ = plan_of(text)?; "accepted" } catch { val.Fail { message } => message }
+}
+
+test "strict plan shape" {
+    assert refused("[true,false,null,[]]") == "invalid type: sequence, expected a map"
+    assert refused("{\"expect\":null,\"steps\":[]}") == "invalid type: null, expected u64"
+    assert refused("{\"steps\":[[\"view\",\"graph\"]]}") == "expected step with op and input"
+    assert refused("{\"steps\":[{\"op\":\"layout\",\"input\":[1,true]}]}") == "expected object input"
+}
+
+test "reads see writes and failures publish nothing" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, real.Libm } {
+        let dir = std.test.TempDir.with_prefix("holo-plan")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = store.Store.new(dir.path())
+        let steps = "\"steps\":[{\"op\":\"ingest\",\"input\":{\"source\":\"sensor\",\"samples\":[{\"id\":\"a\",\"time\":10,\"position\":[1,0,0]}]}},{\"op\":\"query\",\"input\":{\"id\":\"a\"}}]"
+        let dry = run(s, "work", plan_of("{\"create\":true,\"dry_run\":true,$steps}")?, 4096)?
+        assert dry.encode().contains("\"count\":1") && s.list()?.is_empty()
+        let _ = run(s, "work", plan_of("{\"create\":true,$steps}")?, 4096)?
+        let bad = plan_of("{\"expect\":0,\"steps\":[{\"op\":\"timeline\",\"input\":{\"time\":9}},{\"op\":\"view\",\"input\":\"bad\"}]}")?
+        let said = try { let _ = run(s, "work", bad, 4096)?; "" } catch { val.Fail { message } => message }
+        assert said == "step 2: invalid view" && s.load("work")?.time == 0.0
+        let edit = plan_of("{\"expect\":0,\"steps\":[{\"op\":\"timeline\",\"input\":{\"time\":9}},{\"op\":\"view\",\"input\":\"atlas\"}]}")?
+        assert run(s, "work", edit, 4096)?.u64_of("revision") == .Some(1)
+        let again = try { let _ = run(s, "work", edit, 4096)?; "" } catch { val.Fail { message } => message }
+        assert again == "revision conflict: expected 0, found 1" && s.read_snapshot("work", "previous")?.time == 0.0
+    }
+}
+
+test "the output budget fails before creation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, real.Libm } {
+        let dir = std.test.TempDir.with_prefix("holo-plan")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = store.Store.new(dir.path())
+        let plan = plan_of("{\"create\":true,\"steps\":[{\"op\":\"view\",\"input\":\"atlas\"}]}")?
+        let said = try { let _ = run(s, "small", plan, 1)?; "" } catch { val.Fail { message } => message }
+        assert said == "result exceeds 1 bytes at step 1" && s.list()?.is_empty()
+    }
+}

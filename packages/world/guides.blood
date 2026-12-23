@@ -40,3 +40,5 @@ pixels is triangle radius (0.5..6). Speed is radians/sec (-100..100); zero freez
 Seek with world.timeline({time:2,speed:1}). Seed defaults to an entity ID hash.
 Up to 64 clouds and 131072 particles total, selected first then ID order; count defaults to 8192.
 Only the cloud anchor is pickable. See demo/vortex.js."##
+
+pub const DENSITY_GUIDE: str = "Atlas density: holo demo --nodes 1000000000 generates synthetic nodes with stable zero-based IDs. holo density FILE --source NAME imports CSV lon,lat without a header or --binary little-endian f32 pairs. world.cell(lon,lat) returns the exact count in the finest cell. holo locate ID replays one synthetic point. Counts are aggregated separately from editable entities."

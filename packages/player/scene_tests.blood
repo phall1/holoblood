@@ -1,0 +1,135 @@
+/// The picture: where things land, what is solid, and how the clock runs.
+namespace player
+
+/// One upright square, two triangles, from (-1,-1,0) to (1,1,0), sliding right over two seconds.
+priv const SQUARE: str = "{\"kind\":\"mesh\",\"label\":\"square\",\"data\":{\"points\":[[-1,-1,0],[1,-1,0],[1,1,0],[-1,-1,0],[1,1,0],[-1,1,0]],\"keyframes\":[{\"time\":0,\"position\":[0,0,0]},{\"time\":2,\"position\":[1,0,0]}]}}"
+
+priv fn playing(entities: str) -> Player fails { Unplayable } {
+    Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"speed\":1,\"camera\":{\"pitch\":0,\"distance\":4},\"entities\":{$entities}}}")?
+}
+
+priv fn square() -> Player fails { Unplayable } { playing("\"a\":$SQUARE")? }
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "a face lands where the native projection puts it" {
+    let p = square()?
+    p.draw(VIEW)
+    assert p.canvas.vertices.len() == 6 && p.canvas.opaque == 6
+    let at = p.canvas.vertices[0].at
+    // focal = 300 * 2.45, so one unit four away is 183.75 px from the centre.
+    assert near(lane(at, 0) / lane(at, 3) * 500.0, -183.75)
+    assert near(lane(at, 1) / lane(at, 3) * 300.0, -183.75)
+    assert near(lane(at, 2) / lane(at, 3), 1.0 - 0.001 / 4.0)
+}
+
+test "a mesh label sits at the top centre of its bounds and follows it" {
+    let p = square()?
+    p.draw(VIEW)
+    assert near(p.canvas.labels[0].x, 500.0) && near(p.canvas.labels[0].y, 300.0 - 183.75)
+    p.seek(2.0)
+    p.draw(VIEW)
+    assert near(p.canvas.labels[0].x, 683.75)
+}
+
+test "see-through panes come last, far to near" {
+    let cable = "{\"kind\":\"path\",\"data\":{\"points\":[[0,0,1],[1,0,1],[1,0,-1],[0,0,-1]]}}"
+    let p = playing("\"a\":$cable,\"b\":$SQUARE")?
+    p.draw(VIEW)
+    assert p.canvas.opaque == 6 && p.canvas.vertices.len() == 6 + 3 * 6
+    assert near(lane(p.canvas.vertices[6].at, 3), 5.0)
+    assert near(lane(p.canvas.vertices[18].at, 3), 3.0)
+}
+
+test "a line through the eye is cut, not dropped or folded" {
+    let p = playing("\"a\":{\"kind\":\"path\",\"data\":{\"points\":[[0.5,0,0],[0.5,0,9]]}}")?
+    p.draw(VIEW)
+    assert p.canvas.vertices.len() == 6
+    for v in p.canvas.vertices {
+        assert lane(v.at, 3) >= 0.00099
+        for k in 0..4 { assert lane(v.at, k).is_finite() }
+    }
+}
+
+test "the clock stops at the end and plays again from the start" {
+    let p = square()?
+    assert p.playing && p.span == Span { start: 0.0, end: 2.0 }
+    p.advance(1.5)
+    assert p.time == 1.5 && p.playing
+    p.advance(1.5)
+    assert p.time == 2.0 && !p.playing
+    p.toggle()
+    assert p.time == 0.0 && p.playing
+    p.seek(9.0)
+    assert p.time == 2.0 && !p.playing
+}
+
+test "reset undoes orbit and zoom" {
+    let p = square()?
+    let home = p.camera_now()
+    p.orbit(100.0, -900.0)
+    p.zoom(1.0)
+    assert p.camera_now().pitch == -1.54
+    assert p.camera_now() != home
+    p.reset()
+    assert p.camera_now() == home
+}
+
+test "a warm frame allocates nothing" {
+    let p = playing("\"a\":$SQUARE,\"b\":{\"kind\":\"path\",\"data\":{\"points\":[[0,0,0],[1,1,1],[2,0,0]]}}")?
+    // The sort's two buffers trade places, so both are warm after two frames.
+    p.draw(VIEW)
+    p.draw(VIEW)
+    let before = std.perf.heap_allocs()
+    p.draw(VIEW)
+    assert std.perf.heap_allocs() == before
+    assert p.canvas.vertices.len() == 18
+}
+
+priv fn posts(x: i64) -> str {
+    let y = x + 1
+    "[$x,0,0],[$y,0,0],[$x,0,1],[$x,3,0],[$y,3,0],[$x,3,1]"
+}
+
+test "a label between two towers moves onto one" {
+    let left = posts(-3)
+    let right = posts(2)
+    let p = playing("\"a\":{\"kind\":\"mesh\",\"label\":\"Towers\",\"data\":{\"points\":[$left,$right]}}")?
+    p.zoom(2.0)
+    p.draw(VIEW)
+    assert (p.canvas.labels[0].x - 500.0).abs() > 20.0
+}
+
+test "a viewer can turn and zoom a camera the file moves" {
+    let p = playing("\"a\":{\"kind\":\"panel\",\"hidden\":true,\"data\":{\"camera_keyframes\":[{\"time\":0,\"yaw\":0,\"pitch\":1.5,\"distance\":4},{\"time\":2,\"yaw\":2,\"pitch\":0,\"distance\":8}]}}")?
+    p.orbit(-125.0, 900.0)
+    p.zoom(0.6931471805599453)
+    assert p.camera_now().yaw == 1.0 && p.camera_now().pitch == 1.54
+    assert (p.camera_now().distance - 8.0).abs() < 1e-9
+    p.seek(2.0)
+    assert p.camera_now().yaw == 3.0
+    assert (p.camera_now().distance - 16.0).abs() < 1e-9
+    p.reset()
+    assert p.camera_now().yaw == 2.0 && p.camera_now().distance == 8.0
+}
+
+priv fn slider(time: str, first: str, last: str) -> (Span, f64) fails { Unplayable } {
+    let keys = "[{\"time\":$first,\"size\":1},{\"time\":$last,\"size\":2}]"
+    let p = Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"speed\":1,\"time\":$time,\"entities\":{\"a\":{\"kind\":\"path\",\"data\":{\"points\":[[0,0,0]],\"keyframes\":$keys}}}}}")?
+    (p.span, p.time)
+}
+
+test "the slider covers the keys and a short lead-in, but not the years before a timestamp" {
+    let years = Span { start: 1.7e9, end: 1.70000001e9 }
+    assert slider("1.7e9", "1.7e9", "1.70000001e9")? == (years, 1.7e9)
+    assert slider("0", "1.7e9", "1.70000001e9")? == (years, 1.7e9)
+    assert slider("0", "2", "12")? == (Span { start: 0.0, end: 12.0 }, 0.0)
+    assert slider("5", "0", "10")? == (Span { start: 0.0, end: 10.0 }, 5.0)
+}
+
+test "zooming keeps a camera the file points straight down" {
+    let p = Player.open("{\"format\":\"holorune.world/1\",\"world\":{\"camera\":{\"pitch\":2.5},\"entities\":{}}}")?
+    p.zoom(0.1)
+    assert p.camera_now().pitch == 2.5
+    p.orbit(0.0, 1.0)
+    assert p.camera_now().pitch == 1.54
+}

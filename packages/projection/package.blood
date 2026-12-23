@@ -1,0 +1,10 @@
+/// `projection`: numeric evidence mapped onto analytical axes.
+Package {
+    name: "projection"
+    deps: [
+        Dep { name: "analysis", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}

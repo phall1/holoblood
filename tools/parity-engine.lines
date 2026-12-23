@@ -1,0 +1,120 @@
+{"op":"guide"}
+{"op":"inspect"}
+{"op":"inspect","zz":1}
+["inspect"]
+["inspect",3]
+["load",0,{"version":1,"size":3,"nodes":{"a":{"op":"u"}},"outputs":{"x":"a"}}]
+["load",0]
+["sample",0.5]
+["sample",0.5,{},false,3]
+["sample"]
+{"op":"load","program":{}}
+{"program":{},"op":"load","revision":1.5}
+{"program":{},"op":"load","revision":-1}
+{"program":{},"op":"load","revision":"x"}
+{"program":{},"op":"load","revision":1,"q":1}
+{"program":{},"op":"load","revision":1}
+{"op":"loa"}
+{"op":5}
+{"op":null}
+{"op":["x"]}
+{}
+[]
+5
+"x"
+null
+true
+1.5
+{"op":"sample","op":"x"}
+{"op":"sample","time":1,"time":2}
+{"op":"sample","time":"a"}
+{"op":"sample","inputs":[]}
+{"op":"sample","inputs":{"a":null}}
+{"op":"sample","advance":null}
+{"op":"sample","time":null}
+{"op":"patch"}
+{"op":"patch","edit":5}
+{"op":"patch","edit":{"expect":{},"nodes":{}}}
+{"op":"patch","edit":{"expect":{},"nodes":{"b":null}}}
+{"op":"patch","edit":{"expect":{"b":null},"nodes":{"b":{"op":"time"}}}}
+{"op":"patch","edit":{"expect":{"b":null},"nodes":{"b":[1]}}}
+{"op":"export"}
+{"op":"checkpoint"}
+{"op":"inspect"}
+{"op":"load","revision":2,"program":[1]}
+{"op":"load","revision":3,"program":{"nodes":{"a":5}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":5}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":1}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":null}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":"u","args":"x"}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":"u","args":null}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":"u","value":"é\n\u0301"}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":"u","values":[1,{}]}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":"u","values":5.0}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":"u","zz":5.0}}}}
+{"op":"load","revision":2,"program":{"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"zz":1,"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"version":1e10,"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"version":5000000000,"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"version":1,"size":-1,"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"version":1,"size":1,"outputs":[1],"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"version":1,"size":1,"outputs":{"x":1e300},"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"version":1,"size":1,"outputs":{"x":true},"nodes":{"a":{"op":"u"}}}}
+{"op":"load","revision":2,"program":{"version":1,"size":1,"outputs":{"x":"a"},"nodes":{"a":{"op":"u"}},"next":null}}
+{"op":"load","revision":2,"program":{"version":1,"size":1,"outputs":{"x":"a"},"nodes":{"a":{"op":"input","name":"q\"é"},"b":{"op":"input","name":"a"}}}}
+{"op":"sample","inputs":{"zz":1}}
+{"op":"sample","inputs":{"a":1,"q\"é":3}}
+{"a":1,"a":2}
+{"a":1,"a" :2}
+{"a":{"b":1,"b"},"a":2}
+{"op":"sample"
+ nope
+{"op":"sample","time":1e999}
+{"op":"checkpoint","op":"export"}
+{"op":"loa", bad
+{"op":"sample","op":"loa"}
+{"op":"load","revision":1,"program":{"a":1,"a":2}}
+{"zz":1,"op":"sample"}
+{"zz":[1],"op":"sample"}
+{"op":"sample","inputs":{"a":[1]},"time":{}}
+{"op":"inspect"} x
+["sample",{}]
+["sample",0.5,{"a":1},true]
+["load","x",1]
+["loa"
+["loa"]
+[5]
+[ 5]
+[null]
+["load"]
+[["load"]]
+["patch"]
+["patch",1,2]
+["guide",1]
+{"op":"load", "revision":18446744073709551616,"program":1}
+{"op":"sample","inputs":{"a":1,"b":"x"},"zz":1}
+{"op":"sample","zz":1,"time":"x"}
+{"op":"load" }
+{ "op" : "loa" }
+{ "op" : [1] }
+{ "op" :{"a":1}}
+{ "op" :1.5 }
+{"a":{"op":"x"},"op":true}
+{"op":-1}
+{"a":1
+{"op":"load","revision":"\u00e9é","program":{}}
+{"op":"sample","advance":1}
+{"time":1,"time":2,"op":"sample"}
+["sample",0.5,{"a":"b"},true]
+["sample","a",{},true]
+{"o\u0070":"guide"}
+{"op":"patch","edit":{"expect":{},"nodes":{}},"zz":1}
+{"zz":1,"op":"patch","edit":{}}
+{"op":"sample","time":0e99999999999}
+{"op":"sample","time":1e-99999999999}
+{"op":"sample","time":-0.0e2147483648}
+{"op":"sample","time":1e2147483648}
+{"op":"sample","time":1e2147483647}
+{"op":"sample","time":1e-2147483647}
+{"op":"sample","time":0.0001e+21474836480}

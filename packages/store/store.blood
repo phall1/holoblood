@@ -95,14 +95,26 @@ pub fn write_synced(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys
     std.sys.Fs.sync(fd, .Stable)?
 }
 
+/// Creates a file a command exports, with the usual permissions, and never replaces one. Leaves
+/// nothing behind when it fails.
+pub fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { val.Fail } {
+    let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 438)? } catch { e => fail io_fail(e) }
+    let wrote = try { std.sys.Fs.write_all(fd, bytes)?; std.sys.Fs.sync(fd, .Stable)? }
+    std.sys.Fs.close_quiet(move fd)
+    if wrote is .Err(e) {
+        let _ = try std.sys.Fs.remove(path)
+        fail io_fail(e)
+    }
+}
+
 priv fn read_file(path: str, context: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { val.Fail } {
     let raw = std.bytes.Bytes.new()
     try { std.sys.Fs.read_into(path, mut raw)? } catch { e => fail io_fail(e).within(context) }
     raw
 }
 
-priv fn read_world(v: val.Value) -> world.World fails { val.Fail } {
-    let w = world.World.from_value(v)?
+priv fn read_world(move v: val.Value) -> world.World fails { val.Fail } {
+    let w = world.World.take(move v)?
     w.validate()?
     w
 }
@@ -110,15 +122,11 @@ priv fn read_world(v: val.Value) -> world.World fails { val.Fail } {
 priv fn Store.session(s: Store, name: str) -> Session needs { std.sys.Fs } fails { val.Fail } {
     let raw = read_file(s.path(name)?, "cannot read session ${val.debug(name)}")?
     let doc = val.parse_bytes(raw.view_range(0, raw.len()))?
-    let f = world.read_fields(doc, "struct Session", ["current", "previous"])?
-    let current = match f.get("current") {
-        .Some(v) => read_world(v)?
-        .None => fail val.Fail { message: "missing field `current`" }
-    }
-    let previous: Option<world.World> = match f.get("previous") {
-        .Some(v) => if v.is_null() { .None } else { .Some(read_world(v)?) }
-        .None => .None
-    }
+    let _ = world.read_fields(doc, "struct Session", ["current", "previous"])?
+    if !doc.has("current") { fail val.Fail { message: "missing field `current`" } }
+    let current = read_world(doc.take("current"))?
+    let older = doc.take("previous")
+    let previous: Option<world.World> = if older.is_null() { .None } else { .Some(read_world(move older)?) }
     Session { current: move current, previous: move previous }
 }
 

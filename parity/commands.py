@@ -4,6 +4,7 @@ compares output, errors, exit codes and the session files they leave.
 
     parity/commands.py REFERENCE CANDIDATE [GROUP..]
 """
+import frames
 import base64, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -69,6 +70,45 @@ def groups():
             step("explode", "1.5"), step("slice", "x", "-0.5", "0.5"), step("slice", "q", "0", "1"), step("slice", "x", "1", "0"), step("explode", "nan"),
             step("layout"), step("export"), step("layout", "--planar", "--steps", "12"), step("export"), step("layout", "--steps", "0"), step("layout", "--steps", "100000"),
         ],
+        "run": [
+            step("run", "-", stdin='{"create":true,"steps":[{"op":"view","input":"graph"}]}'), step("run", stdin='{"create":true,"steps":[{"op":"view","input":"graph"}]}'),
+            step("run", stdin='{"steps":[{"op":"script","input":"world.graph(\'a\',{}); world.graph(\'b\',{links:[\'a\']}); return 1.0"},{"op":"query","input":{"kind":"node"}},{"op":"path","input":{"from":"b","to":"a"}},{"op":"measure","input":{"a":"a","b":"b"}},{"op":"layout","input":{"steps":5}},{"op":"timeline","input":{"time":4}},{"op":"timeline","input":{"time":5,"speed":2}},{"op":"timeline","input":{"time":6,"speed":null}},{"op":"style","input":{"preset":"paper"}}]}'),
+            step("export"), step("diff"), step("run", stdin='{"dry_run":true,"steps":[{"op":"layout","input":{"steps":5,"planar":true}}]}'), step("export"),
+            step("run", stdin='{"expect":9,"steps":[{"op":"view","input":"graph"}]}'), step("run", stdin='{"expect":1,"steps":[{"op":"timeline","input":{"time":9}},{"op":"view","input":"bad"}]}'),
+            *[step("run", stdin=text) for text in [
+                "", "{", "[]", "3", "{}", '{"steps":[]}', '{"steps":3}', '{"steps":[1]}', '{"steps":[{}]}', '{"steps":[{"op":"view"}]}', '{"steps":[{"input":1}]}',
+                '{"steps":[{"op":3,"input":1}]}', '{"steps":[{"op":"nope","input":1}]}', '{"steps":[{"op":"view","input":1}]}', '{"steps":[{"op":"view","input":"graph","x":1}]}',
+                '{"steps":[{"op":"layout","input":[1,true]}]}', '{"steps":[{"op":"layout","input":{}}]}', '{"steps":[{"op":"layout","input":{"steps":-1}}]}',
+                '{"steps":[{"op":"layout","input":{"steps":2,"x":1}}]}', '{"steps":[{"op":"measure","input":{"a":"a"}}]}', '{"steps":[{"op":"measure","input":{"a":"a","b":3}}]}',
+                '{"steps":[{"op":"timeline","input":{"speed":1}}]}', '{"steps":[{"op":"timeline","input":{"time":"x"}}]}', '{"steps":[{"op":"timeline","input":{"time":1,"time":2}}]}',
+                '{"steps":[{"op":"script","input":3}]}', '{"steps":[{"op":"script","input":"throw Error(1)"}]}', '{"steps":[{"op":"query","input":{"x":1}}]}', '{"steps":[{"op":"ingest","input":{}}]}',
+                '{"steps":[{"op":"style","input":{"x":1}}]}', '{"steps":[{"op":"path","input":{"from":"zz"}}]}', '{"steps":[{"op":"maritime","input":{}}]}',
+                '{"create":1,"steps":[]}', '{"dry_run":null,"steps":[]}', '{"expect":null,"steps":[]}', '{"expect":-1,"steps":[]}', '{"expect":1.5,"steps":[]}', '{"x":1,"steps":[]}',
+                '{"create":true,"expect":1,"steps":[{"op":"view","input":"graph"}]}', json.dumps({"steps": [{"op": "view", "input": "graph"}] * 65}), json.dumps({"steps": [{"op": "view", "input": "graph"}] * 64}),
+            ]],
+            step("run", "--stream", stdin='{"steps":[{"op":"view","input":"atlas"}]}\n{"steps":[{"op":"timeline","input":{"time":1}}]}\n{\n{"steps":[{"op":"timeline","input":{"time":2}}]}'), step("export"),
+            step("run", "--maritime", str(HERE / "maritime/data"), stdin='{"dry_run":true,"steps":[{"op":"query","input":{"kind":"node","limit":2}}]}'), step("run", "--maritime", "nowhere", stdin='{"steps":[]}'), step("run", "nofile.json"),
+        ],
+        "frames": [
+            step("open"), step("frames", "seq", "--times", "0,-1.5,3", "--width", "64", "--height", "40", "--clean"), step("frames", "seq", "--times", "0"),
+            step("frames", "a", "--times", "1e14"), step("frames", "b", "--times", "0", "--width", "0"), step("frames", "c", "--times", ",".join(["0"] * 40), "--width", "4096", "--height", "4096"),
+            step("frames", "no/where", "--times", "0", "--width", "8", "--height", "8"), step("frames", "d"), step("describe", "nope"), step("describe", "script"),
+            step("describe", "entity"), step("describe", "observe"), step("search", "Skyline"), step("search", "zzzz"), step("search", "TERRAIN import"),
+        ],
+        "bindings": [
+            step("open"), step("script", str(HERE / "demo/charts.js")), step("export"), step("script", str(HERE / "demo/charts.js")), step("export"),
+            *[step("script", stdin=code) for code in [
+                "world.chart('', {})", "world.chart(3, {})", "world.chart('c', {})", "world.chart('c', {kind:'sparkline',source:'s',status:'observed',values:[1,2,3]}); return world.get('c:plot')",
+                "world.graph('a',{position:[0,0,1],links:['b'],data:{geo:true,edges:[{to:'b',source:'provider'}]}}); world.graph('b',{position:[1,0,0]}); const p=world.path({from:'a',to:'b'}); const n=world.nearby({lon:0,lat:0}); world.remove('b'); const c=world.volume({id:'bins',cell:0.1}).samples; return [p.path.hops,n.hits[0].id,world.path({from:'a'}).neighbors.length,c]",
+                "return world.nearby({lon:0,lat:0,radius_km:9000,limit:3})", "world.nearby({lon:500,lat:0})", "world.nearby(3)", "world.volume({id:'v',cell:0})", "world.volume({})",
+                "return world.terrain({id:'hill',source:'survey A',datum:'EGM96',status:'observed',lon:[-1,0,1],lat:[1,0],heights_m:[[10,20,null],[0,-1,5]],exaggeration:1})", "world.terrain({id:'x'})", "return world.get('hill')",
+                "return world.project({axes:['observed_at','confidence']})", "world.graph('q',{observed_at:3,confidence:0.4}); return world.project({axes:['observed_at',{field:'confidence',domain:[0,1]}]})", "world.project([])", "world.project({preset:'zzz'})",
+            ]],
+            step("export"),
+            step("run", stdin=json.dumps({"steps": [{"op": "nearby", "input": {"lon": 0, "lat": 0}}, {"op": "volume", "input": {"id": "vv", "cell": 0.5}}, {"op": "project", "input": {"axes": ["observed_at", "confidence"]}}]})),
+            step("run", stdin='{"steps":[{"op":"project","input":[]}]}'), step("run", stdin='{"steps":[{"op":"nearby","input":[]}]}'), step("run", stdin='{"steps":[{"op":"terrain","input":3}]}'),
+            step("render", "x.png", "--width", "0"), step("render", "x.png", "--width", "9000"),
+        ],
         "usage": [
             step(), step("bogus"), step("cell", "1"), step("layout", "--steps", "x"), step("cell", "a", "b"), step("--bogus"), step("demo", "--seed", "3"),
             step("run", "a", "--stream"), step("slice", "x", "-1", "2", "3"), step("render"), step("layout", "--steps"), step("-V"), step("--version"),
@@ -90,7 +130,7 @@ def files(root):
     out = {}
     for path in sorted(pathlib.Path(root).rglob("*")):
         if path.is_file():
-            out[str(path.relative_to(root))] = plain_grid(path.read_bytes())
+            out[str(path.relative_to(root))] = frames.pixels(path) if path.suffix == ".png" else plain_grid(path.read_bytes())
     return out
 
 

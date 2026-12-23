@@ -162,7 +162,7 @@ priv fn footer(f: Face, mut v: ui.View<Action>, mut tip: str) {
 const KNOB: f32 = 6.0
 
 priv fn timeline(f: Face, at: f32, first: str, last: str, mut v: ui.View<Action>) {
-    let font = ui.Font.sized(11.0, 0)
+    let font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
     let taken = 32.0 + 28.0 + v.measure_text(first, font) + v.measure_text(last, font) + (if f.inspector { RAIL + 1.0 } else { 0.0 })
     let width = (v.width() - taken).max(100.0)
     v.row("timeline", ui.Box { h: fixed(24.0), align: .Center }) { mut v =>

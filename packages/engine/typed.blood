@@ -18,7 +18,7 @@ priv fn described(v: val.Value) -> str {
 
 pub fn unknown_field(key: str, known: [str]) -> val.Fail {
     let names = [ "`$k`" for k in known ]
-    let choice = if names.len() == 2 { "${names[0]} or ${names[1]}" } else { "one of ${std.text.join(names, ", ")}" }
+    let choice = if names.len() == 1 { names[0].clone() } else if names.len() == 2 { "${names[0]} or ${names[1]}" } else { "one of ${std.text.join(names, ", ")}" }
     val.Fail { message: "unknown field `$key`, expected $choice" }
 }
 
@@ -68,3 +68,10 @@ pub fn read_f64s(v: val.Value) -> Vec<f64> fails { val.Fail } {
     out
 }
 
+
+pub fn read_inputs(v: val.Value) -> Table<f64> fails { val.Fail } {
+    let inputs: Table<f64> = Table {}
+    let f = read_map(v)?
+    for i in 0..f.len() { let _ = inputs.put(f.keys[i].clone(), read_f64(f.items[i])?) }
+    inputs
+}

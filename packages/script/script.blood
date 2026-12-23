@@ -3,7 +3,11 @@
 namespace script
 
 const MIB: u64 = 1_048_576
-const MAX_STEPS: u64 = 2_000_000
+/// The Rust interpreter stops at 2,000,000 steps and 3 seconds, but counts one step per loop turn
+/// and 50 per built-in call where this one counts every instruction. These budgets let any program
+/// that fits Rust's finish; the heap limit is the same.
+const MAX_STEPS: u64 = 1_000_000_000
+const MAX_MILLIS: u64 = 10_000
 const MAX_SOURCE: u64 = 262_144
 /// Any value past the interpreter's own callback numbers; `Bridge` goes by the function's name.
 const CALLBACK: u64 = 4096
@@ -23,25 +27,29 @@ const METHODS: [(str, u64); 23] = [
 ]
 
 /// The interpreter's heap accounting leaves out the staged world, so cumulative writes are limited
-/// even when a program reuses one object for every entity.
-priv struct Transaction { staged: world.World, remaining: u64, reply: std.bytes.Bytes }
+/// even when a program reuses one object for every entity. New entities wait in `fresh` until a call
+/// needs the whole world: inserting each into the sorted table would shift all that follow it.
+priv struct Transaction { staged: world.World, fresh: std.BTreeMap<str, world.Entity>, remaining: u64, reply: std.bytes.Bytes }
 
 /// Runs `code` on a copy of `w`: the staged world and the program's result.
 pub fn execute(w: world.World, code: str) -> (world.World, val.Value) needs { std.sys.Clock, real.Libm } fails { val.Fail } {
-    let tx = std.sync.Shared.new_mutex(Transaction { staged: w.clone(), remaining: 16 * MIB, reply: std.bytes.Bytes.new() })
+    let tx = std.sync.Shared.new_mutex(Transaction { staged: w.clone(), fresh: std.BTreeMap.new(), remaining: 16 * MIB, reply: std.bytes.Bytes.new() })
     let ran: Result<val.Value, val.Fail> = try { .Ok(evaluate(tx, code)?) } catch { e => .Err(e) }
-    let staged = std.sync.Shared.with_mutex(tx, { t => std.mem.replace(mut t.staged, world.World {}) })
+    let staged = std.sync.Shared.with_mutex(tx, { t =>
+        settle(mut t)
+        std.mem.replace(mut t.staged, world.World {})
+    })
     std.sync.Shared.release_mutex(move tx)
     match move ran { .Ok(v) => (move staged, move v), .Err(e) => fail e }
 }
 
 priv fn limits() -> ps.VmLimits {
     ps.VmLimits {
-        has_timeout_ms: true, timeout_ms: 3000,
+        has_timeout_ms: true, timeout_ms: MAX_MILLIS,
         has_max_steps: true, max_steps: MAX_STEPS,
         has_max_heap_bytes: true, max_heap_bytes: 64 * MIB,
-        has_max_objects: true, max_objects: 250_000,
-        has_max_strings: true, max_strings: 250_000,
+        has_max_objects: true, max_objects: 1_000_000,
+        has_max_strings: true, max_strings: 1_000_000,
         has_max_output_bytes: true, max_output_bytes: 65_536,
         has_max_result_bytes: true, max_result_bytes: 4 * MIB,
         max_array_length: 500_000,

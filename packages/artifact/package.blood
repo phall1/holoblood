@@ -1,0 +1,15 @@
+/// `artifact`: the `compose`, `eval` and `live` commands. `main` provides `std.sys.Host`,
+/// `engine.Math.Host` and `real.Libm`.
+Package {
+    name: "artifact"
+    deps: [
+        Dep { name: "compose", allow_ffi: true }
+        Dep { name: "engine", allow_ffi: true }
+        Dep { name: "materialize", allow_ffi: true }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+    ]
+    /// Tests provide `real.Libm` themselves.
+    ffi: Ffi { symbols: ["sin", "cos", "exp", "log", "pow", "atan2"] }
+}

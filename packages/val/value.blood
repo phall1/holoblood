@@ -48,6 +48,13 @@ pub fn Fields.push(mut f: Fields, key: str, move v: Value) {
     f.items.push(move v)
 }
 
+/// Takes `key` out and puts the last member in its place, as serde_json does.
+pub fn Fields.swap_remove(mut f: Fields, key: str) -> Option<Value> {
+    let i = f.find(key)?
+    let _ = f.keys.swap_remove(i) ?? ""
+    (try f.items.swap_remove(i)).ok()
+}
+
 pub fn Fields.remove(mut f: Fields, key: str) -> Option<Value> {
     match f.find(key) {
         .Some(i) => {
@@ -127,6 +134,16 @@ pub fn object(move members: Vec<(str, Value)>) -> Value {
 }
 
 // Reading
+
+/// Removes and returns the value of `key`, leaving null there; null when absent.
+pub fn Value.take(mut v: Value, key: str) -> Value {
+    if !v.is_object() { return .Null }
+    let f = v.take_fields() ?? Fields {}
+    let out: Value = .Null
+    if f.find(key) is .Some(i) { out = std.mem.replace(mut f.items[i], .Null) }
+    v = .Object(move f)
+    out
+}
 
 pub fn Value.get(v: Value, key: str) -> Option<view Value> {
     match v {

@@ -1,0 +1,12 @@
+/// `baku`: imports the visible meshes of a local Baku session, once or as a stream of changes.
+Package {
+    name: "baku"
+    deps: [
+        Dep { name: "input", caps: [.Fs, .Stdio] }
+        Dep { name: "store", caps: [.Fs] }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    caps: [.Fs, .Process, .Stdio]
+    test_caps: [.Env]
+}

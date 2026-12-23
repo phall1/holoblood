@@ -1,0 +1,91 @@
+/// A label's plate and the leader from its marker, and where they may go.
+namespace overlay
+
+@derive(Copy)
+pub struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+pub fn Rect.overlaps(r: Rect, o: Rect, gap: i32) -> bool {
+    r.x < o.x + o.w + gap && o.x < r.x + r.w + gap && r.y < o.y + o.h + gap && o.y < r.y + r.h + gap
+}
+
+priv fn Rect.fits(r: Rect, c: Canvas) -> bool {
+    let margin = c.em / 3
+    r.x >= margin && r.y >= margin && r.x + r.w <= c.w - margin && r.y + r.h <= c.h - margin
+}
+
+/// `cells` holds the em-sized squares with a marker in them.
+priv fn Rect.covers_marker(r: Rect, cells: Set<(i32, i32)>, em: i32) -> bool {
+    for row in r.y / em..(r.y + r.h) / em + 1 {
+        for column in r.x / em..(r.x + r.w) / em + 1 { if cells.contains((column, row)) { return true } }
+    }
+    false
+}
+
+@derive(Copy)
+pub struct Callout { plate: Rect, leader: Rect, side: i32, rise: i32 }
+
+@derive(Copy)
+priv struct Spot { x: i32, y: i32 }
+
+@derive(Copy)
+priv struct Size { w: i32, h: i32 }
+
+priv fn Callout.new(at: Spot, size: Size, side: i32, rise: i32, em: i32) -> Callout {
+    let reach = em + rise.abs() * 2 / 3
+    let end = at.x + side * reach
+    Callout {
+        plate: Rect { x: if side > 0 { end } else { end - size.w }, y: at.y + rise - size.h / 2, w: size.w, h: size.h }
+        leader: Rect { x: std.num.min(at.x, end), y: std.num.min(at.y, at.y + rise), w: reach + 1, h: rise.abs() + 1 }
+        side
+        rise
+    }
+}
+
+priv fn Callout.clear(c: Callout, placed: Vec<Callout>, em: i32) -> bool {
+    for o in placed {
+        if c.plate.overlaps(o.plate, em / 2) || c.plate.overlaps(o.leader, em / 4)
+            || c.leader.overlaps(o.plate, em / 4) || c.leader.overlaps(o.leader, 1) { return false }
+    }
+    true
+}
+
+/// The first free place around a marker, away from the middle first. Only the selected label may
+/// cover another marker, and only when nothing else is free.
+priv fn place(c: Canvas, placed: Vec<Callout>, cells: Set<(i32, i32)>, at: Spot, size: Size, selected: bool) -> Option<Callout> {
+    let em = c.em
+    let outward: i32 = if at.x < c.w / 2 { -1 } else { 1 }
+    let fallback: Option<Callout> = .None
+    for rise in [-em, em, 0, -2 * em, 2 * em, -3 * em, 3 * em] {
+        for side in [outward, -outward] {
+            let spot = Callout.new(at, size, side, rise, em)
+            if !spot.plate.fits(c) || !spot.clear(placed, em) { continue }
+            if !spot.plate.covers_marker(cells, em) { return .Some(spot) }
+            if selected && fallback.is_none() { fallback = .Some(spot) }
+        }
+    }
+    fallback
+}
+
+pub fn Callout.draw(o: Callout, face: font.Font, c: Canvas, mut pixels: [u8], title: Line, detail: Option<Line>, selected: bool) {
+    let ink = if selected { c.accent } else { c.ink }
+    o.draw_leader(c, mut pixels, ink, if selected { 225.0 } else { 125.0 })
+    let left = o.plate.x + c.em / 3
+    let baseline = o.plate.y + c.em
+    title.draw(face, c, mut pixels, left, baseline, ink)
+    if detail is .Some(line) { line.draw(face, c, mut pixels, left, baseline + c.em, c.ink) }
+}
+
+/// A hairline with soft sides, stopping short of the marker.
+priv fn Callout.draw_leader(o: Callout, c: Canvas, mut pixels: [u8], ink: Ink, strength: f32) {
+    let x = if o.side > 0 { o.leader.x } else { o.leader.x + o.leader.w - 1 }
+    let y = o.leader.y - std.num.min(o.rise, 0)
+    let reach = o.leader.w - 1
+    let radius = 0.5 + c.em.to_f32() / 32.0
+    for i in c.em / 2..reach {
+        let middle = y.to_f32() + o.rise.to_f32() * i.to_f32() / reach.to_f32()
+        for row in (middle - radius).floor().to_i32()..(middle + radius).ceil().to_i32() + 1 {
+            let a = (radius - (middle - row.to_f32()).abs()).max(0.0).min(1.0)
+            c.blend(mut pixels, x + i * o.side, row, ink, (a * strength).to_u8())
+        }
+    }
+}

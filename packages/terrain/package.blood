@@ -1,0 +1,10 @@
+/// `terrain`: elevation samples as a mesh on the globe.
+Package {
+    name: "terrain"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    ffi: Ffi { symbols: ["__sincos_stret", "__sincosf_stret"] }
+}

@@ -10,6 +10,9 @@ pub service Math {
     fn ln(x: f64) -> f64;
     fn pow(x: f64, y: f64) -> f64;
     fn atan2(y: f64, x: f64) -> f64;
+    /// Only the sign of a zero depends on the layer.
+    fn min(x: f64, y: f64) -> f64;
+    fn max(x: f64, y: f64) -> f64;
 }
 
 pub layer Math.Host: Math needs { real.Libm } {
@@ -19,6 +22,8 @@ pub layer Math.Host: Math needs { real.Libm } {
     fn ln(x: f64) -> f64 { real.ln(x) }
     fn pow(x: f64, y: f64) -> f64 { real.pow(x, y) }
     fn atan2(y: f64, x: f64) -> f64 { real.atan2(y, x) }
+    fn min(x: f64, y: f64) -> f64 { x.min(y) }
+    fn max(x: f64, y: f64) -> f64 { x.max(y) }
 }
 
 pub layer Math.Soft: Math {
@@ -28,6 +33,8 @@ pub layer Math.Soft: Math {
     fn ln(x: f64) -> f64 { engine.soft.ln(x) }
     fn pow(x: f64, y: f64) -> f64 { engine.soft.pow(x, y) }
     fn atan2(y: f64, x: f64) -> f64 { engine.soft.atan2(y, x) }
+    fn min(x: f64, y: f64) -> f64 { if x < y { x } else { y } }
+    fn max(x: f64, y: f64) -> f64 { if x > y { x } else { y } }
 }
 
 @derive(Copy, Eq)
@@ -158,8 +165,8 @@ priv fn binary(op: Op, mut out: [f64], a: [f64], b: [f64]) needs { Math } {
         .Mul => map2(mut out, a, b, { x, y => x * y })
         .Div => map2(mut out, a, b, { x, y => x / y })
         .Pow => map2(mut out, a, b, { x, y => Math.pow(x, y) })
-        .Min => map2(mut out, a, b, { x, y => x.min(y) })
-        .Max => map2(mut out, a, b, { x, y => x.max(y) })
+        .Min => map2(mut out, a, b, { x, y => Math.min(x, y) })
+        .Max => map2(mut out, a, b, { x, y => Math.max(x, y) })
         .Mod => map2(mut out, a, b, { x, y => modulo(x, y) })
         .Atan2 => map2(mut out, a, b, { y, x => Math.atan2(y, x) })
         _ => map2(mut out, a, b, { x, y => if x < y { 1.0 } else { 0.0 } })

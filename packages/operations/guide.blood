@@ -1,0 +1,12 @@
+namespace operations
+
+pub const GUIDE: str = r#"holo run FILE (or - for stdin), MCP run {plan}. No implicit file access inside a plan.
+{"expect":0,"dry_run":true,"steps":[{"op":"query","input":{"status":"observed"}}]}
+create:true requires a new session. Otherwise opens the existing one. expect checks its revision.
+1..64 steps, each {"op":name,"input":value}. Run path, nearby, query, measure against the
+workspace, or edit via ingest, maritime, terrain, volume, script (source string), timeline,
+layout, style, project, case and view. Use describe TOPIC for input contracts. measure:{a,b}, timeline:{time,speed?},
+layout:{steps,planar?}, view:"atlas"|"graph"|"field". Writes commit once if all steps succeed.
+CLI --maritime DIR prepends a snapshot import. --stream reads one complete plan per line.
+Returned results are in step order. Output exceeding the transport budget aborts before commit.
+Evaluation has a 30 second cumulative limit checked between steps; individual native calls run to completion."#
