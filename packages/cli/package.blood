@@ -10,6 +10,6 @@ Package {
         Dep { name: "val" }
         Dep { name: "world" }
     ]
-    caps: [.Clock, .Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
     ffi: Ffi {}
 }
