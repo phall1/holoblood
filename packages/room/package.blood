@@ -1,0 +1,11 @@
+/// `room`: the live native viewer, and the player for `.holo` programs.
+Package {
+    name: "room"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene" }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}
