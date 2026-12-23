@@ -1,0 +1,108 @@
+/// A single optimistic transaction shared by the command line and MCP. All steps run against one
+/// in-memory revision; reads see earlier writes.
+namespace operations
+
+const MAX_SECONDS: u64 = 30
+const NANOS: u64 = 1_000_000_000
+
+/// Runs a plan whose results may take `budget` bytes.
+pub fn run(s: store.Store, name: str, plan: Plan, budget: u64) -> val.Value needs { std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    run_checked(s, name, plan, budget, { _ => .None })?
+}
+
+/// Runs a plan, asking `check` for a reason not to publish its receipt.
+pub fn run_checked(s: store.Store, name: str, plan: Plan, budget: u64, check: |val.Value| -> Option<str>) -> val.Value needs { std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    let before = start(plan, s, name)?
+    let w = before.clone()
+    let results = evaluate(mut w, plan.steps, budget)?
+    let changed = plan.create || !(before == w)
+    let committed = changed && !plan.dry_run
+    let receipt = receipt(before.revision, changed, committed, plan.create, move results, budget)?
+    if check(receipt) is .Some(message) { fail val.fail_with(message) }
+    if committed && plan.create { s.create(name, w)? }
+    if committed && !plan.create { let _ = s.commit(name, before.revision, w)? }
+    receipt
+}
+
+priv fn start(plan: Plan, s: store.Store, name: str) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    val.ensure(plan.steps.len() >= 1 && plan.steps.len() <= MAX_STEPS, "expected 1..64 steps")?
+    if plan.create {
+        val.ensure(plan.expect.is_none(), "create cannot specify an existing revision")?
+        s.check_available(name)?
+        return world.World {}
+    }
+    let w = s.load(name)?
+    if plan.expect is .Some(expected) && expected != w.revision {
+        fail val.Fail { message: "revision conflict: expected $expected, found ${w.revision}" }
+    }
+    w
+}
+
+priv fn evaluate(mut w: world.World, steps: Vec<Step>, budget: u64) -> Vec<val.Value> needs { std.sys.Clock, real.Libm } fails { val.Fail } {
+    let began = std.sys.Clock.now()
+    let results: Vec<val.Value> = []
+    let bytes: u64 = 0
+    for i in 0..steps.len() {
+        let value = try {
+            let v = apply(mut w, steps[i])?
+            if !reads_only(steps[i]) { w.validate()? }
+            v
+        } catch { e => fail e.within("step ${i + 1}") }
+        bytes += value.encode().len()
+        val.ensure((std.sys.Clock.now() - began) / NANOS < MAX_SECONDS, "plan exceeded 30 seconds")?
+        val.ensure(bytes <= budget, "result exceeds $budget bytes at step ${i + 1}")?
+        results.push(value)
+    }
+    results
+}
+
+priv fn reads_only(step: Step) -> bool {
+    match step { .Path { .. } | .Nearby { .. } | .Query { .. } | .Measure { .. } => true, _ => false }
+}
+
+priv fn apply(mut w: world.World, step: Step) -> val.Value needs { std.sys.Clock, real.Libm } fails { val.Fail } {
+    match step {
+        .Style { request } => w.apply_style(request.clone())?
+        .Path { request } => traversal.query(w, request.clone())?
+        .Query { filter } => analysis.query(w, filter)?
+        .Measure { a, b } => instruments.measure(w, a, b)?
+        .Ingest { batch } => val.object([("ingested", .Uint(feed.ingest(mut w, batch)?))])
+        .Maritime { data } => maritime.apply(mut w, data.clone())?
+        .Script { code } => {
+            let (next, result) = script.execute(w, code)?
+            next.revision = w.revision
+            w = next
+            result
+        }
+        .Timeline { time, speed } => {
+            w.time = time
+            w.speed = speed ?? w.speed
+            val.object([("time", val.num(time)), ("speed", val.num(w.speed))])
+        }
+        .View { name } => {
+            w.view = name.clone()
+            val.object([("view", val.str(name))])
+        }
+        .Layout { steps, planar } => arrange(mut w, steps, planar)?
+        .Project { request } => projection.apply(mut w, request)?
+        .Nearby { request } => spatial.query(w, request.clone())?
+        .Terrain { request } => terrain.apply(mut w, request)?
+        .Volume { request } => volume.apply(mut w, request)?
+        .Case { .. } => fail val.Fail { message: "not available yet" }
+    }
+}
+
+/// Lays the graph out and shows it.
+pub fn arrange(mut w: world.World, steps: u32, planar: bool) -> val.Value needs { real.Libm } fails { val.Fail } {
+    if planar { analysis.planar(mut w, steps)? } else { analysis.layout(mut w, steps)? }
+    w.view = "graph"
+    val.object([("view", val.str(w.view)), ("steps", .Uint(steps.to_u64())), ("planar", .Bool(planar))])
+}
+
+priv fn receipt(current: u64, changed: bool, committed: bool, create: bool, move results: Vec<val.Value>, budget: u64) -> val.Value fails { val.Fail } {
+    let step: u64 = if committed && !create { 1 } else { 0 }
+    val.ensure(current <= std.u64.MAX - step, "revision overflow")?
+    let v = val.object([("revision", .Uint(current + step)), ("changed", .Bool(changed)), ("committed", .Bool(committed)), ("results", .List(move results))])
+    val.ensure(v.encode().len() <= budget, "receipt exceeds $budget bytes")?
+    v
+}

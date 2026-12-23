@@ -1,0 +1,173 @@
+/// Earth elevation samples as outward-facing triangles in atlas coordinates.
+namespace terrain
+
+pub const GUIDE: str = r#"Import one terrain mesh:
+{"id":"hill","source":"survey A","datum":"EGM96","status":"observed",
+ "lon":[-1,0,1],"lat":[1,0],"heights_m":[[10,20,null],[0,-1,5]],"exaggeration":1}
+Degrees: 2..129 columns west to east [-180,180], 2..129 rows north to south
+(-90,90), adjacent longitude gaps <180°. Split at the antimeridian. Samples
+are vertices; repeat identical edge samples, datum and exaggeration for seams.
+Signed elevations in metres [-12000,10000] relative to the stated vertical
+datum (no datum conversion). Null removes every touching cell. Radius =
+1 + exaggeration * height / 6371000; exaggeration optional (0,100], default 1.
+Source, datum and status (observed/inferred/simulated/predicted) required.
+Optional attribution string. Reimport replaces only terrain with the same id.
+See terrain/README.md for Terrarium conversion and attribution."#
+
+const EARTH_M: f64 = 6_371_000.0
+const TILE: [str; 9] = ["id", "source", "datum", "status", "attribution", "lon", "lat", "heights_m", "exaggeration"]
+const REQUIRED: [str; 7] = ["id", "source", "datum", "status", "lon", "lat", "heights_m"]
+
+struct Tile {
+    id: str = ""
+    source: str = ""
+    datum: str = ""
+    status: str = ""
+    attribution: str = ""
+    lon: Vec<f64> = []
+    lat: Vec<f64> = []
+    heights_m: Vec<Vec<Option<f64>>> = []
+    exaggeration: f64 = 1.0
+}
+
+priv fn numbers(v: val.Value) -> Vec<f64> fails { val.Fail } {
+    let .Some(items) = v.as_list() else { fail world.wrong_type(v, "a sequence") }
+    let out: Vec<f64> = []
+    for x in items.view_of() { out.push(world.f64_from(x)?) }
+    out
+}
+
+priv fn heights(v: val.Value) -> Vec<Vec<Option<f64>>> fails { val.Fail } {
+    let .Some(rows) = v.as_list() else { fail world.wrong_type(v, "a sequence") }
+    let out: Vec<Vec<Option<f64>>> = []
+    for row in rows.view_of() {
+        let .Some(cells) = row.as_list() else { fail world.wrong_type(row, "a sequence") }
+        let line: Vec<Option<f64>> = []
+        for x in cells.view_of() { line.push(world.opt_f64_from(x)?) }
+        out.push(move line)
+    }
+    out
+}
+
+priv fn read_tile(v: val.Value) -> Tile fails { val.Fail } {
+    let t = Tile {}
+    for i in 0..world.member_count(v, "Tile")? {
+        let key = world.member_key(v, i, TILE)?
+        let item = world.member(v, i)
+        if key == "id" { t.id = world.str_from(item)? }
+        else if key == "source" { t.source = world.str_from(item)? }
+        else if key == "datum" { t.datum = world.str_from(item)? }
+        else if key == "status" { t.status = world.str_from(item)? }
+        else if key == "attribution" { t.attribution = world.str_from(item)? }
+        else if key == "lon" { t.lon = numbers(item)? }
+        else if key == "lat" { t.lat = numbers(item)? }
+        else if key == "heights_m" { t.heights_m = heights(item)? }
+        else { t.exaggeration = world.f64_from(item)? }
+    }
+    world.require(v, "Tile", TILE, REQUIRED, ["attribution", "exaggeration"])?
+    t
+}
+
+priv fn Tile.to_value(t: Tile) -> val.Value {
+    let rows: Vec<val.Value> = []
+    for row in t.heights_m { rows.push(.List([val.opt_num(h) for h in row])) }
+    val.object([
+        ("id", val.str(t.id)), ("source", val.str(t.source)), ("datum", val.str(t.datum)), ("status", val.str(t.status)), ("attribution", val.str(t.attribution)),
+        ("lon", val.nums(t.lon)), ("lat", val.nums(t.lat)), ("heights_m", .List(move rows)), ("exaggeration", val.num(t.exaggeration)),
+    ])
+}
+
+/// West to east, with every gap under half a turn.
+priv fn longitudes(x: Vec<f64>) -> bool {
+    for i in 0..x.len() {
+        if !(x[i].abs() <= 180.0) { return false }
+        if i > 0 && !(x[i - 1] < x[i] && x[i] - x[i - 1] < 180.0) { return false }
+    }
+    true
+}
+
+/// North to south, without the poles.
+priv fn latitudes(x: Vec<f64>) -> bool {
+    for i in 0..x.len() { if !(x[i].abs() < 90.0) || (i > 0 && !(x[i - 1] > x[i])) { return false } }
+    true
+}
+
+priv fn Tile.check(t: Tile) fails { val.Fail } {
+    val.ensure(!world.blank(t.source), "missing source")?
+    val.ensure(!world.blank(t.datum) && t.datum.len() <= 256, "invalid datum")?
+    val.ensure(!t.status.is_empty(), "missing evidence status")?
+    val.ensure(t.attribution.len() <= 4096, "attribution too long")?
+    val.ensure(t.exaggeration > 0.0 && t.exaggeration <= 100.0, "invalid exaggeration")?
+    let (columns, rows) = (t.lon.len(), t.lat.len())
+    val.ensure(columns >= 2 && columns <= 129 && rows >= 2 && rows <= 129, "expected 2..129 samples per axis")?
+    val.ensure(longitudes(t.lon), "invalid longitude axis")?
+    val.ensure(latitudes(t.lat), "invalid latitude axis")?
+    val.ensure(t.heights_m.len() == rows, "height grid does not match axes")?
+    for row in t.heights_m { val.ensure(row.len() == columns, "height grid does not match axes")? }
+    for row in t.heights_m { for h in row { if h is .Some(m) { val.ensure(m >= -12000.0 && m <= 10000.0, "invalid elevation")? } } }
+    if t.lon[0] == -180.0 && t.lon[columns - 1] == 180.0 {
+        for row in t.heights_m { val.ensure(row[0] == row[columns - 1], "inconsistent antimeridian samples")? }
+    }
+}
+
+/// One latitude's vertices, absent where there is no height.
+priv fn Tile.vertices(t: Tile, row: u64) -> Vec<Option<[f32; 3]>> needs { real.Libm } {
+    let (y, r) = real.sin_cos(real.radians(t.lat[row]))
+    let out: Vec<Option<[f32; 3]>> = []
+    for i in 0..t.lon.len() {
+        let .Some(m) = t.heights_m[row][i] else {
+            out.push(.None)
+            continue
+        }
+        // Both names of the antimeridian give one vertex, so opposing edges meet exactly.
+        let (x, z): (f64, f64) = if t.lon[i].abs() == 180.0 { (0.0, -1.0) } else { real.sin_cos(real.radians(t.lon[i])) }
+        let radius = 1.0 + t.exaggeration * m / EARTH_M
+        out.push(.Some([(radius * r * x).to_f32(), (radius * y).to_f32(), (radius * r * z).to_f32()]))
+    }
+    out
+}
+
+priv fn Tile.points(t: Tile) -> Vec<val.Value> needs { real.Libm } {
+    let out: Vec<val.Value> = []
+    let north = t.vertices(0)
+    for row in 1..t.lat.len() {
+        let south = t.vertices(row)
+        for i in 1..t.lon.len() {
+            let .Some(nw) = north[i - 1] else { continue }
+            let .Some(ne) = north[i] else { continue }
+            let .Some(sw) = south[i - 1] else { continue }
+            let .Some(se) = south[i] else { continue }
+            for p in [nw, sw, se, nw, se, ne] { out.push(val.wides(p)) }
+        }
+        north = move south
+    }
+    out
+}
+
+priv fn is_terrain(e: world.Entity, id: str) -> bool {
+    let .Some(t) = e.data.get("terrain") else { return false }
+    e.kind == "mesh" && (t.str_of("id") ?? "") == id && t.has("id")
+}
+
+/// Imports one tile, replacing only terrain of the same ID.
+pub fn apply(mut w: world.World, request: val.Value) -> val.Value needs { real.Libm } fails { val.Fail } {
+    let t = read_tile(request)?
+    t.check()?
+    if w.entities.get(t.id) is .Some(old) { if !is_terrain(old, t.id) { fail val.Fail { message: "id collision: ${t.id}" } } }
+    let points = t.points()
+    val.ensure(!points.is_empty(), "no complete terrain cells")?
+    let n = points.len()
+    let old = w.entities.remove(t.id)
+    w.entities.put(t.id, world.Entity {
+        kind: "mesh", label: t.id.clone(), source: t.source.clone(), status: t.status.clone(), color: "#8bc6a5"
+        data: val.object([("points", .List(move points)), ("terrain", t.to_value())])
+    })
+    try { w.validate()? } catch {
+        val.Fail { message } => {
+            let _ = w.entities.remove(t.id)
+            if old is .Some(e) { w.entities.put(t.id, e.clone()) }
+            fail val.Fail { message }
+        }
+    }
+    val.object([("id", val.str(t.id)), ("triangles", .Uint(n / 3)), ("missing_cells", .Uint((t.lon.len() - 1) * (t.lat.len() - 1) - n / 6))])
+}

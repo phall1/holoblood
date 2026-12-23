@@ -1,0 +1,40 @@
+/// PNG frames of a world or of one scene.
+namespace api
+
+/// One frame of a world, with or without its screen-space labels and header.
+pub fn png_frame(w: world.World, width: u32, height: u32, labels: bool) -> Vec<u8> needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    check_size(width, height)?
+    w.validate()?
+    let renderer = gpu.Headless.new()?
+    defer gpu.Headless.close(move renderer)
+    render_frame(mut renderer, w, width, height, labels)?.0
+}
+
+/// Draws an already validated world. The flag reports scene truncation.
+pub fn render_frame(mut renderer: gpu.Headless, w: world.World, width: u32, height: u32, labels: bool) -> (Vec<u8>, bool) needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    check_size(width, height)?
+    val.ensure(!labels, "not available yet: labels (use --clean)")?
+    let s = scene.build(w, width, height)
+    let pixels = renderer.render(s, density_of(w), width, height)?
+    (encode_png(move pixels, width, height)?, s.truncated)
+}
+
+pub fn scene_png(s: scene.Scene, width: u32, height: u32) -> Vec<u8> needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    check_size(width, height)?
+    encode_png(gpu.render(s, .None, width, height)?, width, height)?
+}
+
+priv fn density_of(w: world.World) -> Option<view world.Density> { match w.density { .Some(d) => .Some(d), .None => .None } }
+
+/// Marks the pixels as sRGB with perceptual intent: an `sRGB` chunk straight after the header.
+const SRGB: [u8; 13] = [0, 0, 0, 1, 0x73, 0x52, 0x47, 0x42, 0, 0xae, 0xce, 0x1c, 0xe9]
+const HEADER_END: u64 = 33
+
+priv fn encode_png(move pixels: Vec<u8>, width: u32, height: u32) -> Vec<u8> fails { val.Fail } {
+    let png = try { image.png_encode(image.Image { w: width, h: height, pixels: move pixels })? } catch { _ => fail val.Fail { message: "cannot encode the frame" } }
+    let out = std.bytes.Bytes.with_capacity(png.len() + SRGB.len())
+    out.push_bytes(png[0..HEADER_END])
+    out.push_bytes(SRGB)
+    out.push_bytes(png[HEADER_END..])
+    std.slice.to_vec(out.view_range(0, out.len()))
+}

@@ -1,0 +1,81 @@
+/// One line of text, fitted to a width.
+namespace overlay
+
+@derive(Copy)
+pub struct Letter { glyph: u64, x: f32 }
+
+pub struct Line { letters: Vec<Letter>, px: f32, scale: f32, width: i32 }
+
+priv const ELLIPSIS: u32 = 0x2026
+
+/// Sets text at `px` pixels per em, ending in an ellipsis where it would pass `limit`. Nothing when
+/// not even that fits.
+priv fn fit(face: font.Font, text: str, px: f32, limit: i32) -> Option<Line> {
+    // Through the face's height and back, as the Rust build scales it.
+    let scale = px * face.height / face.em / face.height
+    let letters: Vec<Letter> = []
+    let pen: f32 = 0.0
+    for c in trimmed(text) {
+        let glyph = face.glyph(if is_control(c) { 0x20 } else { c })
+        let x = pen
+        pen += scale * face.advance(glyph)
+        if pen.ceil().to_i32() > limit {
+            pen = shorten(face, mut letters, x, scale, limit)?
+            break
+        }
+        letters.push(Letter { glyph, x })
+    }
+    if letters.is_empty() { return .None }
+    .Some(Line { letters, px, scale, width: pen.ceil().to_i32() })
+}
+
+/// Drops letters until an ellipsis fits after them; answers where it ends.
+priv fn shorten(face: font.Font, mut letters: Vec<Letter>, end: f32, scale: f32, limit: i32) -> Option<f32> {
+    let glyph = face.glyph(ELLIPSIS)
+    let dots = scale * face.advance(glyph)
+    let x = end
+    while x + dots > limit.to_f32() {
+        if letters.is_empty() { return .None }
+        x = letters[letters.len() - 1].x
+        letters.truncate(letters.len() - 1)
+    }
+    letters.push(Letter { glyph, x })
+    .Some(x + dots)
+}
+
+/// The characters without white space around them. `str.trim` only knows ASCII.
+priv fn trimmed(text: str) -> Vec<std.text.Char> {
+    let all: Vec<std.text.Char> = []
+    for c in text.chars() { all.push(c) }
+    let (from, to) = (0u64, all.len())
+    while from < to && std.text.is_whitespace(all[from]) { from += 1 }
+    while to > from && std.text.is_whitespace(all[to - 1]) { to -= 1 }
+    [all[i] for i in from..to]
+}
+
+priv fn is_control(c: u32) -> bool { c < 0x20 || c >= 0x7f && c < 0xa0 }
+
+pub fn Line.draw(l: Line, face: font.Font, c: Canvas, mut pixels: [u8], x: i32, baseline: i32, ink: Ink) {
+    let masks: Vec<font.Mask> = []
+    for letter in l.letters {
+        if face.mask(letter.glyph, l.scale, letter.x) is .Some(m) { masks.push(move m) }
+    }
+    // Every halo first, so that no letter erases the one beside it.
+    let radius = (l.px / 11.0).round().to_i32()
+    for m in masks { c.stamp(mut pixels, m, x, baseline, c.halo, radius) }
+    for m in masks { c.stamp(mut pixels, m, x, baseline, ink, 0) }
+}
+
+/// Paints a glyph; with a radius, a square of half strength around each of its pixels.
+pub fn Canvas.stamp(c: Canvas, mut pixels: [u8], m: font.Mask, x: i32, y: i32, ink: Ink, radius: i32) {
+    for i in 0..m.coverage.len() {
+        let coverage = (m.coverage[i] * 255.0).round().to_u8()
+        if coverage == 0 { continue }
+        let px = x + m.x + (i % m.w).to_i32()
+        let py = y + m.y + (i / m.w).to_i32()
+        let opacity = if radius == 0 { coverage } else { coverage / 2 }
+        for dy in -radius..radius + 1 {
+            for dx in -radius..radius + 1 { c.blend(mut pixels, px + dx, py + dy, ink, opacity) }
+        }
+    }
+}

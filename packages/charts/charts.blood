@@ -1,0 +1,203 @@
+/// Charts are ordinary atlas entities that keep the same two IDs across redraws.
+namespace charts
+
+pub const GUIDE: str = r##"world.chart(id, spec) creates or redraws a node at id and geometry at id:plot.
+Use a 1..91 character entity id to leave room for :plot. Both IDs must be
+free or owned by this chart. Returns {id,kind,ids,count}; count is the input length.
+Both entities carry data.chart (group id), source and status.
+Supply a nonblank source and explicit
+status (observed, simulated, inferred or predicted). Optional: confidence,
+observed_at, label, color "#rrggbb", position [x,y,z] (origin, default [0,0,0]).
+world.chart("load",{kind:"sparkline",values:[3,2,5],source:"exercise",status:"simulated"})
+Sparkline: 2..4096 values, evenly spaced along +X; min..max maps to 0..height
+(flat series at half height). Histogram: kind:"histogram", values:[2,0,4]
+are 1..256 nonnegative bin counts, scaled from zero to the tallest bar.
+Both use width (default 2), height (1); bars extend along Z by depth (0.1).
+Vector field: kind:"vector_field", vectors:[[x,y,z,dx,dy,dz],...], 1..512
+local arrows. scale (default 1) multiplies displacement only. Zero vectors
+are skipped; include at least one nonzero vector. See demo/charts.js."##
+
+const SPEC: [str; 14] = ["kind", "source", "status", "confidence", "observed_at", "position", "label", "color", "width", "height", "depth", "scale", "values", "vectors"]
+
+struct Spec {
+    kind: str = ""
+    source: str = ""
+    status: str = ""
+    confidence: Option<f32> = .None
+    observed_at: Option<f64> = .None
+    position: [f32; 3] = [0.0, 0.0, 0.0]
+    label: Option<str> = .None
+    color: Option<str> = .None
+    width: Option<f32> = .None
+    height: Option<f32> = .None
+    depth: Option<f32> = .None
+    scale: Option<f32> = .None
+    values: Vec<f64> = []
+    vectors: Vec<Vec<f32>> = []
+}
+
+/// Geometry and the entity kind that draws it.
+struct Plot { kind: str, points: Vec<val.Value> }
+
+priv fn Spec.read(mut s: Spec, key: str, v: val.Value) fails { val.Fail } {
+    if key == "kind" { s.kind = world.str_from(v, "a borrowed string")? }
+    else if key == "source" { s.source = world.str_from(v, "a borrowed string")? }
+    else if key == "status" { s.status = world.str_from(v, "a borrowed string")? }
+    else if key == "confidence" { s.confidence = world.opt_f32_from(v)? }
+    else if key == "observed_at" { s.observed_at = world.opt_f64_from(v)? }
+    else if key == "position" { s.position = world.triple_of(v)? }
+    else if key == "label" { s.label = world.opt_str_from(v, "a borrowed string")? }
+    else if key == "color" { s.color = world.opt_str_from(v, "a borrowed string")? }
+    else if key == "width" { s.width = world.opt_f32_from(v)? }
+    else if key == "height" { s.height = world.opt_f32_from(v)? }
+    else if key == "depth" { s.depth = world.opt_f32_from(v)? }
+    else if key == "scale" { s.scale = world.opt_f32_from(v)? }
+    else {
+        let .Some(items) = v.as_list() else { fail world.wrong_type(v, "a sequence") }
+        for x in items.view_of() { if key == "values" { s.values.push(world.f64_from(x)?) } else { s.vectors.push(world.f32s_from(x, 6)?) } }
+    }
+}
+
+priv fn parse(v: val.Value) -> Spec fails { val.Fail } {
+    for limit in [("values", 4096u64), ("vectors", 512u64)] {
+        if v.list_of(limit.0) is .Some(rows) { if rows.len() > limit.1 { fail val.Fail { message: "too many ${limit.0}" } } }
+    }
+    let s = Spec {}
+    for i in 0..world.member_count(v, "Spec")? { s.read(world.member_key(v, i, SPEC)?, world.member(v, i))? }
+    world.require(v, "Spec", SPEC, ["kind", "source", "status"], ["position", "values", "vectors"])?
+    val.ensure(!world.blank(s.source) && !s.status.is_empty(), "chart requires source and status")?
+    s
+}
+
+priv fn dimension(n: f32) -> f32 fails { val.Fail } {
+    val.ensure(n > 0.0 && n <= 1e7, "expected positive chart dimension <= 1e7")?
+    n
+}
+
+/// The least and greatest value.
+priv fn bounds(values: Vec<f64>) -> (f64, f64) fails { val.Fail } {
+    let (min, max) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for n in values {
+        val.ensure(n.abs() <= 1.7976931348623157e308 / 2.0, "invalid chart value")?
+        min = min.min(n)
+        max = max.max(n)
+    }
+    (min, max)
+}
+
+priv fn sparkline(s: Spec) -> Plot fails { val.Fail } {
+    val.ensure(s.values.len() >= 2 && s.values.len() <= 4096, "expected 2..=4096 values")?
+    let width = dimension(s.width ?? 2.0)?
+    let height = dimension(s.height ?? 1.0)?
+    let (min, max) = bounds(s.values)?
+    val.ensure(s.depth.is_none(), "depth is only for histograms")?
+    let step = width / (s.values.len() - 1).to_f32()
+    let points: Vec<val.Value> = []
+    for i in 0..s.values.len() {
+        let t = if min == max { 0.5 } else { (s.values[i] - min) / (max - min) }
+        points.push(val.wides([i.to_f32() * step, height * t.to_f32(), 0.0]))
+    }
+    Plot { kind: "path", points }
+}
+
+priv fn histogram(s: Spec) -> Plot fails { val.Fail } {
+    val.ensure(!s.values.is_empty() && s.values.len() <= 256, "expected 1..=256 values")?
+    let width = dimension(s.width ?? 2.0)?
+    let height = dimension(s.height ?? 1.0)?
+    let (min, max) = bounds(s.values)?
+    val.ensure(min >= 0.0, "negative bin count")?
+    let depth = dimension(s.depth ?? 0.1)?
+    if max == 0.0 { return Plot { kind: "path", points: [val.wides([0.0, 0.0, 0.0]), val.wides([width, 0.0, 0.0])] } }
+    let step = width / s.values.len().to_f32()
+    let points: Vec<val.Value> = []
+    for i in 0..s.values.len() {
+        let n = s.values[i]
+        if n > 0.0 { push_bar(mut points, (i.to_f32() + 0.5) * step, step * 0.4, height * (n / max).to_f32(), depth / 2.0) }
+    }
+    Plot { kind: "mesh", points }
+}
+
+const FACES: [[u64; 4]; 6] = [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]]
+
+priv fn push_bar(mut out: Vec<val.Value>, x: f32, half: f32, h: f32, z: f32) {
+    let (l, r) = (x - half, x + half)
+    let v: [[f32; 3]; 8] = [[l, 0.0, z], [r, 0.0, z], [r, h, z], [l, h, z], [l, 0.0, -z], [r, 0.0, -z], [r, h, -z], [l, h, -z]]
+    for f in FACES { for i in [f[0], f[1], f[2], f[0], f[2], f[3]] { out.push(val.wides(v[i])) } }
+}
+
+/// Two unit vectors square to `n` and to each other, as `glam` picks them.
+priv fn square_to(n: math.Vec3) -> [math.Vec3; 2] {
+    let sign: f32 = if n.z.to_bits() >> 31 == 1 { -1.0 } else { 1.0 }
+    let a = -1.0 / (sign + n.z)
+    let b = n.x * n.y * a
+    [math.Vec3.new(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x), math.Vec3.new(b, sign + n.y * n.y * a, -n.y)]
+}
+
+/// Two crossed fins keep an arrowhead visible from the side.
+priv fn push_arrow(mut out: Vec<val.Value>, start: math.Vec3, delta: math.Vec3) fails { val.Fail } {
+    let length = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt()
+    let r = 1.0 / length
+    val.ensure(r.is_finite() && r > 0.0, "invalid displacement")?
+    let neck = start.add(delta.scale(0.68))
+    for axis in square_to(delta.scale(r)) {
+        let wing = axis.scale(length).scale(0.15)
+        let shaft = wing.scale(0.14)
+        for p in [start, neck.sub(shaft), neck.add(shaft), neck.sub(wing), start.add(delta), neck.add(wing)] { out.push(val.wides([p.x, p.y, p.z])) }
+    }
+}
+
+priv fn field(s: Spec) -> Plot fails { val.Fail } {
+    val.ensure(s.values.is_empty() && s.width.is_none() && s.height.is_none() && s.depth.is_none(), "unexpected series options")?
+    val.ensure(!s.vectors.is_empty() && s.vectors.len() <= 512, "expected 1..=512 vectors")?
+    let scale = dimension(s.scale ?? 1.0)?
+    let points: Vec<val.Value> = []
+    for v in s.vectors {
+        let delta = math.Vec3.new(v[3], v[4], v[5]).scale(scale)
+        if delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 { continue }
+        push_arrow(mut points, math.Vec3.new(v[0], v[1], v[2]), delta)?
+    }
+    val.ensure(!points.is_empty(), "expected a nonzero vector")?
+    Plot { kind: "mesh", points }
+}
+
+priv fn geometry(s: Spec) -> Plot fails { val.Fail } {
+    if s.kind == "vector_field" { return field(s)? }
+    if s.kind != "sparkline" && s.kind != "histogram" { fail val.Fail { message: "unknown chart kind: ${s.kind}" } }
+    val.ensure(s.vectors.is_empty() && s.scale.is_none(), "unexpected vector options")?
+    if s.kind == "histogram" { histogram(s)? } else { sparkline(s)? }
+}
+
+priv fn owned(e: world.Entity, id: str, role: str) -> bool {
+    e.data.has("chart") && (e.data.str_of("chart") ?? "") == id && (e.data.str_of("chart_role") ?? "") == role
+}
+
+priv fn part(s: Spec, id: str, role: str, kind: str) -> world.Entity {
+    let color = match s.color { .Some(c) => c.clone(), .None => "#59eaff" }
+    world.Entity {
+        kind: kind.clone(), position: s.position, color: move color, source: s.source.clone(), status: s.status.clone()
+        confidence: s.confidence, observed_at: s.observed_at
+        data: val.object([("chart", val.str(id)), ("chart_role", val.str(role)), ("chart_kind", val.str(s.kind))])
+    }
+}
+
+/// Creates or redraws the chart `id`. A refusal leaves the world as it was.
+pub fn chart(mut w: world.World, id: str, spec: val.Value) -> val.Value fails { val.Fail } {
+    val.ensure(id.len() >= 1 && id.len() <= 91, "chart id must be 1..91 bytes")?
+    let s = parse(spec)?
+    let plot = geometry(s)?
+    let plot_id = "$id:plot"
+    for pair in [(id.clone(), "origin"), (plot_id.clone(), "plot")] {
+        if w.entities.get(pair.0) is .Some(old) { if !owned(old, id, pair.1) { fail val.Fail { message: "chart conflicts with existing entity ${pair.0}" } } }
+    }
+    let origin = part(s, id, "origin", "node")
+    origin.label = match s.label { .Some(l) => l.clone(), .None => id.clone() }
+    origin.data.set("spec", spec.clone())
+    let drawn = part(s, id, "plot", plot.kind)
+    drawn.data.set("points", .List(std.mem.replace(mut plot.points, [])))
+    let next = w.clone()
+    next.entities.put(id, move origin)
+    next.entities.put(plot_id, move drawn)
+    next.validate()?
+    w = move next
+    val.object([("id", val.str(id)), ("kind", val.str(s.kind)), ("ids", val.strs([id.clone(), plot_id.clone()])), ("count", .Uint(s.values.len() + s.vectors.len()))])
+}

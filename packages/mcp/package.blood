@@ -1,0 +1,16 @@
+/// `mcp`: one session served over newline-delimited MCP on standard input and output.
+Package {
+    name: "mcp"
+    deps: [
+        Dep { name: "analysis", allow_ffi: true }
+        Dep { name: "api", caps: [.Clock, .Fs], allow_ffi: true }
+        Dep { name: "input", caps: [.Fs, .Stdio] }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "store", caps: [.Fs] }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    caps: [.Clock, .Fs, .Stdio]
+    ffi: Ffi {}
+}

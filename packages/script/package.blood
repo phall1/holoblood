@@ -3,11 +3,16 @@ Package {
     name: "script"
     deps: [
         Dep { name: "analysis", allow_ffi: true }
+        Dep { name: "charts" }
         Dep { name: "instruments", allow_ffi: true }
+        Dep { name: "projection", allow_ffi: true }
         Dep { name: "psychoscript" }
         Dep { name: "real", allow_ffi: true }
+        Dep { name: "spatial", allow_ffi: true }
+        Dep { name: "terrain", allow_ffi: true }
         Dep { name: "traversal" }
         Dep { name: "val" }
+        Dep { name: "volume", allow_ffi: true }
         Dep { name: "world" }
     ]
     caps: [.Clock]

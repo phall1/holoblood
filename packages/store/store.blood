@@ -113,8 +113,8 @@ priv fn read_file(path: str, context: str) -> std.bytes.Bytes needs { std.sys.Fs
     raw
 }
 
-priv fn read_world(v: val.Value) -> world.World fails { val.Fail } {
-    let w = world.World.from_value(v)?
+priv fn read_world(move v: val.Value) -> world.World fails { val.Fail } {
+    let w = world.World.take(move v)?
     w.validate()?
     w
 }
@@ -122,15 +122,11 @@ priv fn read_world(v: val.Value) -> world.World fails { val.Fail } {
 priv fn Store.session(s: Store, name: str) -> Session needs { std.sys.Fs } fails { val.Fail } {
     let raw = read_file(s.path(name)?, "cannot read session ${val.debug(name)}")?
     let doc = val.parse_bytes(raw.view_range(0, raw.len()))?
-    let f = world.read_fields(doc, "struct Session", ["current", "previous"])?
-    let current = match f.get("current") {
-        .Some(v) => read_world(v)?
-        .None => fail val.Fail { message: "missing field `current`" }
-    }
-    let previous: Option<world.World> = match f.get("previous") {
-        .Some(v) => if v.is_null() { .None } else { .Some(read_world(v)?) }
-        .None => .None
-    }
+    let _ = world.read_fields(doc, "struct Session", ["current", "previous"])?
+    if !doc.has("current") { fail val.Fail { message: "missing field `current`" } }
+    let current = read_world(doc.take("current"))?
+    let older = doc.take("previous")
+    let previous: Option<world.World> = if older.is_null() { .None } else { .Some(read_world(move older)?) }
     Session { current: move current, previous: move previous }
 }
 

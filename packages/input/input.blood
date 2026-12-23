@@ -1,5 +1,4 @@
-/// Reading a file or standard input, whole or in pieces.
-namespace holo
+namespace input
 
 /// Where a command's data comes from.
 pub service Feed {
@@ -7,13 +6,13 @@ pub service Feed {
     fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail }
 }
 
-priv layer FromStdin(): Feed needs { std.sys.Stdio } {
+pub layer FromStdin(): Feed needs { std.sys.Stdio } {
     fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail } {
         try { std.sys.Stdio.read_in_max(mut into, max)? } catch { e => fail store.io_fail(e) }
     }
 }
 
-priv layer FromFile(fd: view std.os.Fd): Feed needs { std.sys.Fs } {
+pub layer FromFile(fd: view std.os.Fd): Feed needs { std.sys.Fs } {
     fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail } {
         try { std.sys.Fs.read_some_max(fd, mut into, max)? } catch { e => fail store.io_fail(e) }
     }
@@ -22,7 +21,7 @@ priv layer FromFile(fd: view std.os.Fd): Feed needs { std.sys.Fs } {
 const INPUT_LIMIT: u64 = 33_554_432
 
 /// All of a file, or of standard input for `-`, as text of at most 32 MiB.
-priv fn input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+pub fn read(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
     if file == "-" { return provide { FromStdin } { whole()? } }
     let fd = try { std.sys.Fs.open(file, .Read)? } catch { e => fail store.io_fail(e).within(file) }
     defer std.sys.Fs.close_quiet(move fd)
@@ -37,14 +36,22 @@ priv fn whole() -> str needs { Feed } fails { val.Fail } {
     text
 }
 
-priv fn utf8(raw: Vec<u8>) -> str fails { val.Fail } {
+pub fn utf8(raw: Vec<u8>) -> str fails { val.Fail } {
     try { std.text.from_utf8(raw)? } catch { _ => fail val.Fail { message: "stream did not contain valid UTF-8" } }
 }
 
 /// Splits a feed into lines without holding more than one line and one block of it.
-pub struct Lines { held: std.bytes.Bytes, at: u64, done: bool }
+pub struct Lines { priv held: std.bytes.Bytes, priv at: u64, priv done: bool }
 
 pub fn Lines.new() -> Lines { Lines { held: std.bytes.Bytes.new(), at: 0, done: false } }
+
+/// Drops the rest of the current line, however long it is.
+pub fn Lines.skip(mut l: Lines) needs { Feed } fails { val.Fail } {
+    loop {
+        let part = l.next(BLOCK)?
+        if part.is_empty() || part[part.len() - 1] == '\n' { return }
+    }
+}
 
 /// The next line with its newline, cut at `max` bytes; empty at the end.
 pub fn Lines.next(mut l: Lines, max: u64) -> Vec<u8> needs { Feed } fails { val.Fail } {
@@ -65,7 +72,7 @@ pub fn Lines.next(mut l: Lines, max: u64) -> Vec<u8> needs { Feed } fails { val.
     }
 }
 
-const BLOCK: u64 = 1_048_576
+pub const BLOCK: u64 = 1_048_576
 
 priv fn Lines.cut(mut l: Lines, end: u64) -> Vec<u8> {
     let line = std.slice.to_vec(l.held.view_range(l.at, end))

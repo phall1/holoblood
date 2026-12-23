@@ -1,0 +1,185 @@
+/// A glyph's contours as lines and quadratic curves, in font units with y up.
+namespace font
+
+@derive(Copy)
+pub struct Curve { from: math.Vec2, bend: Option<math.Vec2>, to: math.Vec2 }
+
+@derive(Copy)
+priv struct Knot { at: math.Vec2, on: bool }
+
+/// Beyond anything a font holds, either way.
+priv const FAR: f32 = 1.0e30
+priv const BACK: f32 = -1.0e30
+
+pub struct Outline {
+    curves: Vec<Curve> = []
+    min: math.Vec2 = math.Vec2 { x: FAR, y: FAR }
+    max: math.Vec2 = math.Vec2 { x: BACK, y: BACK }
+}
+
+/// `x` and `y` are where the unit axes land, `shift` where the origin does.
+@derive(Copy)
+priv struct Placement {
+    x: math.Vec2 = math.Vec2 { x: 1.0 }
+    y: math.Vec2 = math.Vec2 { y: 1.0 }
+    shift: math.Vec2 = math.Vec2 {}
+}
+
+priv fn Placement.turn(p: Placement, v: math.Vec2) -> math.Vec2 {
+    math.Vec2 { x: p.x.x * v.x + p.y.x * v.y, y: p.x.y * v.x + p.y.y * v.y }
+}
+
+priv fn Placement.apply(p: Placement, v: math.Vec2) -> math.Vec2 { p.turn(v).add(p.shift) }
+
+priv fn Placement.of(p: Placement, inner: Placement) -> Placement {
+    Placement { x: p.turn(inner.x), y: p.turn(inner.y), shift: p.apply(inner.shift) }
+}
+
+pub fn Font.outline(f: Font, glyph: u64) -> Outline {
+    let out = Outline {}
+    f.trace(glyph, Placement {}, mut out)
+    // Bounds are whole units, as the font's own are.
+    out.min = math.Vec2 { x: out.min.x.trunc(), y: out.min.y.trunc() }
+    out.max = math.Vec2 { x: out.max.x.trunc(), y: out.max.y.trunc() }
+    out
+}
+
+priv fn Font.trace(f: Font, glyph: u64, p: Placement, mut out: Outline) {
+    let .Some(at) = f.description(glyph) else { return }
+    let contours = i16_at(f.data, at)
+    if contours < 0 { return f.trace_parts(at + 10, p, mut out) }
+    if contours > 0 { f.trace_contours(at + 10, contours.to_u64(), p, mut out) }
+}
+
+priv const WORDS: u64 = 0x01
+priv const OFFSETS: u64 = 0x02
+priv const ONE_SCALE: u64 = 0x08
+priv const MORE: u64 = 0x20
+priv const TWO_SCALES: u64 = 0x40
+priv const MATRIX: u64 = 0x80
+
+/// A glyph made of others, as most accented letters are.
+priv fn Font.trace_parts(f: Font, start: u64, p: Placement, mut out: Outline) {
+    let d: view Vec<u8> = f.data
+    let (at, flags) = (start, MORE)
+    while flags & MORE != 0 {
+        flags = u16_at(d, at)
+        let part = u16_at(d, at + 2)
+        at += 4
+        let inner = Placement {}
+        let wide = flags & WORDS != 0
+        if flags & OFFSETS != 0 {
+            inner.shift = if wide { math.Vec2 { x: i16_at(d, at).to_f32(), y: i16_at(d, at + 2).to_f32() } }
+            else { math.Vec2 { x: i8_at(d, at), y: i8_at(d, at + 1) } }
+        }
+        at += if wide { 4 } else { 2 }
+        at += read_scale(d, at, flags, mut inner)
+        f.trace(part, p.of(inner), mut out)
+    }
+}
+
+/// Reads whichever scale the flags announce; answers how many bytes it took.
+priv fn read_scale(d: Vec<u8>, at: u64, flags: u64, mut p: Placement) -> u64 {
+    if flags & MATRIX != 0 {
+        p.x = math.Vec2 { x: fraction(d, at), y: fraction(d, at + 2) }
+        p.y = math.Vec2 { x: fraction(d, at + 4), y: fraction(d, at + 6) }
+        return 8
+    }
+    if flags & TWO_SCALES != 0 {
+        p.x.x = fraction(d, at)
+        p.y.y = fraction(d, at + 2)
+        return 4
+    }
+    if flags & ONE_SCALE == 0 { return 0 }
+    p.x.x = fraction(d, at)
+    p.y.y = p.x.x
+    2
+}
+
+priv fn i8_at(d: Vec<u8>, at: u64) -> f32 {
+    let n = d[at].to_i64()
+    (if n < 0x80 { n } else { n - 0x100 }).to_f32()
+}
+
+/// A signed fixed-point number with 14 bits below the point.
+priv fn fraction(d: Vec<u8>, at: u64) -> f32 { i16_at(d, at).to_f32() / 16384.0 }
+
+priv const ON: u8 = 0x01
+priv const REPEAT: u8 = 0x08
+
+priv fn Font.trace_contours(f: Font, ends: u64, contours: u64, p: Placement, mut out: Outline) {
+    let d: view Vec<u8> = f.data
+    let count = u16_at(d, ends + (contours - 1) * 2) + 1
+    let at = ends + contours * 2
+    at += 2 + u16_at(d, at)
+    let flags: Vec<u8> = Vec.with_capacity(count)
+    while flags.len() < count {
+        let flag = d[at]
+        at += 1
+        flags.push(flag)
+        if flag & REPEAT == 0 { continue }
+        for _ in 0..d[at] { flags.push(flag) }
+        at += 1
+    }
+    let xs = coordinates(d, mut at, flags, 0x02, 0x10)
+    let ys = coordinates(d, mut at, flags, 0x04, 0x20)
+    let first: u64 = 0
+    for i in 0..contours {
+        let next = u16_at(d, ends + i * 2) + 1
+        out.contour([Knot { at: math.Vec2 { x: xs[k], y: ys[k] }, on: flags[k] & ON != 0 } for k in first..next], p)
+        first = next
+    }
+}
+
+/// One axis: steps of a byte, two bytes or nothing. `same` is the sign of a byte, or a step of nothing.
+priv fn coordinates(d: Vec<u8>, mut at: u64, flags: Vec<u8>, short: u8, same: u8) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(flags.len())
+    let here: i64 = 0
+    for flag in flags {
+        if flag & short != 0 {
+            let step = d[at].to_i64()
+            here += if flag & same != 0 { step } else { -step }
+            at += 1
+        } else if flag & same == 0 {
+            here += i16_at(d, at)
+            at += 2
+        }
+        out.push(here.to_f32())
+    }
+    out
+}
+
+/// Two knots in a row off the curve have one on it halfway between them. A contour that begins with
+/// one off the curve ends with it.
+priv fn Outline.contour(mut o: Outline, knots: Vec<Knot>, p: Placement) {
+    if knots.is_empty() { return }
+    let first = knots[0]
+    if !first.on && knots.len() == 1 { return }
+    let start = if first.on { first.at } else if knots[1].on { knots[1].at } else { first.at.lerp(knots[1].at, 0.5) }
+    let here = o.reach(p.apply(start))
+    let bend: Option<math.Vec2> = .None
+    let from: u64 = if !first.on && knots[1].on { 2 } else { 1 }
+    for i in from..knots.len() + 1 {
+        if i == knots.len() && first.on { break }
+        let k = if i == knots.len() { first } else { knots[i] }
+        if bend is .Some(b) {
+            here = o.curve(here, .Some(b), if k.on { k.at } else { b.lerp(k.at, 0.5) }, p)
+            bend = if k.on { .None } else { .Some(k.at) }
+        } else if k.on { here = o.curve(here, .None, k.at, p) } else { bend = .Some(k.at) }
+    }
+    let _ = o.curve(here, bend, start, p)
+}
+
+priv fn Outline.curve(mut o: Outline, from: math.Vec2, bend: Option<math.Vec2>, to: math.Vec2, p: Placement) -> math.Vec2 {
+    let middle: Option<math.Vec2> = match bend { .Some(b) => .Some(o.reach(p.apply(b))), .None => .None }
+    let end = o.reach(p.apply(to))
+    o.curves.push(Curve { from, bend: middle, to: end })
+    end
+}
+
+/// Widens the bounds, which control points count towards.
+priv fn Outline.reach(mut o: Outline, v: math.Vec2) -> math.Vec2 {
+    o.min = o.min.min(v)
+    o.max = o.max.max(v)
+    v
+}
