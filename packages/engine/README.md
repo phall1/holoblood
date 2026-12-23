@@ -35,7 +35,7 @@ numeric results fail the sample without publishing a partial cache or state.
 commits all scalar state slots together. A `state` node declares `name` and
 initial `value`; top-level `next` maps each slot name to the node supplying
 its next value. These explicit delays are the only form of feedback.
-See [feedback](../demo/feedback.holo).
+See [feedback](../../demo/feedback.holo).
 
 ## Live agent protocol
 

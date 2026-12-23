@@ -1,0 +1,21 @@
+#!/bin/sh
+# Moves every pin to the newest: the Blood release, its packages, and PsychoScript. Then checks.
+# Nothing is committed; `git diff` shows what moved and `git checkout .` undoes it.
+set -eu
+cd "$(dirname "$0")/.."
+PATH=$HOME/.blood/bin:$PATH
+tag=$(git ls-remote --tags --refs https://github.com/anomalyco/blood.git 'v*' | sed 's#.*refs/tags/v##' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+blood=$(git ls-remote https://github.com/anomalyco/blood.git "refs/tags/v$tag^{}" "refs/tags/v$tag" | sort -k2 | tail -1 | cut -f1)
+script=$(git ls-remote https://github.com/anomalyco/psychoscript.git HEAD | cut -f1)
+swap() { sed "$1" "$2" > "$2.new" && cat "$2.new" > "$2" && command rm -f "$2.new"; }
+swap "s/toolchain: \".*\"/toolchain: \"$tag\"/" workspace.blood
+swap "s/^script=.*/script=$script/; s/^blood=.*/blood=$blood # v$tag/" deps.sh
+if git diff --quiet workspace.blood deps.sh; then echo "Already newest: Blood $tag, PsychoScript $script"; exit 0; fi
+git --no-pager diff --stat workspace.blood deps.sh
+blood toolchain install "$tag"
+./deps.sh
+blood pkg update
+blood check
+blood test packages
+blood lint
+echo "Moved to Blood $tag. Read packages/cells against its std.hot, then rebuild with packages/player/build.sh."
