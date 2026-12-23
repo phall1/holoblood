@@ -40,8 +40,8 @@ priv fn Span.of(entities: [Entity], time: f64) -> Span {
     let keys = Span { start: std.f64.INFINITY, end: -std.f64.INFINITY }
     for e in entities {
         let .Some(data) = e.data else { continue }
-        if data.motion is .Some(m) { keys = keys.cover(m.clock) }
-        if data.shot is .Some(s) { keys = keys.cover(s.clock) }
+        if data.view().motion is .Some(m) { keys = keys.cover(m.view().clock) }
+        if data.view().shot is .Some(s) { keys = keys.cover(s.view().clock) }
     }
     if keys.start > keys.end { return Span { start: time, end: time } }
     let whole = Span { start: lesser(keys.start, time), end: greater(keys.end, time) }
@@ -72,15 +72,17 @@ pub fn Player.open(src: [u8]) -> Player fails { Unplayable } {
 /// Works out once what a shape at rest looks like: its normals, and where its label goes.
 priv fn Entity.prepare(mut e: Entity) {
     if !e.is_mesh() || !e.shown() { return }
-    let .Some(data) = std.mem.take(mut e.data) else { return }
+    let .Some(boxed) = std.mem.take(mut e.data) else { return }
+    let data = boxed.take()
     if !data.morphs() {
         face_out(mut data.points)
         if !e.label.is_empty() { data.crown = crown(data.points) }
     }
-    e.data = .Some(move data)
+    boxed.set(move data)
+    e.data = .Some(move boxed)
 }
 
-priv fn Data.morphs(d: Data) -> bool { d.motion is .Some(m) && !m.shapes.is_empty() }
+priv fn Data.morphs(d: Data) -> bool { d.motion is .Some(m) && !m.view().shapes.is_empty() }
 
 /// Moves the clock by `seconds` of the viewer's time and stops it at either end.
 pub fn Player.advance(mut p: Player, seconds: f64) {
@@ -124,7 +126,7 @@ pub fn Player.reset(mut p: Player) { p.nudge = Nudge {} }
 /// The file's camera now. A directing panel overrides what it has keys for, hidden or not.
 priv fn Player.directed(p: Player) -> Camera {
     for e in p.entities {
-        if e.data is .Some(d) && d.shot is .Some(shot) { return p.home.follow(shot, p.time) }
+        if e.data is .Some(d) && d.view().shot is .Some(shot) { return p.home.follow(shot.view(), p.time) }
     }
     p.home
 }

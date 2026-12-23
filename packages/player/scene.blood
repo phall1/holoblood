@@ -65,11 +65,12 @@ priv fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
     four(ay * bz - by * az, az * bx - bz * ax, ax * by - bx * ay, 0.0)
 }
 
-/// What scales a vector of this squared length to one, or 0 when nothing does.
+/// `v`, whose squared length is `squared`, at length one; or zero when it is too short or too long
+/// for that, whatever its lanes hold.
 @inline
-priv fn unit(squared: f32) -> f32 {
+priv fn unit(v: simd<f32, 4>, squared: f32) -> simd<f32, 4> {
     let r = 1.0 / squared.sqrt()
-    if r > 0.0 && r < std.f32.INFINITY { r } else { 0.0 }
+    if r > 0.0 && r < std.f32.INFINITY { v * all(r) } else { all(0.0) }
 }
 
 pub fn Lens.new(c: Camera, view: Viewport) -> Lens {
@@ -89,7 +90,7 @@ pub fn Lens.new(c: Camera, view: Viewport) -> Lens {
         focal: four(focal, focal, 1.0, 1.0)
         half: four(across, down, 1.0, 1.0)
         near: four(0.0, 0.0, NEAR, 0.0)
-        light: light * all(unit(dot(light, light)))
+        light: unit(light, dot(light, light))
     }
 }
 
@@ -148,7 +149,7 @@ pub fn Canvas.draw(mut c: Canvas, entities: [Entity], ink: Rgb, lens: Lens, time
         let e = entities[slot]
         if !e.is_drawable() || !e.shown() { continue }
         let .Some(data) = e.data else { continue }
-        c.entity(e, data, slot.to_u32(), ink, lens, time)
+        c.entity(e, data.view(), slot.to_u32(), ink, lens, time)
     }
     c.opaque = c.vertices.len()
     c.sort_panes()
@@ -162,6 +163,7 @@ priv fn Canvas.entity(mut c: Canvas, e: Entity, data: Data, slot: u32, ink: Rgb,
     let paint = e.color ?? ink
     let moving = false
     if data.motion is .Some(motion) {
+        let motion = motion.view()
         if motion.position.sample(time) is .Some(p) { place = p }
         if motion.color.sample(time) is .Some(p) { paint = Rgb.nearest(p) }
         if motion.morph.around(time) is .Some(s) {
@@ -253,9 +255,9 @@ priv fn Canvas.line(
     if lane(b, 2) < NEAR { b = cut(b, a) }
     let along = b / all(lane(b, 2)) - a / all(lane(a, 2))
     let (x, y) = (lane(along, 0), lane(along, 1))
-    let scale = unit(x * x + y * y)
+    let heading = unit(along, x * x + y * y)
     // Half the width across the line, in clip units at depth 1.
-    let side = four(-(y * scale), x * scale, 0.0, 0.0) / lens.half * all(stroke.width * 0.5)
+    let side = four(-lane(heading, 1), lane(heading, 0), 0.0, 0.0) / lens.half * all(stroke.width * 0.5)
     let (p, q) = (lens.clip(a), lens.clip(b))
     let (near, far) = (lane(p, 3), lane(q, 3))
     let (dp, dq) = (side * all(near), side * all(far))
@@ -306,7 +308,7 @@ pub fn face_out(mut shape: [simd<f32, 4>]) {
     while i + 3 <= shape.len() {
         let (p, q, r) = (shape[i], shape[i + 1], shape[i + 2])
         let across = cross(q - p, r - p)
-        let normal = across * all(unit(dot(across, across)))
+        let normal = unit(across, dot(across, across))
         shape[i] = with_fourth(p, lane(normal, 0))
         shape[i + 1] = with_fourth(q, lane(normal, 1))
         shape[i + 2] = with_fourth(r, lane(normal, 2))

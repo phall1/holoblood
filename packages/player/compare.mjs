@@ -45,7 +45,7 @@ function player(path) {
   }
 }
 
-// The player never closes a world, so both start afresh now and then.
+// The player never closes a world, so both start afresh now and then to give their memory back.
 let [a, b] = [player(ours), player(rust)]
 let files = 0, refused = 0, frames = 0, vertices = 0, tied = 0, different = 0
 const fail = (what, x, y) => { if (++different <= 20) console.log(`DIFFERS ${what}\n  ours ${x}\n  rust ${y}`) }
@@ -159,6 +159,13 @@ for (let i = 0; i < 60000; i++) {
   text('number', `{"format":"holorune.world/1","world":{"time":${some(['', '-'])}${whole}${part}${power},"revision":${whole}}}`)
 }
 for (const n of ['1e13', '9007199254740993', '9007199254740992.5', '0.500000000000000166533453693773481063544750213623046875', '2.2250738585072011e-308', '4.9e-324', '2.4703282292062327e-324', '2.4703282292062328e-324', '1e-400', '1e400', '0e999999999999', '-0', '-0.0', '1.', '.5', '01', '+1', '1e', '1e+', '--1', '1.5.5', '123456789012345678901234567890e-20', `0.${'0'.repeat(400)}1e401`]) text(`number ${n}`, `{"format":"holorune.world/1","world":{"time":${n}}}`)
+// The exact middle between two doubles, 2^-1075 the least of them, and what lies just either side of it.
+for (let i = 0; i < 3000; i++) {
+  const halvings = i < 40 ? 1075 : 1 + roll(1075), odd = i < 40 ? BigInt(2 * i + 1) : (1n << 53n) + 2n * (BigInt(roll(2 ** 21)) << 32n | BigInt(roll(2 ** 31))) + 1n
+  const middle = String(odd * 5n ** BigInt(halvings))
+  for (const n of [middle, `${middle}.${'0'.repeat(roll(900))}1`, `${middle.slice(0, -1)}4.${'9'.repeat(1 + roll(900))}`, `${middle}000`]) text(`middle ${odd} / 2^${halvings}`, `{"format":"holorune.world/1","world":{"time":${n}e-${halvings}}}`)
+}
+for (let e = -360; e < 330; e++) for (const n of ['1', '9999999999999999999', '18014398509481985', '12345678901234567890123']) text(`number ${n}e${e}`, `{"format":"holorune.world/1","world":{"time":${n}e${e}}}`)
 for (const n of ['18446744073709551615', '18446744073709551616', '99999999999999999999', '-0', '0', '1.0', '1e2', '-1']) text(`revision ${n}`, `{"format":"holorune.world/1","world":{"revision":${n}}}`)
 
 // Files to refuse, and files that only look as if they should be.
@@ -190,6 +197,13 @@ for (let i = 0; i < 60000; i++) {
   world('damaged', src)
 }
 
+// Lines that cross the eye plane from far away, whose ends land anywhere up to infinity.
+const away = () => roll(2e9) / 100 - 1e7
+for (let i = 0; i < 8000; i++) {
+  const z = away(), points = [[away(), away(), z], [away(), away(), roll(2) ? -z : away()], [away(), away(), away()]]
+  world(`far line ${i}`, Buffer.from(wrap({ a: roll(2) ? { kind: 'path', data: { points } } : { kind: 'mesh', data: { points, wireframe: true } } }, { camera: { yaw: 0, pitch: 0, distance: 1 + roll(3) } })))
+}
+
 // The limits.
 const many = (n) => `[${'[0,0,0],'.repeat(n - 1)}[0,0,0]]`
 const path = (points, rest = '') => one(`{"kind":"path","data":{"points":${points}${rest}}}`)
@@ -200,6 +214,41 @@ text('too much motion', path(many(499999), `,"keyframes":[{"time":-1,"size":1},{
 const crowd = (n) => wrap(Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, { kind: 'node', hidden: true }])))
 text('100000 entities', crowd(100000))
 text('100001 entities', crowd(100001))
+
+// What a file may cost: a few times what it costs Rust. Both open it in fresh memory, the faster of two counts.
+function cost(what, src) {
+  const file = Buffer.from(src)
+  const [x, y] = [ours, rust].map((path) => {
+    const runs = [0, 1].map(() => {
+      const p = player(path)
+      try { const { ms, why } = p.open(file); return { ms, why, mb: p.e.memory.buffer.byteLength / 2 ** 20 } } catch (e) { return { ms: Infinity, why: String(e), mb: Infinity } }
+    })
+    return { ...runs[0], ms: Math.min(...runs.map((r) => r.ms)) }
+  })
+  files++
+  const line = `${what} (${(file.length / 1e6).toFixed(1)} MB): ${x.ms.toFixed(0)} ms and ${x.mb.toFixed(0)} MB, Rust ${y.ms.toFixed(0)} ms and ${y.mb.toFixed(0)} MB`
+  console.log(line)
+  same(`${what}: refusal`, x.why, y.why)
+  if (x.ms > 10 * y.ms + 100 || x.mb > 2 * y.mb + 8) fail(line, 'too much', '')
+}
+const listed = (n, make) => `{"format":"holorune.world/1","world":{"entities":{${Array.from({ length: n }, (_, i) => make(i)).join()}}}}`
+const node = '{"kind":"node","hidden":true}'
+cost('one id a million times', listed(1e6, () => `"a":${node}`))
+cost('a thousand ids in turn', listed(3e5, (i) => `"n${i % 1000}":${mesh()}`))
+cost('99999 nodes', listed(99999, (i) => `"n${i}":${node}`))
+cost('99999 meshes', listed(99999, (i) => `"n${i}":${mesh()}`))
+cost('300000 ids', listed(3e5, (i) => `"n${i}":${node}`))
+cost('ids that share a long start', listed(60000, (i) => `"${'x'.repeat(88)}${String(i).padStart(8, '0')}":${node}`))
+cost('ids each one longer, and links to the least', listed(3000, (i) => `"${'x'.repeat(i + 1)}":{"kind":"node","hidden":true,"links":[${'"x",'.repeat(150)}"x"]}`))
+const half = String(((1n << 53n) + 1n) * 5n ** 1074n)
+for (const [what, n, count] of [['ordinary', '1.2345678901234567', 30000], ['least scale', '1e-1290', 30000], ['tiny', '1e-300', 30000], ['small', '1.2345678901234567e-38', 30000], ['subnormal', '4.9e-324', 30000], ['800 digits', `0.${'1234567890'.repeat(80)}`, 1000], ['800 tiny digits', `0.${'1234567890'.repeat(80)}e-900`, 1000], ['middles of 17 digits', '9007199254740993', 30000], ['middles of 767 digits', `${half}e-1074`, 1000], ['past the middle by 2000 digits', `${half}.${'0'.repeat(2000)}1e-1074`, 300]]) cost(`${what} numbers`, path(`[${Array(count).fill(`[${n},${n},${n}]`).join()}]`))
+{
+  const p = player(ours)
+  const file = Buffer.from(one(mesh(',"label":"open"')))
+  const open = Array.from({ length: 5000 }, () => p.open(file).world)
+  same('5000 worlds open at once', new Set(open).size, 5000)
+  same('the first of them', p.label(open[0], 0), 'open')
+}
 
 console.log(`${files} files (${refused} refused), ${frames} frames, ${vertices} vertices compared, ${different} differ; in ${tied} frames panes at one depth came in another order`)
 process.exit(different ? 1 : 0)

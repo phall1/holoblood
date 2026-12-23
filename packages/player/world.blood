@@ -30,6 +30,7 @@ pub struct World {
     /// This player draws no density layer, so anything but `null` is refused.
     dense: bool = false
     pub entities: Vec<Entity> = []
+    ids: Ids = Ids {}
     pub camera: Camera = Camera {}
     pub time: f64 = 0.0
     pub speed: f64 = 0.0
@@ -37,9 +38,11 @@ pub struct World {
     view_name: str = ""
 }
 
+/// A world may have 100,000, so what few of them have is kept elsewhere.
 pub struct Entity {
     id: str
-    kind: str = ""
+    /// Its place in `KINDS`.
+    kind: u8 = 0
     pub label: str = ""
     pub position: Xyz = Xyz {}
     pub color: Option<Rgb> = .None
@@ -51,7 +54,7 @@ pub struct Entity {
     confidence: f64 = 0.0
     observed: bool = false
     pub hidden: bool = false
-    pub data: Option<Data> = .None
+    pub data: Option<std.Box<Data>> = .None
 }
 
 /// The keys of `data` that change what this player draws. Others are free-form and skipped.
@@ -59,24 +62,24 @@ pub struct Data {
     /// Where the shape is at rest. A mesh keeps each face's normal in its corners' fourth lanes.
     pub points: Vec<simd<f32, 4>> = []
     /// Why `points` is not a list of points.
-    misread: Option<Bad> = .None
+    misread: Option<std.Box<Bad>> = .None
     pub opacity: f32 = 1.0
     pub wireframe: bool = false
     /// Whether it names no place in the scene: a missing measurement, or part of the graph view.
     absent: bool = false
-    pub motion: Option<Motion> = .None
-    pub shot: Option<Shot> = .None
+    pub motion: Option<std.Box<Motion>> = .None
+    pub shot: Option<std.Box<Shot>> = .None
     /// Where a label clears the shape at rest.
     pub crown: simd<f32, 4> = std.simd.f32x4.splat(0.0)
 }
 
 /// Whether this belongs in the picture at all.
-pub fn Entity.shown(e: Entity) -> bool { !e.hidden && !(e.data is .Some(d) && d.absent) }
-pub fn Entity.is_mesh(e: Entity) -> bool { e.kind == "mesh" }
+pub fn Entity.shown(e: Entity) -> bool { !e.hidden && !(e.data is .Some(d) && d.view().absent) }
+pub fn Entity.is_mesh(e: Entity) -> bool { e.kind == MESH }
 /// Whether this player can draw its kind.
-pub fn Entity.is_drawable(e: Entity) -> bool { e.kind == "mesh" || e.kind == "path" }
+pub fn Entity.is_drawable(e: Entity) -> bool { e.kind == MESH || e.kind == PATH }
 /// Kinds the field view leaves out.
-priv fn Entity.is_geographic(e: Entity) -> bool { e.kind == "globe" || e.kind == "ring" || e.kind == "particles" }
+priv fn Entity.is_geographic(e: Entity) -> bool { e.kind == GLOBE || e.kind == RING || e.kind == PARTICLES }
 
 priv const FILE: [str; 2] = ["format", "world"]
 priv const WORLD: [str; 9] = ["style", "density", "revision", "entities", "camera", "time", "speed", "selected", "view"]
@@ -94,6 +97,12 @@ priv const DATA: [str; 8] = [
 priv const KINDS: [str; 10] = [
     "globe", "node", "ring", "particles", "surface", "path", "mesh", "panel", "track", "grid",
 ]
+priv const GLOBE: u8 = 0
+priv const RING: u8 = 2
+priv const PARTICLES: u8 = 3
+priv const PATH: u8 = 5
+priv const MESH: u8 = 6
+priv const PANEL: u8 = 7
 priv const STATUSES: [str; 5] = ["", "observed", "simulated", "inferred", "predicted"]
 
 /// Decodes a whole document into its format and its world.
@@ -124,7 +133,7 @@ priv fn Reader.world(mut r: Reader) -> World fails { Stop } {
                 if w.dense { r.skip()? }
             }
             "revision" => r.whole()?
-            "entities" => w.entities = r.entities()?
+            "entities" => r.entities_into(mut w)?
             "camera" => w.camera = r.camera()?
             "time" => w.time = r.f64()?
             "speed" => w.speed = r.f64()?
@@ -167,48 +176,13 @@ priv fn Reader.camera(mut r: Reader) -> Camera fails { Stop } {
 }
 
 /// Entities in file order. A repeated id keeps its first place and its last value.
-priv fn Reader.entities(mut r: Reader) -> Vec<Entity> fails { Stop } {
-    let entities: Vec<Entity> = []
+priv fn Reader.entities_into(mut r: Reader, mut w: World) fails { Stop } {
     let f = r.open_object()?
     while r.key(mut f)? is .Some(id) {
-        let id = r.unescape(id)
-        entities.push(r.entity(move id)?)
+        let e = r.entity(r.unescape(id))?
+        let at = w.ids.place(w.entities, e.id)
+        if at < w.entities.len() { w.entities[at] = e } else { w.entities.push(move e) }
     }
-    settle(move entities)
-}
-
-priv fn settle(move entities: Vec<Entity>) -> Vec<Entity> {
-    let order = by_id(entities)
-    let dropped = false
-    for k in 1..order.len() {
-        if entities[order[k - 1].to_u64()].id == entities[order[k].to_u64()].id { dropped = true }
-    }
-    if !dropped { return entities }
-    keep_last(move entities, order)
-}
-
-/// Moves each repeated id's last value to its first place.
-@cold
-priv fn keep_last(move entities: Vec<Entity>, order: [u32]) -> Vec<Entity> {
-    let source: Vec<u64> = Vec.from_fn(entities.len(), { i => i })
-    let from: u64 = 0
-    for k in 1..=order.len() {
-        let ends = k == order.len() || entities[order[k].to_u64()].id != entities[order[from].to_u64()].id
-        if !ends { continue }
-        for j in from + 1..k { source[order[j].to_u64()] = std.u64.MAX }
-        source[order[from].to_u64()] = order[k - 1].to_u64()
-        from = k
-    }
-    let waiting: Vec<Option<Entity>> = []
-    for e in move entities { waiting.push(.Some(move e)) }
-    let kept: Vec<Entity> = []
-    for i in source {
-        if i == std.u64.MAX { continue }
-        let e: Option<Entity> = .None
-        std.mem.swap(mut e, mut waiting[i])
-        if move e is .Some(e) { kept.push(move e) }
-    }
-    kept
 }
 
 priv fn Reader.entity(mut r: Reader, move id: str) -> Entity fails { Stop } {
@@ -217,8 +191,7 @@ priv fn Reader.entity(mut r: Reader, move id: str) -> Entity fails { Stop } {
     while r.known_key(mut f, ENTITY)? is .Some(name) {
         match name {
             "kind" => {
-                let i = r.word(KINDS, "one of globe node ring particles surface path mesh panel track grid")?
-                e.kind = KINDS[i].clone()
+                e.kind = r.word(KINDS, "one of globe node ring particles surface path mesh panel track grid")?.to_u8()
             }
             "label" => e.label = r.text()?
             "position" => e.position = r.xyz()?
@@ -240,7 +213,7 @@ priv fn Reader.entity(mut r: Reader, move id: str) -> Entity fails { Stop } {
                 e.observed = r.word(STATUSES, "one of  observed simulated inferred predicted")? == 1
             }
             "hidden" => e.hidden = r.flag()?
-            _ => if r.peek() == '{' { e.data = .Some(r.data()?) } else { r.skip()? }
+            _ => if r.peek() == '{' { e.data = .Some(std.Box.new(r.data()?)) } else { r.skip()? }
         }
     }
     r.require(f, 0, "kind")?
@@ -257,8 +230,8 @@ priv fn Reader.data(mut r: Reader) -> Data fails { Stop } {
             "wireframe" => d.wireframe = r.loose_flag()?
             "missing" | "graph_only" => d.absent = r.loose_flag()? || d.absent
             "properties" => d.absent = r.lacks()? || d.absent
-            "keyframes" => d.motion = .Some(r.motion()?)
-            _ => d.shot = .Some(r.shot()?)
+            "keyframes" => d.motion = .Some(std.Box.new(r.motion()?))
+            _ => d.shot = .Some(std.Box.new(r.shot()?))
         }
     }
     d
@@ -270,7 +243,7 @@ priv fn Reader.points_into(mut r: Reader, mut d: Data) fails { Stop } {
     try { r.points(mut d.points)? } catch {
         Stop {} => {
             d.points.clear()
-            d.misread = .Some(Bad { field: .None, ..r.bad.clone() })
+            d.misread = .Some(std.Box.new(Bad { field: .None, ..r.bad.clone() }))
             r.at = start
             r.depth = depth
             r.skip()?
@@ -322,7 +295,7 @@ pub fn World.read(src: [u8]) -> World fails { Unplayable } {
         motion += e.check_motion()?
         if shape > MAX_ELEMENTS { fail Unplayable { why: "The world has more than 500000 points and links." } }
         if motion > MAX_ELEMENTS { fail Unplayable { why: "The world has more than 500000 keys and morph points." } }
-        if e.data is .Some(d) && d.shot is .Some(_) {
+        if e.data is .Some(d) && d.view().shot is .Some(_) {
             if directed { fail Unplayable { why: "Only one panel can have camera_keyframes." } }
             directed = true
         }
@@ -362,42 +335,14 @@ priv fn World.objection(w: World) -> Option<str> {
 }
 
 priv fn World.check_references(w: World) fails { Unplayable } {
-    if w.selected is .None && w.entities.all({ e => e.links.is_empty() }) { return }
-    let order = by_id(w.entities)
     for e in w.entities {
-        for id in e.links { find(w.entities, order, id)? }
+        for id in e.links { w.find(id)? }
     }
-    if w.selected is .Some(id) { find(w.entities, order, id)? }
+    if w.selected is .Some(id) { w.find(id)? }
 }
 
-priv fn find(entities: [Entity], order: [u32], id: str) fails { Unplayable } {
-    let at = order.partition_point({ i => entities[i.to_u64()].id < id })
-    if at < order.len() && entities[order[at].to_u64()].id == id { return }
-    fail Unplayable { why: "The world links to or selects \"${id}\", which isn't in it." }
-}
-
-/// Places in order of id, equal ids in file order. A merge sort, so no choice of ids makes it slow.
-priv fn by_id(entities: [Entity]) -> Vec<u32> {
-    let count = entities.len()
-    let from: Vec<u32> = Vec.from_fn(count, { i => i.to_u32() })
-    let to: Vec<u32> = Vec.filled(count, 0)
-    let run: u64 = 1
-    while run < count {
-        let start: u64 = 0
-        while start < count {
-            let (a, b) = (start, std.num.min(start + run, count))
-            let (middle, end) = (b, std.num.min(start + 2 * run, count))
-            for k in start..end {
-                let left = a < middle && (b == end || !(entities[from[b].to_u64()].id < entities[from[a].to_u64()].id))
-                to[k] = if left { from[a] } else { from[b] }
-                if left { a += 1 } else { b += 1 }
-            }
-            start = end
-        }
-        std.mem.swap(mut from, mut to)
-        run *= 2
-    }
-    from
+priv fn World.find(w: World, id: str) fails { Unplayable } {
+    if !w.ids.has(w.entities, id) { fail Unplayable { why: "The world links to or selects \"${id}\", which isn't in it." } }
 }
 
 priv fn Entity.refuse(e: Entity, why: str) -> Unplayable { Unplayable { why: "\"${e.id}\"${why}" } }
@@ -446,13 +391,14 @@ priv fn is_blank(text: str) -> bool {
 priv fn Entity.check(e: Entity, seen: bool, src: [u8]) -> u64 fails { Unplayable } {
     e.check_metadata()?
     let drawable = e.is_drawable()
-    if seen && !drawable { fail e.refuse(" has kind \"${e.kind}\"; this player draws only mesh and path.") }
+    if seen && !drawable { fail e.refuse(" has kind \"${KINDS[e.kind.to_u64()]}\"; this player draws only mesh and path.") }
     if e.miscolored { fail e.refuse(": color must be #rrggbb.") }
     if !is_size(e.size) { fail e.refuse(": size must be between 0 and 1e5.") }
     if !drawable { return 0 }
     let .Some(data) = e.data else { fail e.refuse(" has no data.points.") }
+    let data = data.view()
     if data.misread is .Some(bad) {
-        fail e.refuse(": data.points is not a list of points. ${bad.describe(src)}.")
+        fail e.refuse(": data.points is not a list of points. ${bad.view().describe(src)}.")
     }
     let points = data.points.len()
     if points == 0 { fail e.refuse(" has no data.points.") }
@@ -463,8 +409,10 @@ priv fn Entity.check(e: Entity, seen: bool, src: [u8]) -> u64 fails { Unplayable
 /// Checks one entity's tracks and returns how many keys and morph points they hold.
 priv fn Entity.check_motion(e: Entity) -> u64 fails { Unplayable } {
     let .Some(data) = e.data else { return 0 }
+    let data = data.view()
     let total: u64 = 0
     if data.motion is .Some(motion) {
+        let motion = motion.view()
         total += e.check_clock(motion.clock)?
         for shape in motion.shapes {
             if !e.is_drawable() || shape.len() != data.points.len() {
@@ -474,8 +422,8 @@ priv fn Entity.check_motion(e: Entity) -> u64 fails { Unplayable } {
         }
     }
     if data.shot is .Some(shot) {
-        if e.kind != "panel" { fail e.refuse(": camera_keyframes need a panel.") }
-        total += e.check_clock(shot.clock)?
+        if e.kind != PANEL { fail e.refuse(": camera_keyframes need a panel.") }
+        total += e.check_clock(shot.view().clock)?
     }
     total
 }

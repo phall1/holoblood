@@ -1,0 +1,84 @@
+/// Values that live between calls from JavaScript.
+///
+/// In WebAssembly `std.hot` has room for 1,023 boxes and traps at the next, so all values share its
+/// first box, in a list that grows. Blood has no variable to remember that box by, but `std.hot`
+/// documents its handles: 28 bits that name the table, 20 of generation, 16 of slot. A handle from
+/// here keeps those first 28 bits, which lead back to the box, then 16 of turn and 20 of place.
+/// A module holds values of one type only.
+namespace cells
+
+/// Generation 1 of slot 1, the first box a module makes.
+priv const FIRST: u64 = 0x1_0001
+priv const TABLE: u64 = 0xffff_fff0_0000_0000
+priv const PLACES: u64 = 1 << 20
+priv const TURNS: u64 = 1 << 16
+
+/// Where a value goes: `held` has the one value, or nothing while it is lent or the place is free.
+/// `turn` tells its handle from those of the values that were here before.
+priv struct Place<T> { held: Vec<T>, turn: u64 = 0 }
+
+priv struct Store<T> { places: Vec<Place<T>> = [], free: Vec<u64> = [] }
+
+/// Keeps `value` and answers its handle, or 0 when a million are open.
+pub fn hold<T: std.Storable>(move value: T) -> u64 {
+    let root = first_box<T>()
+    if root == 0 { return 0 }
+    let held = Vec.with_capacity<T>(1)
+    held.push(move value)
+    let s = std.hot.box_take<Store<T>>(root)
+    defer { std.hot.box_put<Store<T>>(root, move s) }
+    if (try s.free.pop()).ok() is .Some(at) {
+        s.places[at].held = held
+        return handle(root, at, s.places[at].turn)
+    }
+    let at = s.places.len()
+    if at == PLACES { return 0 }
+    s.places.push(Place { held: move held })
+    handle(root, at, 0)
+}
+
+/// Lends the value to `use`, which may change it; anything but an open handle traps. The value is
+/// out of the store meanwhile, so a trap in `use` loses this one and no other.
+pub fn lend<T: std.Storable, R>(h: u64, use: |mut T| -> R) -> R {
+    let held = swap<T>(h, [])
+    defer { let _ = swap<T>(h, move held) }
+    use(mut held[0])
+}
+
+/// Drops the value. Its handle is no good any more; one that never was is no matter.
+pub fn release<T: std.Storable>(h: u64) {
+    let held = swap<T>(h, [])
+    if held.is_empty() { return }
+    let root = h & TABLE | FIRST
+    let s = std.hot.box_take<Store<T>>(root)
+    defer { std.hot.box_put<Store<T>>(root, move s) }
+    let at = h % PLACES
+    s.places[at].turn += 1
+    // A place that has had all its turns is left empty, so no two values ever share a handle.
+    if s.places[at].turn < TURNS { s.free.push(at) }
+}
+
+priv fn handle(root: u64, at: u64, turn: u64) -> u64 { root & TABLE | turn << 20 | at }
+
+/// Puts `held` where `h` says and answers what was there.
+priv fn swap<T: std.Storable>(h: u64, move held: Vec<T>) -> Vec<T> {
+    let root = h & TABLE | FIRST
+    let .Some(s) = std.hot.try_box_take<Store<T>>(root) else { return [] }
+    defer { std.hot.box_put<Store<T>>(root, move s) }
+    let at = h % PLACES
+    if at >= s.places.len() || s.places[at].turn != h >> 20 & (TURNS - 1) { return [] }
+    std.mem.swap(mut s.places[at].held, mut held)
+    held
+}
+
+/// The box all values share, made on first use.
+priv fn first_box<T: std.Storable>() -> u64 {
+    match std.hot.try_box_new<Store<T>>(Store {}) {
+        .Err(_) => 0
+        .Ok(made) => {
+            if made & ~TABLE == FIRST { return made }
+            std.hot.box_drop<Store<T>>(made)
+            made & TABLE | FIRST
+        }
+    }
+}
