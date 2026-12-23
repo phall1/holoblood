@@ -1,0 +1,29 @@
+/// Text quoted the way Rust's `{:?}` prints it in error messages.
+namespace val
+
+pub fn debug(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+        } else if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c == 0 { out.push_str("\\0") }
+        else if c < ' ' || c == 127 { out.push_str("\\u{${hex(c)}}") }
+        else { out.push_byte(c) }
+    }
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+priv fn hex(c: u8) -> str {
+    let digits = "0123456789abcdef"
+    let low: view str = digits[(c & 15).to_u64()..(c & 15).to_u64() + 1]
+    if c < 16 { return low.to_owned() }
+    let high: view str = digits[(c >> 4).to_u64()..(c >> 4).to_u64() + 1]
+    "$high$low"
+}
