@@ -172,7 +172,7 @@ pub fn Frame.uncertainty(mut f: Frame, e: world.Entity, p: math.Vec3, rgb: math.
     let normal = out.scale(1.0 / out.length())
     let (x, y) = tangents(normal)
     let (s, c) = sin_cos32(km / EARTH_KM)
-    let prev = center.add(normal.scale(c).add(x.scale(real.cos32(0.0)).add(y.scale(real.sin32(0.0))).scale(s)).scale(radius))
+    let prev = center.add(normal.scale(c).add(x.add(y.scale(0.0)).scale(s)).scale(radius))
     for k in 1..65u32 {
         let (sin, cos) = sin_cos32(TAU * k.to_f32() / 64.0)
         let next = center.add(normal.scale(c).add(x.scale(cos).add(y.scale(sin)).scale(s)).scale(radius))
