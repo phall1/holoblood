@@ -10,6 +10,9 @@ pub extern service Libm {
     fn sin(x: f64) -> f64 = "sin";
     fn cos(x: f64) -> f64 = "cos";
     fn asin(x: f64) -> f64 = "asin";
+    fn exp(x: f64) -> f64 = "exp";
+    fn ln(x: f64) -> f64 = "log";
+    fn pow(x: f64, y: f64) -> f64 = "pow";
     fn atan2(y: f64, x: f64) -> f64 = "atan2";
     fn hypot(x: f64, y: f64) -> f64 = "hypot";
     fn cbrt(x: f64) -> f64 = "cbrt";
@@ -27,6 +30,9 @@ pub extern service Libm {
 pub fn sin(x: f64) -> f64 needs { Libm } { Libm.sin(x) }
 pub fn cos(x: f64) -> f64 needs { Libm } { Libm.cos(x) }
 pub fn asin(x: f64) -> f64 needs { Libm } { Libm.asin(x) }
+pub fn exp(x: f64) -> f64 needs { Libm } { Libm.exp(x) }
+pub fn ln(x: f64) -> f64 needs { Libm } { Libm.ln(x) }
+pub fn pow(x: f64, y: f64) -> f64 needs { Libm } { Libm.pow(x, y) }
 pub fn atan2(y: f64, x: f64) -> f64 needs { Libm } { Libm.atan2(y, x) }
 pub fn hypot(x: f64, y: f64) -> f64 needs { Libm } { Libm.hypot(x, y) }
 pub fn cbrt(x: f64) -> f64 needs { Libm } { Libm.cbrt(x) }

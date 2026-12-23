@@ -1,0 +1,364 @@
+/// A strict JSON reader that says where a bad value starts and which key it belongs to. Unknown and
+/// repeated keys are refused, and only objects make structs.
+namespace player
+
+/// `data` sits five deep and may itself nest 64 levels, its scalars included.
+priv const MAX_DEPTH: u64 = 68
+
+/// Decoding stopped; the reader's `bad` says why.
+@derive(Copy)
+pub struct Stop {}
+
+/// What was wanted at byte `at`, and the innermost key being read.
+pub struct Bad { at: u64 = 0, expected: str = "", field: Option<str> = .None }
+
+/// A place in the source. `bad.field` always names the key now being read, ready for a failure.
+pub struct Reader {
+    src: [u8]
+    at: u64 = 0
+    depth: u64 = 0
+    bad: Bad = Bad {}
+}
+
+/// An object part way through: which of its known keys it has given, and the key it belongs to.
+pub struct Fields { start: u64, first: bool = true, given: u64 = 0, outer: Option<str> }
+
+/// A string in the source, its quotes left out and its escapes checked.
+@derive(Copy)
+pub struct Quoted { from: u64, to: u64, escaped: bool }
+
+/// `Line 1, column 9: expected a number in "time"`, counting columns in bytes.
+@cold
+pub fn Bad.describe(bad: Bad, src: [u8]) -> str {
+    let line: u64 = 1
+    let column: u64 = 1
+    for b in src[0..bad.at] {
+        column += 1
+        if b == '\n' {
+            line += 1
+            column = 1
+        }
+    }
+    let place = if bad.field is .Some(name) { " in \"${name}\"" } else { "" }
+    "Line ${line}, column ${column}: expected ${bad.expected}${place}"
+}
+
+@cold
+pub fn Reader.stop(mut r: Reader, at: u64, expected: str) -> Stop {
+    r.bad.at = at
+    r.bad.expected = expected.clone()
+    Stop {}
+}
+
+@cold
+priv fn Reader.stop_in(mut r: Reader, at: u64, expected: str, field: str) -> Stop {
+    r.bad.field = .Some(field.clone())
+    r.stop(at, expected)
+}
+
+/// Skips white space and returns where the next byte is.
+@inline @overflow(wrap)
+pub fn Reader.next(mut r: Reader) -> u64 {
+    while r.at < r.src.len() {
+        let b = r.src[r.at]
+        if b != ' ' && b != '\n' && b != '\t' && b != '\r' { break }
+        r.at += 1
+    }
+    r.at
+}
+
+/// The next byte that isn't white space, or 0 at the end, which no value starts with.
+@inline
+pub fn Reader.peek(mut r: Reader) -> u8 {
+    let at = r.next()
+    if at < r.src.len() { r.src[at] } else { 0 }
+}
+
+/// Takes the very next byte if it is `want`.
+@inline @overflow(wrap)
+pub fn Reader.take_byte(mut r: Reader, want: u8) -> bool {
+    let found = r.at < r.src.len() && r.src[r.at] == want
+    if found { r.at += 1 }
+    found
+}
+
+/// Takes `want`, the next byte that isn't white space.
+@inline
+pub fn Reader.expect(mut r: Reader, want: u8, expected: str) fails { Stop } {
+    let at = r.next()
+    if !r.take_byte(want) { fail r.stop(at, expected) }
+}
+
+/// Enters a list or an object and returns where it starts.
+priv fn Reader.open(mut r: Reader, bracket: u8, expected: str) -> u64 fails { Stop } {
+    r.expect(bracket, expected)?
+    let start = r.at - 1
+    r.depth += 1
+    if r.depth > MAX_DEPTH { fail r.stop(start, "at most 68 levels of nesting") }
+    start
+}
+
+pub fn Reader.open_list(mut r: Reader) fails { Stop } { let _ = r.open('[', "a list")? }
+pub fn Reader.open_object(mut r: Reader) -> Fields fails { Stop } {
+    let start = r.open('{', "an object")?
+    Fields { start, outer: r.bad.field.clone() }
+}
+
+/// Moves to the next item, past the comma unless it is the `first`; `false` past `close`.
+priv fn Reader.item(mut r: Reader, mut first: bool, close: u8, expected: str) -> bool fails { Stop } {
+    let leading = first
+    first = false
+    let at = r.next()
+    if r.take_byte(close) {
+        r.depth -= 1
+        return false
+    }
+    if leading { return true }
+    if !r.take_byte(',') { fail r.stop(at, expected) }
+    let after = r.next()
+    if after < r.src.len() && r.src[after] == close { fail r.stop(after, "a value after the comma") }
+    true
+}
+
+pub fn Reader.more(mut r: Reader, mut first: bool) -> bool fails { Stop } { r.item(mut first, ']', "`,` or `]`")? }
+
+/// Takes the next key and its colon, or `.None` past the object's end.
+pub fn Reader.key(mut r: Reader, mut f: Fields) -> Option<Quoted> fails { Stop } {
+    r.bad.field = f.outer.clone()
+    if !r.item(mut f.first, '}', "`,` or `}`")? { return .None }
+    let key = r.quoted()?
+    r.expect(':', "`:`")?
+    .Some(key)
+}
+
+/// The next key, which must be one of `names` and not given before. What is read next belongs to it.
+pub fn Reader.known_key(mut r: Reader, mut f: Fields, names: [str]) -> Option<view str> from { names } fails { Stop } {
+    let key = r.key(mut f)?
+    let .Some(key) = key else { return .None }
+    let i = r.which(key, names)
+    if i == names.len() { fail r.stop_in(key.from - 1, "a known key", r.unescape(key)) }
+    r.claim(mut f, key, i, names)?
+    .Some(names[i])
+}
+
+/// The next key among `names`; free-form ones between are checked and dropped.
+pub fn Reader.wanted_key(mut r: Reader, mut f: Fields, names: [str]) -> Option<view str> from { names } fails { Stop } {
+    loop {
+        let key = r.key(mut f)?
+        let .Some(key) = key else { return .None }
+        let i = r.which(key, names)
+        if i < names.len() {
+            r.claim(mut f, key, i, names)?
+            return .Some(names[i])
+        }
+        r.skip()?
+    }
+}
+
+priv fn Reader.claim(mut r: Reader, mut f: Fields, key: Quoted, i: u64, names: [str]) fails { Stop } {
+    r.bad.field = .Some(names[i].clone())
+    if (f.given >> i) & 1 == 1 { fail r.stop(key.from - 1, "each key once") }
+    f.given |= 1 << i
+}
+
+/// Fails unless the first of the object's names was given.
+pub fn Reader.require(mut r: Reader, f: Fields, i: u64, name: str) fails { Stop } {
+    if (f.given >> i) & 1 == 0 { fail r.stop_in(f.start, "a value", name) }
+}
+
+/// The place of `key` in `names`, or their count.
+priv fn Reader.which(r: Reader, key: Quoted, names: [str]) -> u64 {
+    let slow = if key.escaped { r.unescape(key) } else { "" }
+    let text: [u8] = if key.escaped { slow } else { r.src[key.from..key.to] }
+    for i in 0..names.len() {
+        let name: [u8] = names[i]
+        if name == text { return i }
+    }
+    names.len()
+}
+
+/// Takes a string and checks it.
+@overflow(wrap)
+priv fn Reader.quoted(mut r: Reader) -> Quoted fails { Stop } {
+    let start = r.next()
+    r.expect('"', "a string")?
+    let from = r.at
+    let escaped = false
+    loop {
+        let run = r.at
+        let high: u8 = 0
+        while r.at < r.src.len() {
+            let b = r.src[r.at]
+            if b == '"' || b == '\\' || b < ' ' { break }
+            high |= b
+            r.at += 1
+        }
+        let end = r.at
+        if end >= r.src.len() { fail r.stop(start, "a string that ends") }
+        if high >= 0x80 && !std.bytes.is_valid_utf8(r.src[run..end]) { fail r.stop(start, "UTF-8 text") }
+        r.at += 1
+        match r.src[end] {
+            '"' => { return Quoted { from, to: end, escaped } }
+            '\\' => {
+                escaped = true
+                if r.escape() is .None { fail r.stop(start, "a string with valid escapes") }
+            }
+            _ => { fail r.stop(start, "a string without control characters") }
+        }
+    }
+}
+
+/// The character an escape stands for, its backslash already taken.
+priv fn Reader.escape(mut r: Reader) -> Option<u32> {
+    if r.at >= r.src.len() { return .None }
+    let kind = r.src[r.at]
+    r.at += 1
+    match kind {
+        '"' | '\\' | '/' => .Some(kind.to_u32())
+        'b' => .Some(8)
+        'f' => .Some(12)
+        'n' => .Some(10)
+        'r' => .Some(13)
+        't' => .Some(9)
+        'u' => r.unicode()
+        _ => .None
+    }
+}
+
+priv fn Reader.unicode(mut r: Reader) -> Option<u32> {
+    let unit = r.hex4()?
+    if unit & 0xf800 != 0xd800 { return .Some(unit) }
+    if unit >= 0xdc00 || !r.take_byte('\\') || !r.take_byte('u') { return .None }
+    let low = r.hex4()?
+    if low & 0xfc00 != 0xdc00 { return .None }
+    .Some(0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00))
+}
+
+priv fn Reader.hex4(mut r: Reader) -> Option<u32> {
+    let n: u32 = 0
+    for _ in 0..4 {
+        if r.at >= r.src.len() { return .None }
+        n = n * 16 + hex_digit(r.src[r.at])?.to_u32()
+        r.at += 1
+    }
+    .Some(n)
+}
+
+pub fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    let letter = b | 0x20
+    if letter >= 'a' && letter <= 'f' { .Some(letter - 'a' + 10) } else { .None }
+}
+
+/// The text of a checked string.
+pub fn Reader.unescape(r: Reader, q: Quoted) -> str {
+    if !q.escaped { return std.text.from_utf8_slice(r.src[q.from..q.to]) ?? "" }
+    let text: Vec<u8> = Vec.with_capacity(q.to - q.from)
+    let inner = Reader { src: r.src[0..q.to], at: q.from }
+    while inner.at < q.to {
+        let b = r.src[inner.at]
+        inner.at += 1
+        if b != '\\' { text.push(b) } else { let _ = text.push_scalar(inner.escape() ?? 0) }
+    }
+    (move text).into_str() ?? ""
+}
+
+pub fn Reader.text(mut r: Reader) -> str fails { Stop } {
+    let q = r.quoted()?
+    r.unescape(q)
+}
+
+/// One of `words`, by place.
+pub fn Reader.word(mut r: Reader, words: [str], expected: str) -> u64 fails { Stop } {
+    let start = r.next()
+    let word = r.quoted()?
+    let i = r.which(word, words)
+    if i == words.len() { fail r.stop(start, expected) }
+    i
+}
+
+/// Takes `word` if it comes next.
+priv fn Reader.literal(mut r: Reader, word: str) -> bool {
+    let at = r.next()
+    let want: [u8] = word
+    let found = r.src.len() - at >= want.len() && r.src[at..at + want.len()] == want
+    if found { r.at += want.len() }
+    found
+}
+
+pub fn Reader.null(mut r: Reader) -> bool { r.literal("null") }
+
+pub fn Reader.flag(mut r: Reader) -> bool fails { Stop } {
+    if r.literal("true") { return true }
+    if !r.literal("false") { fail r.stop(r.at, "true or false") }
+    false
+}
+
+@overflow(wrap)
+pub fn Reader.f64(mut r: Reader) -> f64 fails { Stop } {
+    let start = r.next()
+    let d = Decimal {}
+    if !r.decimal(mut d) { fail r.stop(start, "a number") }
+    let n = d.to_f64(r.src[start..r.at])
+    if n.is_infinite() { fail r.stop(start, "a number within range") }
+    n
+}
+
+/// Checks a whole number that fits 64 bits.
+pub fn Reader.whole(mut r: Reader) fails { Stop } {
+    let start = r.next()
+    let d = Decimal {}
+    let fits = r.decimal(mut d)
+    let n: u64 = 0
+    for b in r.src[start..r.at] {
+        let digit = b.wrapping_sub('0').to_u64()
+        fits = fits && digit <= 9 && n <= (std.u64.MAX - digit) / 10
+        if !fits { break }
+        n = n * 10 + digit
+    }
+    if !fits { fail r.stop(start, "a whole number") }
+}
+
+/// Checks and drops one value of any type.
+pub fn Reader.skip(mut r: Reader) fails { Stop } {
+    let first = true
+    match r.peek() {
+        '{' => {
+            // Keys in free-form data are not named in messages.
+            let f = r.open_object()?
+            while r.key(mut f)? is .Some(_) { r.skip()? }
+        }
+        '[' => {
+            r.open_list()?
+            while r.more(mut first)? { r.skip()? }
+        }
+        '"' => { let _ = r.quoted()? }
+        't' | 'f' => { let _ = r.flag()? }
+        _ => {
+            if r.null() { return }
+            let start = r.at
+            let d = Decimal {}
+            if !r.decimal(mut d) { fail r.stop(start, "a value") }
+        }
+    }
+}
+
+/// A number, or `.None` past a value of any other type.
+pub fn Reader.loose_f64(mut r: Reader) -> Option<f64> fails { Stop } {
+    let start = r.at
+    let read: Option<f64> = try { .Some(r.f64()?) } catch { Stop {} => .None }
+    if read is .Some(_) { return read }
+    r.at = start
+    r.skip()?
+    .None
+}
+
+/// Whether the value is `true`; one of any other type is no error.
+pub fn Reader.loose_flag(mut r: Reader) -> bool fails { Stop } {
+    let start = r.at
+    let read: Option<bool> = try { .Some(r.flag()?) } catch { Stop {} => .None }
+    if read is .Some(yes) { return yes }
+    r.at = start
+    r.skip()?
+    false
+}

@@ -1,0 +1,184 @@
+/// The operators and their vector kernels.
+namespace engine
+
+/// Trigonometry and powers, whose last bits depend on who computes them. Sampling asks for this
+/// instead of `std` so a native run agrees with the system and a browser with Rust's build.
+pub service Math {
+    fn sin(x: f64) -> f64;
+    fn cos(x: f64) -> f64;
+    fn exp(x: f64) -> f64;
+    fn ln(x: f64) -> f64;
+    fn pow(x: f64, y: f64) -> f64;
+    fn atan2(y: f64, x: f64) -> f64;
+    /// Only the sign of a zero depends on the layer.
+    fn min(x: f64, y: f64) -> f64;
+    fn max(x: f64, y: f64) -> f64;
+}
+
+pub layer Math.Host: Math needs { real.Libm } {
+    fn sin(x: f64) -> f64 { real.sin(x) }
+    fn cos(x: f64) -> f64 { real.cos(x) }
+    fn exp(x: f64) -> f64 { real.exp(x) }
+    fn ln(x: f64) -> f64 { real.ln(x) }
+    fn pow(x: f64, y: f64) -> f64 { real.pow(x, y) }
+    fn atan2(y: f64, x: f64) -> f64 { real.atan2(y, x) }
+    fn min(x: f64, y: f64) -> f64 { x.min(y) }
+    fn max(x: f64, y: f64) -> f64 { x.max(y) }
+}
+
+pub layer Math.Soft: Math {
+    fn sin(x: f64) -> f64 { engine.soft.sin(x) }
+    fn cos(x: f64) -> f64 { engine.soft.cos(x) }
+    fn exp(x: f64) -> f64 { engine.soft.exp(x) }
+    fn ln(x: f64) -> f64 { engine.soft.ln(x) }
+    fn pow(x: f64, y: f64) -> f64 { engine.soft.pow(x, y) }
+    fn atan2(y: f64, x: f64) -> f64 { engine.soft.atan2(y, x) }
+    fn min(x: f64, y: f64) -> f64 { if x < y { x } else { y } }
+    fn max(x: f64, y: f64) -> f64 { if x > y { x } else { y } }
+}
+
+@derive(Copy, Eq)
+pub enum Op {
+    Const, Time, Input, State, Data, Index, U
+    Add, Sub, Mul, Div, Pow, Min, Max, Mod, Atan2, Lt
+    Sin, Cos, Abs, Sqrt, Neg, Exp, Log, Floor, Fract
+    Mix, Clamp, Select
+}
+
+priv struct OpInfo { name: str, op: Op, arity: u64 }
+
+/// The operators a guide lists, by name.
+priv const OPS: [OpInfo; 24] = [
+    OpInfo { name: "abs", op: .Abs, arity: 1 }, OpInfo { name: "add", op: .Add, arity: 2 },
+    OpInfo { name: "atan2", op: .Atan2, arity: 2 }, OpInfo { name: "clamp", op: .Clamp, arity: 3 },
+    OpInfo { name: "cos", op: .Cos, arity: 1 }, OpInfo { name: "div", op: .Div, arity: 2 },
+    OpInfo { name: "exp", op: .Exp, arity: 1 }, OpInfo { name: "floor", op: .Floor, arity: 1 },
+    OpInfo { name: "fract", op: .Fract, arity: 1 }, OpInfo { name: "index", op: .Index, arity: 0 },
+    OpInfo { name: "log", op: .Log, arity: 1 }, OpInfo { name: "lt", op: .Lt, arity: 2 },
+    OpInfo { name: "max", op: .Max, arity: 2 }, OpInfo { name: "min", op: .Min, arity: 2 },
+    OpInfo { name: "mix", op: .Mix, arity: 3 }, OpInfo { name: "mod", op: .Mod, arity: 2 },
+    OpInfo { name: "mul", op: .Mul, arity: 2 }, OpInfo { name: "neg", op: .Neg, arity: 1 },
+    OpInfo { name: "pow", op: .Pow, arity: 2 }, OpInfo { name: "select", op: .Select, arity: 3 },
+    OpInfo { name: "sin", op: .Sin, arity: 1 }, OpInfo { name: "sqrt", op: .Sqrt, arity: 1 },
+    OpInfo { name: "sub", op: .Sub, arity: 2 }, OpInfo { name: "u", op: .U, arity: 0 },
+]
+
+pub fn arities() -> val.Value { val.object([ (o.name.clone(), val.uint(o.arity)) for o in OPS ]) }
+
+pub fn Op.find(name: str) -> Option<(Op, u64)> {
+    match name {
+        "const" => return .Some((.Const, 0))
+        "time" => return .Some((.Time, 0))
+        "input" => return .Some((.Input, 0))
+        "state" => return .Some((.State, 0))
+        "data" => return .Some((.Data, 0))
+        _ => ()
+    }
+    for o in OPS { if o.name == name { return .Some((o.op, o.arity)) } }
+    .None
+}
+
+/// The first element that is not finite. Every kernel ends here, so inputs need no second check.
+priv fn first_bad(xs: [f64]) -> Option<u64> {
+    // An integer flag, not `||`: no branch per element, so the scan vectorizes.
+    let bad: u64 = 0
+    for x in xs { bad = bad | (if x.is_finite() { 0 } else { 1 }) }
+    if bad == 0 { return .None }
+    for i in 0..xs.len() { if !xs[i].is_finite() { return .Some(i) } }
+    .None
+}
+
+/// Kernels run in blocks. A scalar operand becomes one constant block, so every inner loop walks
+/// equal slices and vectorizes whichever operands are scalar.
+priv const BLOCK: u64 = 256
+
+@inline(always)
+priv fn block(xs: [f64], fill: [f64], at: u64, len: u64) -> [f64] from { xs, fill } {
+    if xs.len() == 1 { fill[0..len] } else { xs[at..at + len] }
+}
+
+@inline(always)
+priv fn map1(mut out: [f64], a: [f64], f: f64 -> f64) {
+    let n = out.len()
+    let xs = a[0..n]
+    for i in 0..n { out[i] = f(xs[i]) }
+}
+
+@inline(always)
+priv fn map2(mut out: [f64], a: [f64], b: [f64], f: (f64, f64) -> f64) {
+    let fa: [f64; 256] = [a[0]; 256]
+    let fb: [f64; 256] = [b[0]; 256]
+    let at: u64 = 0
+    while at < out.len() {
+        let n = std.num.min(out.len() - at, BLOCK)
+        let xs = block(a, fa, at, n)
+        let ys = block(b, fb, at, n)
+        for i in 0..n { out[at + i] = f(xs[i], ys[i]) }
+        at += n
+    }
+}
+
+@inline(always)
+priv fn map3(mut out: [f64], a: [f64], b: [f64], c: [f64], f: (f64, f64, f64) -> f64) {
+    let fa: [f64; 256] = [a[0]; 256]
+    let fb: [f64; 256] = [b[0]; 256]
+    let fc: [f64; 256] = [c[0]; 256]
+    let at: u64 = 0
+    while at < out.len() {
+        let n = std.num.min(out.len() - at, BLOCK)
+        let xs = block(a, fa, at, n)
+        let ys = block(b, fb, at, n)
+        let zs = block(c, fc, at, n)
+        for i in 0..n { out[at + i] = f(xs[i], ys[i], zs[i]) }
+        at += n
+    }
+}
+
+/// Follows the divisor's sign; negating both sides keeps small remainders exact.
+@inline
+priv fn modulo(a: f64, b: f64) -> f64 { if b < 0.0 { -((-a).rem_euclid(b)) } else { a.rem_euclid(b) } }
+
+/// `u` is zero for a singleton.
+priv fn generate(op: Op, mut out: [f64]) {
+    let last = if op is .U && out.len() > 1 { (out.len() - 1).to_f64() } else { 1.0 }
+    for i in 0..out.len() { out[i] = i.to_f64() / last }
+}
+
+priv fn unary(op: Op, mut out: [f64], a: [f64]) needs { Math } {
+    match op {
+        .Sin => map1(mut out, a, { x => Math.sin(x) })
+        .Cos => map1(mut out, a, { x => Math.cos(x) })
+        .Abs => map1(mut out, a, { x => x.abs() })
+        .Sqrt => map1(mut out, a, { x => x.sqrt() })
+        .Neg => map1(mut out, a, { x => -x })
+        .Exp => map1(mut out, a, { x => Math.exp(x) })
+        .Log => map1(mut out, a, { x => Math.ln(x) })
+        .Floor => map1(mut out, a, { x => x.floor() })
+        _ => map1(mut out, a, { x => x - x.floor() })
+    }
+}
+
+priv fn binary(op: Op, mut out: [f64], a: [f64], b: [f64]) needs { Math } {
+    match op {
+        .Add => map2(mut out, a, b, { x, y => x + y })
+        .Sub => map2(mut out, a, b, { x, y => x - y })
+        .Mul => map2(mut out, a, b, { x, y => x * y })
+        .Div => map2(mut out, a, b, { x, y => x / y })
+        .Pow => map2(mut out, a, b, { x, y => Math.pow(x, y) })
+        .Min => map2(mut out, a, b, { x, y => Math.min(x, y) })
+        .Max => map2(mut out, a, b, { x, y => Math.max(x, y) })
+        .Mod => map2(mut out, a, b, { x, y => modulo(x, y) })
+        .Atan2 => map2(mut out, a, b, { y, x => Math.atan2(y, x) })
+        _ => map2(mut out, a, b, { x, y => if x < y { 1.0 } else { 0.0 } })
+    }
+}
+
+priv fn ternary(op: Op, mut out: [f64], a: [f64], b: [f64], c: [f64]) {
+    match op {
+        .Mix => map3(mut out, a, b, c, { x, y, t => x * (1.0 - t) + y * t })
+        .Clamp => map3(mut out, a, b, c, { x, lo, hi =>
+            if lo > hi { std.f64.NAN } else if x < lo { lo } else if x > hi { hi } else { x }
+        })
+        _ => map3(mut out, a, b, c, { cond, yes, no => if cond != 0.0 { yes } else { no } })
+    }
+}

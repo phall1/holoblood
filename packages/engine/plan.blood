@@ -1,0 +1,172 @@
+/// Validation and planning: a program becomes slots in dependency order, one per distinct definition.
+namespace engine
+
+/// SHA-256 of a definition: operation, constants, names and dependency addresses. It names a
+/// computation, not its result; aliases and serialization order do not matter.
+@derive(Copy, Eq, Hash)
+pub struct Address { bytes: [u8; 32] }
+
+pub fn Address.hex(a: Address) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in a.bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+priv struct Slot {
+    address: Address
+    op: Op
+    /// The first node with this definition; its name and values are read from the program.
+    node: u64
+    args: Vec<u64>
+    vector: bool
+    /// What the last good sample left, once `ready`, and where the next one is written.
+    data: Vec<f64> = []
+    spare: Vec<f64> = []
+    ready: bool = false
+    dirty: bool = false
+    evaluated: bool = false
+}
+
+/// A node ID and the slot it reads.
+@derive(Eq)
+priv struct Placed { id: str, slot: u64 }
+
+priv struct Plan {
+    slots: Vec<Slot> = []
+    /// Execution order.
+    order: Vec<Placed> = []
+    outputs: Vec<u64> = []
+    next: Vec<u64> = []
+    inputs: Table<()> = Table {}
+    clock: bool = false
+}
+
+priv fn check_name(name: str) fails { val.Fail } {
+    let bad = name.is_empty() || name.len() > 128
+    for c in name.chars() { bad = bad || c < 0x20 || (c >= 0x7f && c < 0xa0) }
+    if bad { fail val.Fail { message: "names must be 1–128 bytes without control characters" } }
+}
+
+priv fn check_node(n: Node) -> Op fails { val.Fail } {
+    let .Some((op, arity)) = Op.find(n.op) else { fail val.Fail { message: "unknown operation ${n.op}" } }
+    if n.args.len() != arity { fail val.Fail { message: "${n.op} expects $arity arguments" } }
+    if n.value.is_some() != (op is .Const | .State) { fail val.Fail { message: "only const and state require value" } }
+    if n.name.is_some() != (op is .Input | .State) { fail val.Fail { message: "only input and state require name" } }
+    if n.name is .Some(name) { check_name(name)? }
+    op
+}
+
+priv fn check_values(n: Node, op: Op, size: u64) -> bool {
+    match n.values { .Some(xs) => op is .Data && xs.len() == size, .None => !(op is .Data) }
+}
+
+priv fn hash_u64(mut h: std.crypto.Sha256, x: u64) {
+    let bytes: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, x)
+    h.update(bytes)
+}
+
+priv fn address(n: Node, op: Op, size: u64, args: Vec<u64>, slots: Vec<Slot>) -> Address {
+    let h = std.crypto.Sha256.new()
+    h.update(b"holorune/1\0")
+    h.update(n.op)
+    h.update(b"\0")
+    if n.value is .Some(x) { hash_u64(mut h, x.to_bits()) }
+    if n.name is .Some(name) { h.update(name) }
+    if n.values is .Some(xs) { for x in xs { hash_u64(mut h, x.to_bits()) } }
+    if op is .U | .Index { hash_u64(mut h, size) }
+    for a in args { h.update(slots[a].address.bytes) }
+    Address { bytes: h.finish() }
+}
+
+priv fn plan_program(p: Program) -> Plan fails { val.Fail } {
+    if p.version != 1 || p.size < 1 || p.size > 1_048_576 { fail val.Fail { message: "expected version 1 and size 1..1048576" } }
+    let count = p.nodes.len()
+    if count < 1 || count > 512 || p.outputs.len() < 1 || p.outputs.len() > 32 {
+        fail val.Fail { message: "expected 1..512 nodes and 1..32 outputs" }
+    }
+    let plan = Plan {}
+    let ops = plan.check_nodes(p)?
+    check_bindings(p, p.outputs)?
+    check_bindings(p, p.next)?
+    let placed = plan.place(p, ops)?
+    plan.outputs = [ placed[p.nodes.find(id) ?? 0] ?? 0 for id in p.outputs.items ]
+    plan.next = [ placed[p.nodes.find(id) ?? 0] ?? 0 for id in p.next.items ]
+    plan.check_elements(p.size)?
+    plan
+}
+
+priv fn Plan.check_nodes(mut plan: Plan, p: Program) -> Vec<Op> fails { val.Fail } {
+    let ops: Vec<Op> = []
+    let states: Table<()> = Table {}
+    for i in 0..p.nodes.len() {
+        let id = p.nodes.names[i]
+        let n = p.nodes.items[i]
+        check_name(id)?
+        let op = try { check_node(n)? } catch { val.Fail { message } => fail val.Fail { message: "$id: $message" } }
+        if !check_values(n, op, p.size) {
+            fail val.Fail { message: "$id: only data nodes take values, exactly ${p.size} required" }
+        }
+        match op {
+            .Input => { let _ = plan.inputs.put(n.name.clone() ?? "", ()) }
+            .State => { if !states.put(n.name.clone() ?? "", ()) { fail val.Fail { message: "duplicate state slot" } } }
+            .Time => { plan.clock = true }
+            _ => ()
+        }
+        ops.push(op)
+    }
+    if states.names != p.next.names { fail val.Fail { message: "each state slot needs exactly one next binding" } }
+    ops
+}
+
+priv fn check_bindings(p: Program, names: Table<str>) fails { val.Fail } {
+    for i in 0..names.len() {
+        check_name(names.names[i])?
+        if !p.nodes.has(names.items[i]) { fail val.Fail { message: "${names.names[i]}: missing node ${names.items[i]}" } }
+    }
+}
+
+/// Repeated passes in name order, so an adversarial chain costs time but no stack.
+priv fn Plan.place(mut plan: Plan, p: Program, ops: Vec<Op>) -> Vec<Option<u64>> fails { val.Fail } {
+    let count = p.nodes.len()
+    let placed: Vec<Option<u64>> = Vec.filled(count, .None)
+    let known: Map<Address, u64> = Map.new()
+    let deps: Vec<Vec<u64>> = []
+    for i in 0..count { deps.push(node_args(p, i)?) }
+    while plan.order.len() < count {
+        let before = plan.order.len()
+        for i in 0..count {
+            if placed[i].is_some() || !deps[i].all({ d => placed[d].is_some() }) { continue }
+            let args = [ placed[d] ?? 0 for d in deps[i] ]
+            let key = address(p.nodes.items[i], ops[i], p.size, args, plan.slots)
+            let slot = known.lookup(key) ?? plan.slots.len()
+            if slot == plan.slots.len() {
+                known.insert(key, slot)
+                let vector = ops[i] is .Index | .U | .Data || args.any({ a => plan.slots[a].vector })
+                plan.slots.push(Slot { address: key, op: ops[i], node: i, args: move args, vector })
+            }
+            placed[i] = .Some(slot)
+            plan.order.push(Placed { id: p.nodes.names[i].clone(), slot })
+        }
+        if plan.order.len() == before { fail val.Fail { message: "cycle: use state and next for explicit feedback" } }
+    }
+    placed
+}
+
+/// Which nodes node `i` reads.
+priv fn node_args(p: Program, i: u64) -> Vec<u64> fails { val.Fail } {
+    let args: Vec<u64> = []
+    for id in p.nodes.items[i].args {
+        match p.nodes.find(id) {
+            .Some(d) => args.push(d)
+            .None => fail val.Fail { message: "${p.nodes.names[i]}: missing dependency $id" }
+        }
+    }
+    args
+}
+
+priv fn Plan.check_elements(plan: Plan, size: u64) fails { val.Fail } {
+    if plan.next.any({ s => plan.slots[s].vector }) { fail val.Fail { message: "state must be scalar" } }
+    let vectors = plan.order.count({ o => plan.slots[o.slot].vector }) + plan.outputs.count({ s => plan.slots[s].vector })
+    if vectors * size > MAX_ELEMENTS { fail val.Fail { message: "program exceeds 8388608 vector elements" } }
+}

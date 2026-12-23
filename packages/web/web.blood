@@ -1,0 +1,124 @@
+/// What `holorune.js` calls. A call answers how many bytes (or values, for `take`) it has ready to
+/// copy out, or, when it refuses, the bitwise complement of its message's length in bytes.
+namespace web
+
+priv struct Runtime {
+    engine: engine.Engine = engine.Engine.new()
+    /// Which outputs of the last sample are still there to take.
+    waiting: Vec<bool> = []
+    taken: u64 = 0
+    reply: str = ""
+}
+
+@export("runtime_open")
+pub fn runtime_open() -> u64 { std.hot.box_new(Runtime {}) }
+
+@export("runtime_close")
+pub fn runtime_close(h: u64) { let _ = std.hot.try_box_drop<Runtime>(h) }
+
+@export("runtime_load")
+pub fn runtime_load(h: u64, source: [u8]) -> i32 {
+    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+        let outcome = try {
+            let receipt = r.engine.load_str(std.text.from_utf8_lossy(source))?
+            r.waiting.clear()
+            receipt.to_value().encode()
+        }
+        answer(mut r, move outcome)
+    }
+}
+
+@export("runtime_patch")
+pub fn runtime_patch(h: u64, edit: [u8]) -> i32 {
+    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+        let outcome = try {
+            let receipt = r.engine.patch(val.parse_unique(edit)?)?
+            r.waiting.clear()
+            receipt.to_value().encode()
+        }
+        answer(mut r, move outcome)
+    }
+}
+
+@export("runtime_program")
+pub fn runtime_program(h: u64) -> i32 {
+    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+        let outcome = try r.engine.export()
+        answer(mut r, move outcome)
+    }
+}
+
+@export("runtime_checkpoint")
+pub fn runtime_checkpoint(h: u64) -> i32 {
+    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+        let outcome = try r.engine.checkpoint()
+        answer(mut r, move outcome)
+    }
+}
+
+@export("runtime_inspect")
+pub fn runtime_inspect(h: u64) -> i32 {
+    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+        let outcome = try { r.engine.inspect()?.encode() }
+        answer(mut r, move outcome)
+    }
+}
+
+@export("runtime_sample")
+pub fn runtime_sample(h: u64, time: f64, inputs: [u8], advance: u32) -> i32 {
+    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+        let outcome = try {
+            let named = engine.parse_inputs(std.text.from_utf8_lossy(inputs))?
+            provide { engine.Math.Soft } { r.engine.sample(time, named, advance != 0)? }
+            r.waiting = Vec.filled(r.engine.output_count(), true)
+            ""
+        }
+        answer(mut r, move outcome)
+    }
+}
+
+/// Hands over one output of the last sample, once.
+@export("runtime_take")
+pub fn runtime_take(h: u64, name: [u8]) -> i32 {
+    std.hot.with_box_mut<Runtime, i32>(h) { mut r =>
+        let wanted = std.text.from_utf8_lossy(name)
+        if r.engine.find_output(wanted) is .Some(i) {
+            if i < r.waiting.len() && r.waiting[i] {
+                r.waiting[i] = false
+                r.taken = i
+                return r.engine.output_at(i).len().to_i32()
+            }
+        }
+        answer(mut r, .Err(val.Fail { message: "missing output $wanted" }))
+    }
+}
+
+/// Copies out what the last call answered.
+@export("runtime_reply")
+pub fn runtime_reply(h: u64, mut out: [u8]) {
+    let r = std.hot.box_take<Runtime>(h)
+    defer { std.hot.box_put<Runtime>(h, move r) }
+    let bytes: [u8] = r.reply
+    let _ = std.slice.copy_from(mut out[..], bytes)
+}
+
+/// Copies out the values the last `take` handed over.
+@export("runtime_values")
+pub fn runtime_values(h: u64, mut out: [f64]) {
+    let r = std.hot.box_take<Runtime>(h)
+    defer { std.hot.box_put<Runtime>(h, move r) }
+    let _ = std.slice.copy_from(mut out[..], r.engine.output_at(r.taken))
+}
+
+priv fn answer(mut r: Runtime, move outcome: std.Result<str, val.Fail>) -> i32 {
+    match move outcome {
+        .Ok(text) => {
+            r.reply = text
+            r.reply.len().to_i32()
+        }
+        .Err(f) => {
+            r.reply = f.message.clone()
+            ~r.reply.len().to_i32()
+        }
+    }
+}

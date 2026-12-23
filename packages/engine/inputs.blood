@@ -1,0 +1,102 @@
+/// `{"name": number}` read from text, refused where serde would stop.
+namespace engine
+
+pub fn parse_inputs(src: str) -> Table<f64> fails { val.Fail } {
+    let v = val.parse_unique(src)?
+    let walk = Walk { at: 0 }
+    let f = match v { .Object(f) => f, _ => fail walk.stopped(src, misfit(v, "a map")) }
+    let inputs: Table<f64> = Table {}
+    walk.enter(src)
+    for i in 0..f.len() {
+        walk.key(src)
+        match f.items[i].as_f64() {
+            .Some(x) => { let _ = inputs.put(f.keys[i].clone(), x) }
+            .None => fail walk.stopped(src, misfit(f.items[i], "f64"))
+        }
+        walk.value(src)
+    }
+    inputs
+}
+
+/// `f` with the position serde gives the value of the first member (`{`) or element (`[`) called `key`.
+pub fn located(src: str, key: str, f: val.Fail) -> val.Fail {
+    let walk = Walk { at: 0 }
+    walk.space(src)
+    let object = src.byte(walk.at) == '{'
+    walk.enter(src)
+    if object { while walk.key(src) != key { walk.value(src) } }
+    walk.stopped(src, f)
+}
+
+/// `f` at the end of the document `src`.
+pub fn at_end(src: str, f: val.Fail) -> val.Fail {
+    let walk = Walk { at: 0 }
+    walk.value(src)
+    placed(src, walk.at, f)
+}
+
+/// Steps over JSON already known to be valid.
+@derive(Copy)
+priv struct Walk { at: u64 }
+
+/// Scalars are read before they are refused; lists and objects are refused at their bracket.
+priv fn Walk.stopped(mut w: Walk, src: [u8], f: val.Fail) -> val.Fail {
+    w.space(src)
+    if src[w.at] != '[' && src[w.at] != '{' { w.value(src) }
+    placed(src, w.at, f)
+}
+
+priv fn placed(src: [u8], count: u64, f: val.Fail) -> val.Fail {
+    let (line, column): (u64, u64) = (1, 0)
+    for i in 0..count {
+        column += 1
+        if src[i] == '\n' {
+            line += 1
+            column = 0
+        }
+    }
+    val.Fail { message: "${f.message} at line $line column $column" }
+}
+
+priv fn Walk.space(mut w: Walk, src: [u8]) {
+    while w.at < src.len() && (src[w.at] <= ' ' || src[w.at] == ',' || src[w.at] == ':') { w.at += 1 }
+}
+
+priv fn Walk.enter(mut w: Walk, src: [u8]) {
+    w.space(src)
+    w.at += 1
+}
+
+/// Steps over the next key and answers its text.
+priv fn Walk.key(mut w: Walk, src: [u8]) -> str {
+    w.space(src)
+    let start = w.at
+    w.value(src)
+    match (try val.parse_bytes(src[start..w.at])).ok() { .Some(.Str(s)) => s, _ => "" }
+}
+
+priv fn Walk.value(mut w: Walk, src: [u8]) {
+    w.space(src)
+    let depth: u64 = 0
+    loop {
+        w.space(src)
+        let c = src[w.at]
+        if c == '"' { w.text(src) }
+        else if c == '[' || c == '{' {
+            depth += 1
+            w.at += 1
+        } else if c == ']' || c == '}' {
+            depth -= 1
+            w.at += 1
+        } else { while w.at < src.len() && !ends_scalar(src[w.at]) { w.at += 1 } }
+        if depth == 0 { return }
+    }
+}
+
+priv fn Walk.text(mut w: Walk, src: [u8]) {
+    w.at += 1
+    while src[w.at] != '"' { w.at += if src[w.at] == '\\' { 2 } else { 1 } }
+    w.at += 1
+}
+
+priv fn ends_scalar(c: u8) -> bool { c <= ' ' || c == ',' || c == ']' || c == '}' || c == ':' }

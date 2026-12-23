@@ -1,0 +1,492 @@
+/// The `holorune.world/1` file: its shape, and the rules a file must meet to be played.
+namespace player
+
+pub const FORMAT: str = "holorune.world/1"
+/// Limit over the whole world for vertices plus links, and again for keys plus morph targets.
+priv const MAX_ELEMENTS: u64 = 500_000
+
+/// A file that can't be played, and why, for the person who opened it.
+pub struct Unplayable { why: str }
+
+@derive(Copy)
+pub struct Style {
+    pub background: Rgb = Rgb { r: 0x18, g: 0x1a, b: 0x1d }
+    pub ink: Rgb = Rgb { r: 0xb5, g: 0xd9, b: 0xc2 }
+    bloom: f64 = 0.0
+    marker_scale: f64 = 1.0
+    motion: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Camera {
+    pub yaw: f64 = 0.0
+    pub pitch: f64 = 0.18
+    pub distance: f64 = 4.0
+    pub target: Xyz = Xyz {}
+}
+
+pub struct World {
+    pub style: Style = Style {}
+    /// This player draws no density layer, so anything but `null` is refused.
+    dense: bool = false
+    pub entities: Vec<Entity> = []
+    pub camera: Camera = Camera {}
+    pub time: f64 = 0.0
+    pub speed: f64 = 0.0
+    selected: Option<str> = .None
+    view_name: str = ""
+}
+
+pub struct Entity {
+    id: str
+    kind: str = ""
+    pub label: str = ""
+    pub position: Xyz = Xyz {}
+    pub color: Option<Rgb> = .None
+    /// Whether it has a colour that isn't one.
+    miscolored: bool = false
+    size: f64 = 0.0
+    links: Vec<str> = []
+    source: str = ""
+    confidence: f64 = 0.0
+    observed: bool = false
+    pub hidden: bool = false
+    pub data: Option<Data> = .None
+}
+
+/// The keys of `data` that change what this player draws. Others are free-form and skipped.
+pub struct Data {
+    /// Where the shape is at rest. A mesh keeps each face's normal in its corners' fourth lanes.
+    pub points: Vec<simd<f32, 4>> = []
+    /// Why `points` is not a list of points.
+    misread: Option<Bad> = .None
+    pub opacity: f32 = 1.0
+    pub wireframe: bool = false
+    /// Whether it names no place in the scene: a missing measurement, or part of the graph view.
+    absent: bool = false
+    pub motion: Option<Motion> = .None
+    pub shot: Option<Shot> = .None
+    /// Where a label clears the shape at rest.
+    pub crown: simd<f32, 4> = std.simd.f32x4.splat(0.0)
+}
+
+/// Whether this belongs in the picture at all.
+pub fn Entity.shown(e: Entity) -> bool { !e.hidden && !(e.data is .Some(d) && d.absent) }
+pub fn Entity.is_mesh(e: Entity) -> bool { e.kind == "mesh" }
+/// Whether this player can draw its kind.
+pub fn Entity.is_drawable(e: Entity) -> bool { e.kind == "mesh" || e.kind == "path" }
+/// Kinds the field view leaves out.
+priv fn Entity.is_geographic(e: Entity) -> bool { e.kind == "globe" || e.kind == "ring" || e.kind == "particles" }
+
+priv const FILE: [str; 2] = ["format", "world"]
+priv const WORLD: [str; 9] = ["style", "density", "revision", "entities", "camera", "time", "speed", "selected", "view"]
+priv const STYLE: [str; 8] = [
+    "paper", "background", "accent", "ink", "bloom", "marker_scale", "graticule", "motion",
+]
+priv const CAMERA: [str; 4] = ["yaw", "pitch", "distance", "target"]
+priv const ENTITY: [str; 12] = [
+    "kind", "label", "position", "color", "size", "links", "source", "confidence", "observed_at", "status", "hidden",
+    "data",
+]
+priv const DATA: [str; 8] = [
+    "points", "opacity", "wireframe", "missing", "graph_only", "properties", "keyframes", "camera_keyframes",
+]
+priv const KINDS: [str; 10] = [
+    "globe", "node", "ring", "particles", "surface", "path", "mesh", "panel", "track", "grid",
+]
+priv const STATUSES: [str; 5] = ["", "observed", "simulated", "inferred", "predicted"]
+
+/// Decodes a whole document into its format and its world.
+priv fn Reader.file(mut r: Reader) -> (str, World) fails { Stop } {
+    let format = ""
+    let world = World {}
+    let f = r.open_object()?
+    while r.known_key(mut f, FILE)? is .Some(name) {
+        if name == "format" { format = r.text()? } else { world = r.world()? }
+    }
+    r.require(f, 0, "format")?
+    r.require(f, 1, "world")?
+    if r.next() < r.src.len() {
+        r.bad.field = .None
+        fail r.stop(r.at, "the end of the file")
+    }
+    (move format, move world)
+}
+
+priv fn Reader.world(mut r: Reader) -> World fails { Stop } {
+    let w = World {}
+    let f = r.open_object()?
+    while r.known_key(mut f, WORLD)? is .Some(name) {
+        match name {
+            "style" => w.style = r.style()?
+            "density" => {
+                w.dense = !r.null()
+                if w.dense { r.skip()? }
+            }
+            "revision" => r.whole()?
+            "entities" => w.entities = r.entities()?
+            "camera" => w.camera = r.camera()?
+            "time" => w.time = r.f64()?
+            "speed" => w.speed = r.f64()?
+            "selected" => if !r.null() { w.selected = .Some(r.text()?) }
+            _ => w.view_name = r.text()?
+        }
+    }
+    w
+}
+
+priv fn Reader.style(mut r: Reader) -> Style fails { Stop } {
+    let s = Style {}
+    let f = r.open_object()?
+    while r.known_key(mut f, STYLE)? is .Some(name) {
+        match name {
+            "background" => s.background = r.rgb()?
+            "accent" => { let _ = r.rgb()? }
+            "ink" => s.ink = r.rgb()?
+            "bloom" => s.bloom = r.f64()?
+            "marker_scale" => s.marker_scale = r.f64()?
+            "motion" => s.motion = r.flag()?
+            _ => { let _ = r.flag()? }
+        }
+    }
+    s
+}
+
+priv fn Reader.camera(mut r: Reader) -> Camera fails { Stop } {
+    let c = Camera {}
+    let f = r.open_object()?
+    while r.known_key(mut f, CAMERA)? is .Some(name) {
+        match name {
+            "yaw" => c.yaw = r.f64()?
+            "pitch" => c.pitch = r.f64()?
+            "distance" => c.distance = r.f64()?
+            _ => c.target = r.xyz()?
+        }
+    }
+    c
+}
+
+/// Entities in file order. A repeated id keeps its first place and its last value.
+priv fn Reader.entities(mut r: Reader) -> Vec<Entity> fails { Stop } {
+    let entities: Vec<Entity> = []
+    let f = r.open_object()?
+    while r.key(mut f)? is .Some(id) {
+        let id = r.unescape(id)
+        entities.push(r.entity(move id)?)
+    }
+    settle(move entities)
+}
+
+priv fn settle(move entities: Vec<Entity>) -> Vec<Entity> {
+    let order = by_id(entities)
+    let dropped = false
+    for k in 1..order.len() {
+        if entities[order[k - 1].to_u64()].id == entities[order[k].to_u64()].id { dropped = true }
+    }
+    if !dropped { return entities }
+    keep_last(move entities, order)
+}
+
+/// Moves each repeated id's last value to its first place.
+@cold
+priv fn keep_last(move entities: Vec<Entity>, order: [u32]) -> Vec<Entity> {
+    let source: Vec<u64> = Vec.from_fn(entities.len(), { i => i })
+    let from: u64 = 0
+    for k in 1..=order.len() {
+        let ends = k == order.len() || entities[order[k].to_u64()].id != entities[order[from].to_u64()].id
+        if !ends { continue }
+        for j in from + 1..k { source[order[j].to_u64()] = std.u64.MAX }
+        source[order[from].to_u64()] = order[k - 1].to_u64()
+        from = k
+    }
+    let waiting: Vec<Option<Entity>> = []
+    for e in move entities { waiting.push(.Some(move e)) }
+    let kept: Vec<Entity> = []
+    for i in source {
+        if i == std.u64.MAX { continue }
+        let e: Option<Entity> = .None
+        std.mem.swap(mut e, mut waiting[i])
+        if move e is .Some(e) { kept.push(move e) }
+    }
+    kept
+}
+
+priv fn Reader.entity(mut r: Reader, move id: str) -> Entity fails { Stop } {
+    let e = Entity { id: move id }
+    let f = r.open_object()?
+    while r.known_key(mut f, ENTITY)? is .Some(name) {
+        match name {
+            "kind" => {
+                let i = r.word(KINDS, "one of globe node ring particles surface path mesh panel track grid")?
+                e.kind = KINDS[i].clone()
+            }
+            "label" => e.label = r.text()?
+            "position" => e.position = r.xyz()?
+            "color" => {
+                let text = r.text()?
+                e.color = Rgb.parse(text)
+                e.miscolored = !text.is_empty() && e.color is .None
+            }
+            "size" => e.size = r.f64()?
+            "links" => {
+                let first = true
+                r.open_list()?
+                while r.more(mut first)? { e.links.push(r.text()?) }
+            }
+            "source" => e.source = r.text()?
+            "confidence" => if !r.null() { e.confidence = r.f64()? }
+            "observed_at" => if !r.null() { let _ = r.f64()? }
+            "status" => {
+                e.observed = r.word(STATUSES, "one of  observed simulated inferred predicted")? == 1
+            }
+            "hidden" => e.hidden = r.flag()?
+            _ => if r.peek() == '{' { e.data = .Some(r.data()?) } else { r.skip()? }
+        }
+    }
+    r.require(f, 0, "kind")?
+    e
+}
+
+priv fn Reader.data(mut r: Reader) -> Data fails { Stop } {
+    let d = Data {}
+    let f = r.open_object()?
+    while r.wanted_key(mut f, DATA)? is .Some(name) {
+        match name {
+            "points" => r.points_into(mut d)?
+            "opacity" => d.opacity = std.f64.clamp(r.loose_f64()? ?? 1.0, 0.0, 1.0).to_f32()
+            "wireframe" => d.wireframe = r.loose_flag()?
+            "missing" | "graph_only" => d.absent = r.loose_flag()? || d.absent
+            "properties" => d.absent = r.lacks()? || d.absent
+            "keyframes" => d.motion = .Some(r.motion()?)
+            _ => d.shot = .Some(r.shot()?)
+        }
+    }
+    d
+}
+
+priv fn Reader.points_into(mut r: Reader, mut d: Data) fails { Stop } {
+    let start = r.at
+    let depth = r.depth
+    try { r.points(mut d.points)? } catch {
+        Stop {} => {
+            d.points.clear()
+            d.misread = .Some(Bad { field: .None, ..r.bad.clone() })
+            r.at = start
+            r.depth = depth
+            r.skip()?
+        }
+    }
+}
+
+priv fn Reader.points(mut r: Reader, mut points: Vec<simd<f32, 4>>) fails { Stop } {
+    let first = true
+    r.open_list()?
+    while r.more(mut first)? { points.push(r.xyz()?.point()) }
+}
+
+/// Whether free-form `properties` say `"missing": true`.
+priv fn Reader.lacks(mut r: Reader) -> bool fails { Stop } {
+    let start = r.at
+    let depth = r.depth
+    let field = r.bad.field.clone()
+    let read: Option<bool> = try { .Some(r.missing()?) } catch { Stop {} => .None }
+    if read is .Some(yes) { return yes }
+    r.at = start
+    r.depth = depth
+    r.bad.field = move field
+    r.skip()?
+    false
+}
+
+priv fn Reader.missing(mut r: Reader) -> bool fails { Stop } {
+    let missing = false
+    let f = r.open_object()?
+    while r.wanted_key(mut f, ["missing"])? is .Some(_) { missing = r.loose_flag()? }
+    missing
+}
+
+/// Reads a file and checks what its types can't say. The world is ready to sample at any time.
+pub fn World.read(src: [u8]) -> World fails { Unplayable } {
+    let r = Reader { src }
+    let (format, world) = try { r.file()? } catch {
+        Stop {} => { fail Unplayable { why: "This is not a valid ${FORMAT} file. ${r.bad.describe(src)}." } }
+    }
+    if format != FORMAT { fail Unplayable { why: "This player opens ${FORMAT} files, not \"${format}\"." } }
+    if world.objection() is .Some(why) { fail Unplayable { why: why.clone() } }
+    let shape: u64 = 0
+    let motion: u64 = 0
+    let directed = false
+    for e in world.entities {
+        let seen = e.shown() && !(world.view_name == "field" && e.is_geographic())
+        shape += e.check(seen, src)? + e.links.len()
+        motion += e.check_motion()?
+        if shape > MAX_ELEMENTS { fail Unplayable { why: "The world has more than 500000 points and links." } }
+        if motion > MAX_ELEMENTS { fail Unplayable { why: "The world has more than 500000 keys and morph points." } }
+        if e.data is .Some(d) && d.shot is .Some(_) {
+            if directed { fail Unplayable { why: "Only one panel can have camera_keyframes." } }
+            directed = true
+        }
+    }
+    if world.entities.len() > 100_000 { fail Unplayable { why: "The world has more than 100000 entities." } }
+    world.check_references()?
+    world
+}
+
+/// Whether the file asks for links, glow or decorative motion, which this player leaves out.
+pub fn World.is_partial(w: World) -> bool {
+    w.style.bloom > 0.0 || w.style.motion || w.entities.any({ e => e.shown() && !e.links.is_empty() })
+}
+
+/// What rules out the world as a whole.
+priv fn World.objection(w: World) -> Option<str> {
+    let scale = w.style.marker_scale
+    if !(scale >= 0.25 && scale <= 4.0) { return .Some("The style's marker_scale must be between 0.25 and 4.") }
+    let bloom = w.style.bloom
+    if !(bloom >= 0.0 && bloom <= 1.0) { return .Some("The style's bloom must be between 0 and 1.") }
+    if w.dense { return .Some("This player can't draw a density layer.") }
+    match w.view_name {
+        "" | "atlas" | "field" => {}
+        "graph" => { return .Some("This player can't draw the graph view.") }
+        _ => { return .Some("Unknown view \"${w.view_name}\".") }
+    }
+    if !within(w.time, 1e13) || !within(w.speed, 1e6) {
+        return .Some("The world's time or speed is out of range.")
+    }
+    if !is_angle(w.camera.yaw) || !is_angle(w.camera.pitch) {
+        return .Some("The camera's yaw or pitch is out of range.")
+    }
+    if !is_camera_distance(w.camera.distance) {
+        return .Some("The camera distance must be between 0.01 and 1e7.")
+    }
+    .None
+}
+
+priv fn World.check_references(w: World) fails { Unplayable } {
+    if w.selected is .None && w.entities.all({ e => e.links.is_empty() }) { return }
+    let order = by_id(w.entities)
+    for e in w.entities {
+        for id in e.links { find(w.entities, order, id)? }
+    }
+    if w.selected is .Some(id) { find(w.entities, order, id)? }
+}
+
+priv fn find(entities: [Entity], order: [u32], id: str) fails { Unplayable } {
+    let at = order.partition_point({ i => entities[i.to_u64()].id < id })
+    if at < order.len() && entities[order[at].to_u64()].id == id { return }
+    fail Unplayable { why: "The world links to or selects \"${id}\", which isn't in it." }
+}
+
+/// Places in order of id, equal ids in file order. A merge sort, so no choice of ids makes it slow.
+priv fn by_id(entities: [Entity]) -> Vec<u32> {
+    let count = entities.len()
+    let from: Vec<u32> = Vec.from_fn(count, { i => i.to_u32() })
+    let to: Vec<u32> = Vec.filled(count, 0)
+    let run: u64 = 1
+    while run < count {
+        let start: u64 = 0
+        while start < count {
+            let (a, b) = (start, std.num.min(start + run, count))
+            let (middle, end) = (b, std.num.min(start + 2 * run, count))
+            for k in start..end {
+                let left = a < middle && (b == end || !(entities[from[b].to_u64()].id < entities[from[a].to_u64()].id))
+                to[k] = if left { from[a] } else { from[b] }
+                if left { a += 1 } else { b += 1 }
+            }
+            start = end
+        }
+        std.mem.swap(mut from, mut to)
+        run *= 2
+    }
+    from
+}
+
+priv fn Entity.refuse(e: Entity, why: str) -> Unplayable { Unplayable { why: "\"${e.id}\"${why}" } }
+
+priv fn Entity.check_metadata(e: Entity) fails { Unplayable } {
+    if e.id.is_empty() || e.id.len() > 96 || !is_plain(e.id) {
+        fail e.refuse(" is not a valid id: use 1 to 96 letters, digits, `.`, `_`, `:` or `-`.")
+    }
+    if e.observed && is_blank(e.source) { fail e.refuse(" is marked observed but names no source.") }
+    if count_characters(e.label) > 128 || e.source.len() > 2048 {
+        fail e.refuse(": its label or source is too long.")
+    }
+    if !(e.confidence >= 0.0 && e.confidence <= 1.0) { fail e.refuse(": confidence must be between 0 and 1.") }
+}
+
+priv fn is_plain(id: str) -> bool {
+    let bytes: [u8] = id
+    for b in bytes {
+        let letter = b | 0x20
+        let plain = (letter >= 'a' && letter <= 'z') || (b >= '0' && b <= ':') || b == '.' || b == '_' || b == '-'
+        if !plain { return false }
+    }
+    true
+}
+
+priv fn count_characters(text: str) -> u64 {
+    let count: u64 = 0
+    let bytes: [u8] = text
+    for b in bytes { if b & 0xc0 != 0x80 { count += 1 } }
+    count
+}
+
+/// Whether there is nothing but Unicode white space.
+priv fn is_blank(text: str) -> bool {
+    for c in text.chars() {
+        let space = match c {
+            0x20 | 0x85 | 0xa0 | 0x1680 | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 => true
+            _ => (c >= 9 && c <= 13) || (c >= 0x2000 && c <= 0x200a)
+        }
+        if !space { return false }
+    }
+    true
+}
+
+/// Checks one entity's shape and returns how many points it has.
+priv fn Entity.check(e: Entity, seen: bool, src: [u8]) -> u64 fails { Unplayable } {
+    e.check_metadata()?
+    let drawable = e.is_drawable()
+    if seen && !drawable { fail e.refuse(" has kind \"${e.kind}\"; this player draws only mesh and path.") }
+    if e.miscolored { fail e.refuse(": color must be #rrggbb.") }
+    if !is_size(e.size) { fail e.refuse(": size must be between 0 and 1e5.") }
+    if !drawable { return 0 }
+    let .Some(data) = e.data else { fail e.refuse(" has no data.points.") }
+    if data.misread is .Some(bad) {
+        fail e.refuse(": data.points is not a list of points. ${bad.describe(src)}.")
+    }
+    let points = data.points.len()
+    if points == 0 { fail e.refuse(" has no data.points.") }
+    if e.is_mesh() && points % 3 != 0 { fail e.refuse(": a mesh needs three points per triangle.") }
+    points
+}
+
+/// Checks one entity's tracks and returns how many keys and morph points they hold.
+priv fn Entity.check_motion(e: Entity) -> u64 fails { Unplayable } {
+    let .Some(data) = e.data else { return 0 }
+    let total: u64 = 0
+    if data.motion is .Some(motion) {
+        total += e.check_clock(motion.clock)?
+        for shape in motion.shapes {
+            if !e.is_drawable() || shape.len() != data.points.len() {
+                fail e.refuse(": a morph must keep the vertex count.")
+            }
+            total += shape.len()
+        }
+    }
+    if data.shot is .Some(shot) {
+        if e.kind != "panel" { fail e.refuse(": camera_keyframes need a panel.") }
+        total += e.check_clock(shot.clock)?
+    }
+    total
+}
+
+priv fn Entity.check_clock(e: Entity, clock: Clock) -> u64 fails { Unplayable } {
+    if clock.keys == 0 { fail e.refuse(" has an empty keyframe list.") }
+    match clock.fault {
+        .None => clock.keys
+        .Some(.Order { key }) => { fail e.refuse(", key ${key}: times must increase.") }
+        .Some(.Range { key }) => {
+            fail e.refuse(", key ${key}: it needs at least one property, each within range.")
+        }
+    }
+}

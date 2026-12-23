@@ -1,0 +1,215 @@
+namespace materialize
+
+/// Six triangles per segment: 98,298 triangles, below the scene's 160,000 budget.
+priv const MAX_POINTS: u64 = 16_384
+
+priv fn refused(message: str) -> val.Fail { val.Fail { message: message.clone() } }
+
+priv fn channel(outputs: engine.Table<Vec<f64>>, key: str) -> [f64] from { outputs } fails { val.Fail } {
+    let .Some(values) = outputs.get(key) else { fail refused("missing output $key") }
+    if values.is_empty() { fail refused("empty output $key") }
+    values.view_of()
+}
+
+/// The points of a curve, and whether some were left out.
+priv fn coordinates(outputs: engine.Table<Vec<f64>>) -> (Vec<real.Vec3>, bool) fails { val.Fail } {
+    let (xs, ys, zs) = (channel(outputs, "x")?, channel(outputs, "y")?, channel(outputs, "z")?)
+    let count = std.num.max(xs.len(), std.num.max(ys.len(), zs.len()))
+    if count < 2 { fail refused("expected at least two curve points") }
+    check_axis(xs, count)?
+    check_axis(ys, count)?
+    check_axis(zs, count)?
+    let kept = std.num.min(count, MAX_POINTS)
+    let points: Vec<real.Vec3> = Vec.with_capacity(kept)
+    for i in 0..kept {
+        // Both endpoints are included, and every axis is read at the same source index.
+        let at = i * (count - 1) / (kept - 1)
+        points.push(real.vec3(xs[at % xs.len()], ys[at % ys.len()], zs[at % zs.len()]))
+    }
+    (points, kept < count)
+}
+
+priv fn check_axis(axis: [f64], count: u64) fails { val.Fail } {
+    if axis.len() != 1 && axis.len() != count { fail refused("x, y, z must be scalars or have equal lengths") }
+    if axis.any({ v => !v.is_finite() }) { fail refused("non-finite curve coordinate") }
+}
+
+priv fn lower(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn upper(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+priv fn midpoint(a: f64, b: f64) -> f64 {
+    let half = std.f64.MAX * 0.5
+    if a.abs() <= half && b.abs() <= half { (a + b) * 0.5 } else { a * 0.5 + b * 0.5 }
+}
+
+/// Center and half extent.
+priv fn bounds(points: Vec<real.Vec3>) -> (real.Vec3, real.Vec3) {
+    let (lo, hi) = (points[0], points[0])
+    for p in points {
+        lo = real.vec3(lower(lo.x, p.x), lower(lo.y, p.y), lower(lo.z, p.z))
+        hi = real.vec3(upper(hi.x, p.x), upper(hi.y, p.y), upper(hi.z, p.z))
+    }
+    let center = real.vec3(midpoint(lo.x, hi.x), midpoint(lo.y, hi.y), midpoint(lo.z, hi.z))
+    let (a, b) = (hi.sub(center), center.sub(lo))
+    (center, real.vec3(upper(a.x, b.x), upper(a.y, b.y), upper(a.z, b.z)))
+}
+
+priv fn normalized(v: real.Vec3) -> real.Vec3 { v.scale(1.0 / v.length()) }
+
+/// Leaves x and y in pixels from the middle over the smaller half, and depth in z.
+priv fn project(mut points: Vec<real.Vec3>, half: [f32; 2]) fails { val.Fail } {
+    let (center, extent) = bounds(points)
+    let radius = upper(extent.x, upper(extent.y, extent.z))
+    if !(radius > 0.0) { fail refused("curve needs distinct points") }
+    // A slightly elevated, off-axis camera keeps even a single varying axis visible.
+    let eye = normalized(real.vec3(0.36, 0.28, 1.0))
+    let right = normalized(real.vec3(0.0, 1.0, 0.0).cross(eye))
+    let up = eye.cross(right)
+    for at in mut points {
+        let p = at.sub(center).over(radius)
+        let distance = 4.0 - p.dot(eye)
+        at = real.vec3(p.dot(right) / distance, p.dot(up) / distance, distance)
+    }
+    fit(mut points, half)?
+}
+
+/// Fits after perspective division, preserving the pixel aspect ratio.
+priv fn fit(mut points: Vec<real.Vec3>, half: [f32; 2]) fails { val.Fail } {
+    let (center, extent) = bounds(points)
+    let span = upper(extent.x / half[0].to_f64(), extent.y / half[1].to_f64())
+    if !(span > 0.0) { fail refused("curve projects to a single point") }
+    let depth = extent.z.max(0.25)
+    for at in mut points {
+        let p = at.sub(center)
+        at = real.vec3(p.x / span * 0.84, p.y / span * 0.84, 0.5 + 0.45 * p.z / depth)
+    }
+}
+
+priv fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let s = 1.0 - t
+    [a[0] * s + b[0] * t, a[1] * s + b[1] * t, a[2] * s + b[2] * t]
+}
+
+/// Narrow feathered edges preserve the curve's shape at crossings.
+priv fn ribbon(at: real.Vec3, normal: [f32; 2], half: [f32; 2], opacity: f32) -> [scene.Vertex; 4] {
+    let p = at.narrow()
+    let near = 1.0 - p[2]
+    let tint = mix([0.11, 0.25, 0.23], [0.85, 0.91, 0.73], near)
+    let small = half[0].min(half[1])
+    let radius = ((small * 0.0028).clamp(0.75, 3.0) * (0.55 + near)).min(small * 0.04)
+    let out: [scene.Vertex; 4] = [scene.Vertex { pos: [0.0, 0.0, 0.0], color: [0.0, 0.0, 0.0, 0.0] }; 4]
+    let edges: [(f32, f32); 4] = [(-1.5, 0.0), (-1.0, 1.0), (1.0, 1.0), (1.5, 0.0)]
+    for i in 0..4 {
+        let (offset, alpha) = edges[i]
+        let r = radius * offset
+        out[i] = scene.Vertex {
+            pos: [(p[0] + normal[0] * r) / half[0], (p[1] + normal[1] * r) / half[1], p[2]]
+            color: [tint[0], tint[1], tint[2], opacity * alpha * (0.55 + 0.45 * near)]
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Ranked { key: u64, at: u64 }
+
+/// Unsigned order for the total order of floats, largest first.
+priv fn falling(x: f64) -> u64 {
+    let bits = x.to_bits()
+    if bits >> 63 == 0 { ~(bits | (1 << 63)) } else { bits }
+}
+
+/// Indices `0..count` by falling depth, keeping the order of equals.
+priv fn back_to_front(count: u64, depth: u64 -> f64) -> Vec<Ranked> {
+    let order: Vec<Ranked> = Vec.with_capacity(count)
+    for i in 0..count { order.push(Ranked { key: falling(depth(i)), at: i }) }
+    order.sort_unstable_by({ a, b => if a.key == b.key { a.at.cmp(b.at) } else { a.key.cmp(b.key) } })
+    order
+}
+
+priv fn scatter(points: Vec<real.Vec3>, radius: [f64], half: [f32; 2], truncated: bool) -> scene.Scene fails { val.Fail } {
+    if radius.len() != 1 || !(radius[0] >= 0.1 && radius[0] <= 128.0) { fail refused("radius_px must be a scalar in 0.1..128") }
+    let vertices: Vec<scene.Vertex> = Vec.with_capacity(points.len() * 12)
+    let directions: [[f32; 2]; 5] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]]
+    for o in back_to_front(points.len(), { i => points[i].z }) {
+        let p = points[o.at].narrow()
+        let (x, y) = (p[0] / half[0], p[1] / half[1])
+        let hue = mix([1.0, 0.36, 0.11], [0.35, 0.57, 0.5], p[2])
+        let size = radius[0].to_f32() * (1.35 - p[2] * 0.65)
+        let (dx, dy) = (size / half[0], size / half[1])
+        let rim: [f32; 4] = [hue[0], hue[1], hue[2], 0.0]
+        for k in 0..4 {
+            let (a, b) = (directions[k], directions[k + 1])
+            vertices.push(scene.Vertex { pos: [x, y, p[2]], color: [hue[0], hue[1], hue[2], 1.0] })
+            vertices.push(scene.Vertex { pos: [x + dx * a[0], y + dy * a[1], p[2]], color: rim })
+            vertices.push(scene.Vertex { pos: [x + dx * b[0], y + dy * b[1], p[2]], color: rim })
+        }
+    }
+    scene.Scene { vertices: move vertices, truncated }
+}
+
+/// Draw ordered `x`, `y`, `z` samples. Single values broadcast along a curve.
+/// Longer curves are sampled evenly at 16,384 points and set `Scene.truncated`.
+pub fn scene(outputs: engine.Table<Vec<f64>>, width: u32, height: u32) -> scene.Scene fails { val.Fail } {
+    if width == 0 || height == 0 { fail refused("empty viewport") }
+    let half: [f32; 2] = [width.to_f32() * 0.5, height.to_f32() * 0.5]
+    let (points, truncated) = coordinates(outputs)?
+    project(mut points, half)?
+    if outputs.get("radius_px") is .Some(radius) { return scatter(points, radius.view_of(), half, truncated)? }
+    points = distinct(points)
+    let vertices = weave(points, strips(points, half))
+    scene.Scene { vertices: move vertices, truncated }
+}
+
+/// Without points that land where the one before them did.
+priv fn distinct(points: Vec<real.Vec3>) -> Vec<real.Vec3> {
+    let kept: Vec<real.Vec3> = Vec.with_capacity(points.len())
+    for p in points {
+        if !kept.is_empty() && kept[kept.len() - 1].x == p.x && kept[kept.len() - 1].y == p.y { continue }
+        kept.push(p)
+    }
+    kept
+}
+
+priv fn flat_length(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
+
+/// The ribbon's cross-section at every point.
+priv fn strips(points: Vec<real.Vec3>, half: [f32; 2]) -> Vec<[scene.Vertex; 4]> {
+    let last = points.len() - 1
+    let length = -0.0f64
+    for i in 0..last { length += flat_length(points[i].x - points[i + 1].x, points[i].y - points[i + 1].y) }
+    // Limit overdraw brightness when thousands of loops share the same pixels.
+    let opacity = (half[0].min(half[1]) * 48.0 / length.to_f32()).clamp(0.01, 1.0)
+    let before: [f32; 2] = [0.0, 0.0]
+    let out: Vec<[scene.Vertex; 4]> = Vec.with_capacity(points.len())
+    for i in 0..points.len() {
+        let normal = normal_at(points, i)
+        // Keep the ribbon edges connected when the path doubles back.
+        if normal[0] * before[0] + normal[1] * before[1] < 0.0 { normal = [-normal[0], -normal[1]] }
+        before = normal
+        out.push(ribbon(points[i], normal, half, opacity))
+    }
+    out
+}
+
+priv fn normal_at(points: Vec<real.Vec3>, i: u64) -> [f32; 2] {
+    let next = points[std.num.min(i + 1, points.len() - 1)]
+    let prev = points[if i == 0 { 0 } else { i - 1 }]
+    let from = if next.x == prev.x && next.y == prev.y { points[i] } else { prev }
+    let (x, y) = (-(next.y - from.y), next.x - from.x)
+    let r = 1.0 / flat_length(x, y)
+    if r.is_finite() && r > 0.0 { [(x * r).to_f32(), (y * r).to_f32()] } else { [0.0, 0.0] }
+}
+
+/// Transparent ribbon edges composite back to front.
+priv fn weave(points: Vec<real.Vec3>, strips: Vec<[scene.Vertex; 4]>) -> Vec<scene.Vertex> {
+    let last = points.len() - 1
+    let vertices: Vec<scene.Vertex> = Vec.with_capacity(last * 18)
+    for o in back_to_front(last, { i => points[i].z + points[i + 1].z }) {
+        let (a, b) = (strips[o.at], strips[o.at + 1])
+        for j in 0..3 {
+            for v in [a[j], b[j], b[j + 1], a[j], b[j + 1], a[j + 1]] { vertices.push(v) }
+        }
+    }
+    vertices
+}

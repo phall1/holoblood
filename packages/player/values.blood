@@ -1,0 +1,76 @@
+/// `[x, y, z]` and `"#rrggbb"`, read straight into flat values.
+namespace player
+
+/// Largest coordinate, in either direction.
+pub const REACH: f64 = 1e7
+
+@derive(Copy, Eq, Show)
+pub struct Xyz { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+@inline
+pub fn Xyz.mix(a: Xyz, b: Xyz, t: f64) -> Xyz {
+    let s = 1.0 - t
+    Xyz { x: a.x * s + b.x * t, y: a.y * s + b.y * t, z: a.z * s + b.z * t }
+}
+
+@inline
+pub fn Xyz.point(p: Xyz) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([p.x.to_f32(), p.y.to_f32(), p.z.to_f32(), 0.0])
+}
+
+pub fn Rgb.parse(text: [u8]) -> Option<Rgb> {
+    if text.len() != 7 || text[0] != '#' { return .None }
+    .Some(Rgb { r: hex_pair(text, 1)?, g: hex_pair(text, 3)?, b: hex_pair(text, 5)? })
+}
+
+priv fn hex_pair(text: [u8], at: u64) -> Option<u8> {
+    let high = hex_digit(text[at])?
+    let low = hex_digit(text[at + 1])?
+    .Some(high * 16 + low)
+}
+
+/// A colour's channels as a point, to be mixed like one.
+pub fn Rgb.xyz(c: Rgb) -> Xyz { Xyz { x: c.r.to_f64(), y: c.g.to_f64(), z: c.b.to_f64() } }
+
+/// The nearest colour to a mix.
+pub fn Rgb.nearest(p: Xyz) -> Rgb { Rgb { r: nearest_channel(p.x), g: nearest_channel(p.y), b: nearest_channel(p.z) } }
+
+/// Halves round up, and no channel is below zero.
+priv fn nearest_channel(x: f64) -> u8 {
+    let whole = x.to_u32()
+    (if x - whole.to_f64() >= 0.5 { whole + 1 } else { whole }).to_u8()
+}
+
+pub fn Reader.xyz(mut r: Reader) -> Xyz fails { Stop } {
+    let x = r.coordinate('[')?
+    let y = r.coordinate(',')?
+    let z = r.coordinate(',')?
+    r.expect(']', "[x, y, z]")?
+    Xyz { x, y, z }
+}
+
+/// The punctuation before a coordinate, then the coordinate.
+@inline
+priv fn Reader.coordinate(mut r: Reader, before: u8) -> f64 fails { Stop } {
+    r.expect(before, "[x, y, z]")?
+    let start = r.next()
+    let n = r.f64()?
+    if !within(n, REACH) { fail r.stop(start, "a coordinate within 1e7") }
+    n
+}
+
+pub fn Reader.rgb(mut r: Reader) -> Rgb fails { Stop } {
+    let start = r.next()
+    let text = r.text()?
+    let .Some(color) = Rgb.parse(text) else { fail r.stop(start, "#rrggbb") }
+    color
+}
+
+pub fn within(x: f64, limit: f64) -> bool { x.abs() <= limit }
+/// Whether a 32-bit number can hold `x`, as the renderer must.
+pub fn is_angle(x: f64) -> bool { within(x, 3.4028234663852886e38) }
+pub fn is_size(x: f64) -> bool { x >= 0.0 && x <= 1e5 }
+pub fn is_camera_distance(x: f64) -> bool { x >= 0.01 && x <= 1e7 }

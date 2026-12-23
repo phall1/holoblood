@@ -1,0 +1,30 @@
+/// What the test files share.
+namespace player
+
+/// A small deterministic generator for randomised tests.
+@derive(Copy)
+pub struct Dice { state: u64 }
+
+/// A number in `low..=high`.
+@overflow(wrap)
+pub fn Dice.roll(mut d: Dice, low: u64, high: u64) -> u64 {
+    d.state ^= d.state << 13
+    d.state ^= d.state >> 7
+    d.state ^= d.state << 17
+    low + d.state % (high - low + 1)
+}
+
+priv const TRIANGLE: str = "[[0,0,0],[1,0,0],[0,1,0]]"
+priv const VIEW: Viewport = Viewport { width: 1000.0, height: 600.0 }
+
+priv fn file(entities: str) -> str {
+    "{\"format\":\"holorune.world/1\",\"world\":{\"entities\":{$entities}}}"
+}
+
+/// Why `src` is refused, or `""` when it plays.
+priv fn refusal(src: str) -> str {
+    try {
+        let _ = World.read(src)?
+        ""
+    } catch { Unplayable { why } => why }
+}

@@ -1,0 +1,94 @@
+/// Text as Rust's `{:?}` prints it, which the error messages of the first build used.
+namespace engine
+
+/// Runs of characters Rust prints as `\\u{..}`, from U+007F up: LEB128 pairs of the gap before a run
+/// and its length less one, in base64. Listed from Rust 1.100 itself.
+priv const ESCAPED: [str; 24] = [
+    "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",
+    "4EoROeBOELyyYEqkKFtwLAWL+HNA=="
+]
+
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    let runs: Vec<u8> = []
+    for c in s.chars() {
+        if c >= 0x7f && runs.is_empty() { runs = escaped_runs() }
+        push_quoted(mut out, c, runs)
+    }
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+/// `{"a", "b"}`, a set of names.
+pub fn quoted_set(names: [str]) -> str { "{${std.text.join([quoted(n) for n in names], ", ")}}" }
+
+priv fn push_quoted(mut out: std.bytes.Bytes, c: u32, runs: [u8]) {
+    if c == '"' { return out.push_str("\\\"") }
+    if c == '\\' { return out.push_str("\\\\") }
+    if c == '\n' { return out.push_str("\\n") }
+    if c == '\r' { return out.push_str("\\r") }
+    if c == '\t' { return out.push_str("\\t") }
+    if c == 0 { return out.push_str("\\0") }
+    if c >= 0x20 && (c < 0x7f || !in_runs(c, runs)) {
+        let _ = out.push_scalar(c)
+        return
+    }
+    out.push_str("\\u{")
+    let width: u64 = 1
+    while width < 6 && (c >> (width * 4).to_u32()) != 0 { width += 1 }
+    out.push_hex(c.to_u64(), width, .Lower)
+    out.push_byte('}')
+}
+
+priv fn escaped_runs() -> Vec<u8> {
+    let text: str = ""
+    for line in ESCAPED { text.push(line) }
+    std.enc.base64_decode_vec(text, .Standard) ?? []
+}
+
+priv fn in_runs(c: u32, runs: [u8]) -> bool {
+    let at: u64 = 0
+    let next: u64 = 0x7f
+    while at < runs.len() {
+        next += leb(runs, mut at)
+        if c < next { return false }
+        next += leb(runs, mut at) + 1
+        if c < next { return true }
+    }
+    false
+}
+
+priv fn leb(runs: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let b = runs[at].to_u64()
+        at += 1
+        n = n | ((b & 127) << shift)
+        if b < 128 { return n }
+        shift += 7
+    }
+}

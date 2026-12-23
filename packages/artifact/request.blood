@@ -1,0 +1,102 @@
+/// One line of `live`, read in serde's order and words.
+namespace artifact
+
+@derive(Copy, Eq)
+priv enum Verb { Load, Patch, Checkpoint, Sample, Inspect, Export, Guide }
+
+priv struct Request {
+    verb: Verb
+    revision: u64 = 0
+    /// The program to load or the edit to make.
+    body: val.Value = .Null
+    time: f64 = 0.0
+    inputs: engine.Table<f64> = engine.Table {}
+    advance: bool = false
+}
+
+priv fn verb_named(name: str) -> Option<Verb> {
+    match name {
+        "load" => .Some(.Load)
+        "patch" => .Some(.Patch)
+        "checkpoint" => .Some(.Checkpoint)
+        "sample" => .Some(.Sample)
+        "inspect" => .Some(.Inspect)
+        "export" => .Some(.Export)
+        "guide" => .Some(.Guide)
+        _ => .None
+    }
+}
+
+priv fn read_verb(v: val.Value) -> Verb fails { val.Fail } {
+    let .Str(name) = v else { fail engine.misfit(v, "variant identifier") }
+    let .Some(verb) = verb_named(name) else {
+        fail refused("unknown variant `$name`, expected one of `load`, `patch`, `checkpoint`, `sample`, `inspect`, `export`, `guide`")
+    }
+    verb
+}
+
+priv fn fields_of(verb: Verb) -> Vec<str> {
+    match verb {
+        .Load => ["revision", "program"]
+        .Patch => ["edit"]
+        .Sample => ["time", "inputs", "advance"]
+        _ => []
+    }
+}
+
+priv fn counted(n: u64) -> str { if n == 1 { "1 element" } else { "$n elements" } }
+
+pub fn read_request(line: str) -> Request fails { val.Fail } {
+    let v = val.parse_unique(line)?
+    match v {
+        .Object(f) => read_named(line, f)?
+        .List(items) => read_positional(line, items)?
+        _ => fail engine.at_end(line, engine.misfit(v, "internally tagged enum Request"))
+    }
+}
+
+priv fn read_tag(line: str, v: val.Value) -> Request fails { val.Fail } {
+    Request { verb: try { read_verb(v)? } catch { f => fail engine.located(line, "op", f) } }
+}
+
+priv fn read_named(line: str, f: val.Fields) -> Request fails { val.Fail } {
+    let .Some(tag) = f.get("op") else { fail engine.at_end(line, refused("missing field `op`")) }
+    let r = read_tag(line, tag)?
+    let known = fields_of(r.verb)
+    // An operation without fields ignores what it is given.
+    if known.is_empty() { return r }
+    for i in 0..f.len() {
+        if f.keys[i] == "op" { continue }
+        if !known.contains(f.keys[i]) { fail engine.unknown_field(f.keys[i], known) }
+        r.set(f.keys[i], f.items[i])?
+    }
+    if r.verb is .Sample { return r }
+    for key in known { if f.find(key).is_none() { fail refused("missing field `$key`") } }
+    r
+}
+
+priv fn read_positional(line: str, items: Vec<val.Value>) -> Request fails { val.Fail } {
+    if items.is_empty() { fail engine.at_end(line, refused("missing field `op`")) }
+    let r = read_tag(line, items[0])?
+    let known = fields_of(r.verb)
+    let given = items.len() - 1
+    for i in 0..known.len() {
+        if i < given { r.set(known[i], items[i + 1])? }
+        else if !(r.verb is .Sample) {
+            let name = if r.verb is .Load { "Load" } else { "Patch" }
+            fail refused("invalid length $i, expected struct variant Request::$name with ${counted(known.len())}")
+        }
+    }
+    if given > known.len() { fail refused("invalid length $given, expected ${counted(known.len())} in sequence") }
+    r
+}
+
+priv fn Request.set(mut r: Request, key: str, v: val.Value) fails { val.Fail } {
+    match key {
+        "revision" => { r.revision = engine.read_whole(v, "u64", 18_446_744_073_709_551_615)? }
+        "time" => { r.time = engine.read_f64(v)? }
+        "inputs" => { r.inputs = engine.read_inputs(v)? }
+        "advance" => { r.advance = engine.read_bool(v)? }
+        _ => { r.body = v.clone() }
+    }
+}

@@ -1,0 +1,531 @@
+/// The routines Rust links into WebAssembly, so a program gives the browser build's exact bits.
+/// Ported from compiler-builtins' `libm`, itself from FreeBSD's msun:
+///
+/// Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+/// Permission to use, copy, modify, and distribute this software is freely granted, provided that
+/// this notice is preserved.
+namespace engine.soft
+
+priv fn high(x: f64) -> i64 { ((x.to_bits() >> 32) & 0xffff_ffff).to_u32().to_i32().to_i64() }
+/// The high word without its sign.
+priv fn size(x: f64) -> i64 { ((x.to_bits() >> 32) & 0x7fff_ffff).to_i64() }
+priv fn low(x: f64) -> u64 { x.to_bits() & 0xffff_ffff }
+priv fn with_high(x: f64, word: i64) -> f64 { std.f64.from_bits((word.to_u64() << 32) | low(x)) }
+/// `x` with its low word cleared.
+priv fn coarse(x: f64) -> f64 { std.f64.from_bits(x.to_bits() & 0xffff_ffff_0000_0000) }
+priv fn power_of_two(n: i64) -> f64 { std.f64.from_bits((n + 1023).to_u64() << 52) }
+
+/// `x * 2^n`, never rounding twice on the way to a subnormal.
+priv fn scale(x: f64, n: i64) -> f64 {
+    let (y, k) = (x, n)
+    for _ in 0..2 {
+        if k > 1023 {
+            y *= power_of_two(1023)
+            k -= 1023
+        } else if k < -1022 {
+            y *= power_of_two(-969)
+            k += 969
+        }
+    }
+    y * power_of_two(std.num.max(std.num.min(k, 1023), -1022))
+}
+
+priv fn sin_near(x: f64, y: f64, tail: bool) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * 2.75573137070700676789e-06)
+        + z * w * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)
+    let v = z * x
+    let s1 = -1.66666666666666324348e-01
+    if tail { x - ((z * (0.5 * y - v * r) - y) - v * s1) } else { x + v * (s1 + z * r) }
+}
+
+priv fn cos_near(x: f64, y: f64) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * 2.48015872894767294178e-05))
+        + w * w * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11))
+    let hz = 0.5 * z
+    let u = 1.0 - hz
+    u + (((1.0 - u) - hz) + (z * r - x * y))
+}
+
+pub fn sin(x: f64) -> f64 {
+    let ix = size(x)
+    if ix <= 0x3fe921fb { return if ix < 0x3e500000 { x } else { sin_near(x, 0.0, false) } }
+    if ix >= 0x7ff00000 { return x - x }
+    let (n, a, b) = reduce(x, ix)
+    match n & 3 {
+        0 => sin_near(a, b, true)
+        1 => cos_near(a, b)
+        2 => -sin_near(a, b, true)
+        _ => -cos_near(a, b)
+    }
+}
+
+pub fn cos(x: f64) -> f64 {
+    let ix = size(x)
+    if ix <= 0x3fe921fb { return if ix < 0x3e46a09e { 1.0 } else { cos_near(x, 0.0) } }
+    if ix >= 0x7ff00000 { return x - x }
+    let (n, a, b) = reduce(x, ix)
+    match n & 3 {
+        0 => cos_near(a, b)
+        1 => -sin_near(a, b, true)
+        2 => -cos_near(a, b)
+        _ => sin_near(a, b, true)
+    }
+}
+
+priv const HALF_PI: f64 = 1.57079632673412561417e+00
+priv const HALF_PI_TAIL: f64 = 6.07710050650619224932e-11
+
+/// The nearest multiple of pi/2, and what is left over it.
+pub fn quarters(x: f64) -> (i64, f64) {
+    let (n, rest, _) = reduce(x, size(x))
+    (n, rest)
+}
+
+/// `x` less a multiple of pi/2, in two parts, and the multiple.
+priv fn reduce(x: f64, ix: i64) -> (i64, f64, f64) {
+    let near = ix <= 0x401c463b
+    let quarter = (ix & 0xfffff) == 0x921fb && ix <= 0x400f6a7a
+    if near && !quarter && ix != 0x4012d97c && ix != 0x401921fb {
+        let n: i64 = if ix <= 0x4002d97c { 1 } else if ix <= 0x400f6a7a { 2 } else if ix <= 0x4015fdbc { 3 } else { 4 }
+        return reduce_by(x, n)
+    }
+    if ix < 0x413921fb { return reduce_medium(x, ix) }
+    reduce_large(x, ix)
+}
+
+priv fn reduce_by(x: f64, n: i64) -> (i64, f64, f64) {
+    let m = n.to_f64()
+    let (whole, tail) = (m * HALF_PI, m * HALF_PI_TAIL)
+    if x > 0.0 {
+        let z = x - whole
+        let a = z - tail
+        return (n, a, (z - a) - tail)
+    }
+    let z = x + whole
+    let a = z + tail
+    (-n, a, (z - a) + tail)
+}
+
+priv fn exponent(x: f64) -> i64 { ((x.to_bits() >> 52) & 0x7ff).to_i64() }
+
+priv fn reduce_medium(x: f64, ix: i64) -> (i64, f64, f64) {
+    let round = 1.5 / 2.2204460492503131e-16
+    let f = (x * 6.36619772367581382433e-01 + round) - round
+    let r = x - f * HALF_PI
+    let w = f * HALF_PI_TAIL
+    let a = r - w
+    let ex = ix >> 20
+    if ex - exponent(a) > 16 {
+        let t = r
+        w = f * 6.07710050630396597660e-11
+        r = t - w
+        w = f * 2.02226624879595063154e-21 - ((t - r) - w)
+        a = r - w
+        if ex - exponent(a) > 49 {
+            let u = r
+            w = f * 2.02226624871116645580e-21
+            r = u - w
+            w = f * 8.47842766036889956997e-32 - ((u - r) - w)
+            a = r - w
+        }
+    }
+    (f.to_i64(), a, (r - a) - w)
+}
+
+/// 2/pi in 24-bit pieces.
+priv const TWO_OVER_PI: [u32; 66] = [
+    0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7,
+    0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C,
+    0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11,
+    0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7,
+    0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E,
+    0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B,
+]
+
+/// pi/2 in 24-bit pieces.
+priv const HALF_PI_PIECES: [f64; 8] = [
+    1.57079625129699707031e+00, 7.54978941586159635335e-08, 5.39030252995776476554e-15, 3.28200341580791294123e-22,
+    1.27065575308067607349e-29, 1.22933308981111328932e-36, 2.73370053816464559624e-44, 2.16741683877804819444e-51,
+]
+
+priv const TERMS: i64 = 4
+
+priv struct Large {
+    x: [f64; 3] = [0.0; 3]
+    f: [f64; 20] = [0.0; 20]
+    q: [f64; 20] = [0.0; 20]
+    iq: [i64; 20] = [0; 20]
+    last: i64
+    first: i64
+}
+
+/// Payne-Hanek: only the bits of 2/pi that can matter are multiplied.
+priv fn reduce_large(x: f64, ix: i64) -> (i64, f64, f64) {
+    let two24 = power_of_two(24)
+    let z = std.f64.from_bits((x.to_bits() & 0x000f_ffff_ffff_ffff) | (1046u64 << 52))
+    let e0 = (ix >> 20) - 1046
+    let first = std.num.max((e0 - 3) / 24, 0)
+    let s = Large { last: 2, first }
+    for i in 0..2 {
+        s.x[i] = z.to_i64().to_f64()
+        z = (z - s.x[i]) * two24
+    }
+    s.x[2] = z
+    while s.last > 0 && s.x[s.last.to_u64()] == 0.0 { s.last -= 1 }
+    for i in 0..s.last + TERMS + 1 {
+        let j = first - s.last + i
+        s.f[i.to_u64()] = if j < 0 { 0.0 } else { TWO_OVER_PI[j.to_u64()].to_f64() }
+    }
+    for i in 0..TERMS + 1 { s.convolve(i) }
+    let (n, a, b) = s.distil(e0 - 24 * (first + 1))
+    if x < 0.0 { (-n, -a, -b) } else { (n, a, b) }
+}
+
+priv fn Large.convolve(mut s: Large, i: i64) {
+    let sum = 0.0
+    for j in 0..s.last + 1 { sum += s.x[j.to_u64()] * s.f[(s.last + i - j).to_u64()] }
+    s.q[i.to_u64()] = sum
+}
+
+priv fn Large.distil(mut s: Large, shift: i64) -> (i64, f64, f64) {
+    let two24 = power_of_two(24)
+    let q0 = shift
+    let jz = TERMS
+    let z = 0.0
+    let n: i64 = 0
+    let flip: i64 = 0
+    loop {
+        z = s.q[jz.to_u64()]
+        for i in 0..jz.to_u64() {
+            let whole = (power_of_two(-24) * z).to_i64().to_f64()
+            s.iq[i] = (z - two24 * whole).to_i64()
+            z = s.q[jz.to_u64() - 1 - i] + whole
+        }
+        z = scale(z, q0)
+        z -= 8.0 * (z * 0.125).floor()
+        n = z.to_i64()
+        z -= n.to_f64()
+        let end = (jz - 1).to_u64()
+        flip = 0
+        if q0 > 0 {
+            let i = s.iq[end] >> (24 - q0)
+            n += i
+            s.iq[end] -= i << (24 - q0)
+            flip = s.iq[end] >> (23 - q0)
+        } else if q0 == 0 { flip = s.iq[end] >> 23 }
+        else if z >= 0.5 { flip = 2 }
+        if flip > 0 {
+            n += 1
+            let carry = s.negate(jz)
+            if q0 == 1 { s.iq[end] = s.iq[end] & 0x7fffff } else if q0 == 2 { s.iq[end] = s.iq[end] & 0x3fffff }
+            if flip == 2 {
+                z = 1.0 - z
+                if carry { z -= scale(1.0, q0) }
+            }
+        }
+        if z != 0.0 || s.any_below(jz) { break }
+        let more: i64 = 1
+        while s.iq[(TERMS - more).to_u64()] == 0 { more += 1 }
+        for i in jz + 1..jz + more + 1 {
+            s.f[(s.last + i).to_u64()] = TWO_OVER_PI[(s.first + i).to_u64()].to_f64()
+            s.convolve(i)
+        }
+        jz += more
+    }
+    if z == 0.0 {
+        jz -= 1
+        q0 -= 24
+        while s.iq[jz.to_u64()] == 0 {
+            jz -= 1
+            q0 -= 24
+        }
+    } else {
+        z = scale(z, -q0)
+        if z >= two24 {
+            let whole = (power_of_two(-24) * z).to_i64().to_f64()
+            s.iq[jz.to_u64()] = (z - two24 * whole).to_i64()
+            jz += 1
+            q0 += 24
+            s.iq[jz.to_u64()] = whole.to_i64()
+        } else { s.iq[jz.to_u64()] = z.to_i64() }
+    }
+    let (a, b) = s.assemble(jz, q0)
+    if flip == 0 { (n, a, b) } else { (n, -a, -b) }
+}
+
+/// Replaces the fraction by one less itself; true when any of it was set.
+priv fn Large.negate(mut s: Large, jz: i64) -> bool {
+    let carry = false
+    for i in 0..jz.to_u64() {
+        let j = s.iq[i]
+        if carry { s.iq[i] = 0xffffff - j }
+        else if j != 0 {
+            carry = true
+            s.iq[i] = 0x1000000 - j
+        }
+    }
+    carry
+}
+
+priv fn Large.any_below(s: Large, jz: i64) -> bool {
+    for i in TERMS..jz { if s.iq[i.to_u64()] != 0 { return true } }
+    false
+}
+
+/// The remaining pieces times pi/2, as a sum and what it left out.
+priv fn Large.assemble(mut s: Large, jz: i64, q0: i64) -> (f64, f64) {
+    let unit = scale(1.0, q0)
+    let end = jz.to_u64()
+    for k in 0..end + 1 {
+        let i = end - k
+        s.q[i] = unit * s.iq[i].to_f64()
+        unit *= power_of_two(-24)
+    }
+    let fq: [f64; 20] = [0.0; 20]
+    for k in 0..end + 1 {
+        let i = end - k
+        let sum = 0.0
+        for j in 0..std.num.min(TERMS.to_u64(), end - i) + 1 { sum += HALF_PI_PIECES[j] * s.q[i + j] }
+        fq[end - i] = sum
+    }
+    let whole = 0.0
+    for k in 0..end + 1 { whole += fq[end - k] }
+    let rest = fq[0] - whole
+    for i in 1..end + 1 { rest += fq[i] }
+    (whole, rest)
+}
+
+pub fn exp(x: f64) -> f64 {
+    let hx = size(x)
+    if hx >= 0x4086232b {
+        if x.is_nan() { return x }
+        if x > 709.782712893383973096 { return x * power_of_two(1023) }
+        if x < -745.13321910194110842 { return 0.0 }
+    }
+    if hx <= 0x3e300000 { return 1.0 + x }
+    let k: i64 = 0
+    if hx >= 0x3ff0a2b2 { k = (1.44269504088896338700e+00 * x + (if x < 0.0 { -0.5 } else { 0.5 })).to_i64() }
+    else if hx > 0x3fd62e42 { k = if x < 0.0 { -1 } else { 1 } }
+    let hi = x - k.to_f64() * 6.93147180369123816490e-01
+    let lo = k.to_f64() * 1.90821492927058770002e-10
+    let r = hi - lo
+    let c = r - r * r * tail_series(r * r)
+    let y = 1.0 + (r * c / (2.0 - c) - lo + hi)
+    if k == 0 { y } else { scale(y, k) }
+}
+
+priv fn tail_series(z: f64) -> f64 {
+    1.66666666666666019037e-01 + z * (-2.77777777770155933842e-03 + z * (6.61375632143793436117e-05
+        + z * (-1.65339022054652515390e-06 + z * 4.13813679705723846039e-08)))
+}
+
+pub fn ln(x: f64) -> f64 {
+    let bits = x.to_bits()
+    let k: i64 = 0
+    if bits << 1 == 0 { return -std.f64.INFINITY }
+    if bits >> 63 != 0 { return std.f64.NAN }
+    if bits < 0x0010_0000_0000_0000 {
+        k = -54
+        bits = (x * power_of_two(54)).to_bits()
+    } else if bits >= 0x7ff0_0000_0000_0000 { return x }
+    let hx = (bits >> 32).to_i64() + (0x3ff00000 - 0x3fe6a09e)
+    k += (hx >> 20) - 0x3ff
+    let word = (hx & 0x000fffff) + 0x3fe6a09e
+    let f = std.f64.from_bits((word.to_u64() << 32) | (bits & 0xffff_ffff)) - 1.0
+    if k == 0 && f == 0.0 { return 0.0 }
+    let hfsq = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01))
+    let t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)))
+    let r = t2 + t1
+    let dk = k.to_f64()
+    s * (hfsq + r) + dk * 1.90821492927058770002e-10 - hfsq + f + dk * 6.93147180369123816490e-01
+}
+
+priv const ATAN_HIGH: [f64; 4] =
+    [4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01, 1.57079632679489655800e+00]
+priv const ATAN_LOW: [f64; 4] =
+    [2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17, 6.12323399573676603587e-17]
+
+/// For `a >= 0`.
+priv fn atan(a: f64) -> f64 {
+    let ix = size(a)
+    if ix >= 0x44100000 { return if a.is_nan() { a } else { ATAN_HIGH[3] } }
+    if ix < 0x3e400000 { return a }
+    let x = a
+    let id: u64 = 0
+    let direct = ix < 0x3fdc0000
+    if !direct {
+        if ix < 0x3fe60000 { x = (2.0 * a - 1.0) / (2.0 + a) }
+        else if ix < 0x3ff30000 {
+            x = (a - 1.0) / (a + 1.0)
+            id = 1
+        } else if ix < 0x40038000 {
+            x = (a - 1.5) / (1.0 + 1.5 * a)
+            id = 2
+        } else {
+            x = -1.0 / a
+            id = 3
+        }
+    }
+    let z = x * x
+    let w = z * z
+    let s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02
+        + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))))
+    let s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02
+        + w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))))
+    if direct { return x - x * (s1 + s2) }
+    ATAN_HIGH[id] - (x * (s1 + s2) - ATAN_LOW[id] - x)
+}
+
+pub fn atan2(y: f64, x: f64) -> f64 {
+    let (pi, rest): (f64, f64) = (3.1415926535897931160E+00, 1.2246467991473531772E-16)
+    if x.is_nan() || y.is_nan() { return x + y }
+    let (left, down) = (x.to_bits() >> 63 != 0, y.to_bits() >> 63 != 0)
+    if y == 0.0 { return if left { if down { -pi } else { pi } } else { y } }
+    let (ix, iy) = (size(x), size(y))
+    let z = if x == 0.0 { pi / 2.0 }
+        else if ix == 0x7ff00000 && iy == 0x7ff00000 { return corner(left, down) }
+        else if ix != 0x7ff00000 && (ix + (64 << 20) < iy || iy == 0x7ff00000) { pi / 2.0 }
+        else if ix == 0x7ff00000 || (left && iy + (64 << 20) < ix) { 0.0 }
+        else { atan((y / x).abs()) }
+    let upright = x == 0.0 || (ix != 0x7ff00000 && (ix + (64 << 20) < iy || iy == 0x7ff00000))
+    if !left || upright { return if down { -z } else { z } }
+    if down { (z - rest) - pi } else { pi - (z - rest) }
+}
+
+priv fn corner(left: bool, down: bool) -> f64 {
+    let a: f64 = if left { 3.0 * 3.1415926535897931160E+00 / 4.0 } else { 3.1415926535897931160E+00 / 4.0 }
+    if down { -a } else { a }
+}
+
+/// 0 for a fraction, 1 for an odd whole number, 2 for an even one.
+priv fn parity(y: f64) -> i64 {
+    let a = y.abs()
+    if a.floor() != a { return 0 }
+    if a >= 9007199254740992.0 { return 2 }
+    2 - (a.to_i64() & 1)
+}
+
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 { return 1.0 }
+    if x.is_nan() || y.is_nan() { return x + y }
+    let (ix, iy) = (size(x), size(y))
+    let whole = if x.to_bits() >> 63 != 0 { parity(y) } else { 0 }
+    if !y.is_finite() {
+        if x == -1.0 { return 1.0 }
+        return if (ix >= 0x3ff00000) == (y > 0.0) { std.f64.INFINITY } else { 0.0 }
+    }
+    if y == 1.0 { return x }
+    if y == -1.0 { return 1.0 / x }
+    if y == 2.0 { return x * x }
+    if y == 0.5 && x.to_bits() >> 63 == 0 { return x.sqrt() }
+    let ax = x.abs()
+    if x == 0.0 || ax == 1.0 || !ax.is_finite() {
+        let z = if y < 0.0 { 1.0 / ax } else { ax }
+        if x == -1.0 && whole == 0 { return std.f64.NAN }
+        return if whole == 1 { -z } else { z }
+    }
+    if x < 0.0 && whole == 0 { return std.f64.NAN }
+    let sign = if whole == 1 { -1.0 } else { 1.0 }
+    let (huge, tiny) = (sign * std.f64.INFINITY, sign * 0.0)
+    if iy > 0x41e00000 {
+        if iy > 0x43f00000 { return if (ix <= 0x3fefffff) == (y < 0.0) { std.f64.INFINITY } else { 0.0 } }
+        if ix < 0x3fefffff { return if y < 0.0 { huge } else { tiny } }
+        if ix > 0x3ff00000 { return if y > 0.0 { huge } else { tiny } }
+    }
+    let (t1, t2) = if iy > 0x41e00000 { log2_near_one(ax) } else { log2(ax, ix) }
+    let y1 = coarse(y)
+    let p_l = (y - y1) * t1 + y * t2
+    let p_h = y1 * t1
+    let z = p_l + p_h
+    let j = high(z)
+    if j >= 0x40900000 {
+        if j != 0x40900000 || low(z) != 0 || p_l + 8.0085662595372944372e-017 > z - p_h { return huge }
+    } else if (j & 0x7fffffff) >= 0x4090cc00 {
+        if (j & 0xffff_ffff) != 0xc090cc00 || low(z) != 0 || p_l <= z - p_h { return tiny }
+    }
+    sign * exp2(p_h, p_l, j)
+}
+
+priv fn log2_near_one(ax: f64) -> (f64, f64) {
+    let t = ax - 1.0
+    let w = (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25))
+    let u = 1.44269502162933349609e+00 * t
+    let v = t * 1.92596299112661746887e-08 - w * 1.44269504088896338700e+00
+    let t1 = coarse(u + v)
+    (t1, v - (t1 - u))
+}
+
+priv fn log2(size_x: f64, high_x: i64) -> (f64, f64) {
+    let (ax, ix) = (size_x, high_x)
+    let n: i64 = 0
+    if ix < 0x00100000 {
+        ax *= 9007199254740992.0
+        n = -53
+        ix = high(ax)
+    }
+    n += (ix >> 20) - 0x3ff
+    let j = ix & 0x000fffff
+    ix = j | 0x3ff00000
+    let upper = j > 0x3988E && j < 0xBB67A
+    if j >= 0xBB67A {
+        n += 1
+        ix -= 0x00100000
+    }
+    ax = with_high(ax, ix)
+    let bp = if upper { 1.5 } else { 1.0 }
+    let u0 = ax - bp
+    let v0 = 1.0 / (ax + bp)
+    let ss = u0 * v0
+    let s_h = coarse(ss)
+    let t_h0 = with_high(0.0, ((ix >> 1) | 0x20000000) + 0x00080000 + (if upper { 0x40000 } else { 0 }))
+    let t_l0 = ax - (t_h0 - bp)
+    let s_l = v0 * ((u0 - s_h * t_h0) - s_h * t_l0)
+    let q2 = ss * ss
+    let r = q2 * q2 * (5.99999999999994648725e-01 + q2 * (4.28571428578550184252e-01 + q2 * (3.33333329818377432918e-01
+        + q2 * (2.72728123808534006489e-01 + q2 * (2.30660745775561754067e-01 + q2 * 2.06975017800338417784e-01)))))
+    r += s_l * (s_h + ss)
+    let s2 = s_h * s_h
+    let t_h = coarse(3.0 + s2 + r)
+    let t_l = r - ((t_h - 3.0) - s2)
+    let u = s_h * t_h
+    let v = s_l * t_h + t_l * ss
+    let p_h = coarse(u + v)
+    let p_l = v - (p_h - u)
+    let dp_h = if upper { 5.84962487220764160156e-01 } else { 0.0 }
+    let z_h = 9.61796700954437255859e-01 * p_h
+    let z_l = -7.02846165095275826516e-09 * p_h + p_l * 9.61796693925975554329e-01 + (if upper { 1.35003920212974897128e-08 } else { 0.0 })
+    let t = n.to_f64()
+    let t1 = coarse(((z_h + z_l) + dp_h) + t)
+    (t1, z_l - (((t1 - t) - dp_h) - z_h))
+}
+
+/// `2^(p_h + p_l)`, whose sum has the high word `j`.
+priv fn exp2(high_part: f64, p_l: f64, j: i64) -> f64 {
+    let p_h = high_part
+    let i = j & 0x7fffffff
+    let n: i64 = 0
+    if i > 0x3fe00000 {
+        let rounded = j + (0x00100000 >> ((i >> 20) - 0x3ff + 1))
+        let k = ((rounded & 0x7fffffff) >> 20) - 0x3ff
+        p_h -= with_high(0.0, rounded & ~(0x000fffff >> k) & 0xffff_ffff)
+        n = ((rounded & 0x000fffff) | 0x00100000) >> (20 - k)
+        if j < 0 { n = -n }
+    }
+    let t = coarse(p_l + p_h)
+    let u = t * 6.93147182464599609375e-01
+    let v = (p_l - (t - p_h)) * 6.93147180559945286227e-01 + t * -1.90465429995776804525e-09
+    let z = u + v
+    let w = v - (z - u)
+    let zz = z * z
+    let t1 = z - zz * tail_series(zz)
+    let r = (z * t1) / (t1 - 2.0) - (w + z * w)
+    scale(1.0 - (r - z), n)
+}

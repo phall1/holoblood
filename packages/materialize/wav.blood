@@ -1,0 +1,29 @@
+namespace materialize
+
+/// Encode normalized `audio` samples in [-1, 1] as little-endian mono PCM16.
+pub fn wav(outputs: engine.Table<Vec<f64>>, rate: u32) -> Vec<u8> fails { val.Fail } {
+    let audio = channel(outputs, "audio")?
+    if rate < 1 || rate > 2_147_483_647 { fail refused("invalid WAV sample rate") }
+    if audio.len() > 2_147_483_629 { fail refused("audio exceeds RIFF size limit") }
+    let size = (audio.len() * 2).to_u32()
+    let out = std.bytes.Bytes.with_capacity(44 + audio.len() * 2)
+    out.push_str("RIFF")
+    out.push_u32_le(36 + size)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1) // PCM
+    out.push_u16_le(1) // mono
+    out.push_u32_le(rate)
+    out.push_u32_le(rate * 2)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(size)
+    for sample in audio {
+        if !(sample >= -1.0 && sample <= 1.0) { fail refused("audio samples must be finite and in [-1, 1]") }
+        // Positive full scale saturates at 32767.
+        let level = std.num.min((sample * 32768.0).round().to_i64(), 32767)
+        out.push_u16_le((level & 0xffff).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

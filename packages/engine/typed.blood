@@ -1,0 +1,77 @@
+/// JSON values read as fields of a known type, refused in serde's words.
+namespace engine
+
+/// `invalid type: string "x", expected f64`.
+pub fn misfit(v: val.Value, expected: str) -> val.Fail { val.Fail { message: "invalid type: ${described(v)}, expected $expected" } }
+
+priv fn described(v: val.Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Uint(_) | .Int(_) => "integer `${v.encode()}`"
+        .Float(_) | .Single(_) => "floating point `${v.encode()}`"
+        .Str(s) => "string ${quoted(s)}"
+        .List(_) => "sequence"
+        .Object(_) => "map"
+    }
+}
+
+pub fn unknown_field(key: str, known: [str]) -> val.Fail {
+    let names = [ "`$k`" for k in known ]
+    let choice = if names.len() == 1 { names[0].clone() } else if names.len() == 2 { "${names[0]} or ${names[1]}" } else { "one of ${std.text.join(names, ", ")}" }
+    val.Fail { message: "unknown field `$key`, expected $choice" }
+}
+
+pub fn need_field<T>(move v: Option<T>, name: str) -> T fails { val.Fail } {
+    match move v { .Some(x) => x, .None => fail val.Fail { message: "missing field `$name`" } }
+}
+
+pub fn read_str(v: val.Value) -> str fails { val.Fail } {
+    match v { .Str(s) => s.clone(), _ => fail misfit(v, "a string") }
+}
+
+pub fn read_bool(v: val.Value) -> bool fails { val.Fail } {
+    match v { .Bool(b) => b, _ => fail misfit(v, "a boolean") }
+}
+
+pub fn read_f64(v: val.Value) -> f64 fails { val.Fail } {
+    match v.as_f64() { .Some(x) => x, .None => fail misfit(v, "f64") }
+}
+
+/// A whole number of the Rust type `kind`, whose largest value is `max`.
+pub fn read_whole(v: val.Value, kind: str, max: u64) -> u64 fails { val.Fail } {
+    match v {
+        .Uint(n) => if n <= max { n } else { fail val.Fail { message: "invalid value: integer `$n`, expected $kind" } }
+        .Int(n) => fail val.Fail { message: "invalid value: integer `$n`, expected $kind" }
+        _ => fail misfit(v, kind)
+    }
+}
+
+pub fn read_list(v: val.Value) -> [val.Value] fails { val.Fail } {
+    match v { .List(items) => items.view_of(), _ => fail misfit(v, "a sequence") }
+}
+
+pub fn read_map(v: val.Value) -> view val.Fields fails { val.Fail } {
+    match v { .Object(f) => f, _ => fail misfit(v, "a map") }
+}
+
+pub fn read_strs(v: val.Value) -> Vec<str> fails { val.Fail } {
+    let out: Vec<str> = []
+    for item in read_list(v)? { out.push(read_str(item)?) }
+    out
+}
+
+pub fn read_f64s(v: val.Value) -> Vec<f64> fails { val.Fail } {
+    let items = read_list(v)?
+    let out = Vec.with_capacity<f64>(items.len())
+    for item in items { out.push(read_f64(item)?) }
+    out
+}
+
+
+pub fn read_inputs(v: val.Value) -> Table<f64> fails { val.Fail } {
+    let inputs: Table<f64> = Table {}
+    let f = read_map(v)?
+    for i in 0..f.len() { let _ = inputs.put(f.keys[i].clone(), read_f64(f.items[i])?) }
+    inputs
+}
