@@ -1,0 +1,49 @@
+/// Particle clouds: one GPU invocation writes one triangle, from the timeline alone.
+namespace gpu
+
+const MAX_CLOUDS: u64 = 64
+const MAX_PARTICLES: u32 = 131_072
+const CLOUD_BYTES: u64 = 128
+const VERTEX_BYTES: u64 = 28
+
+priv fn open_simulation(mut bag: Bag, d: Device) -> Obj needs { Metal } fails { val.Fail } {
+    let scratch = Bag {}
+    defer drop_all(mut scratch)
+    let error: Option<Obj> = .None
+    let state = Metal.compute_pipeline(d.gpu, hold(mut scratch, Metal.function(d.library, string_of("simulate")?), "simulate")?, mut error)
+    if state.is_none() { fail metal_failure("create pipeline simulate", error) }
+    hold(mut bag, state, "pipeline")?
+}
+
+/// Lays the clouds end to end, whatever ranges they came with.
+priv fn batch_clouds(clouds: Vec<scene.Cloud>) -> Vec<scene.Cloud> {
+    let out: Vec<scene.Cloud> = []
+    let total: u32 = 0
+    for c in clouds {
+        if out.len() == MAX_CLOUDS || total == MAX_PARTICLES { break }
+        let end = total + std.num.min(c.end, MAX_PARTICLES - total)
+        out.push(scene.Cloud { start: total, end, ..c })
+        total = end
+    }
+    out
+}
+
+/// Encodes the simulation. Returns how many vertices it writes to `output`.
+priv fn simulate(mut p: Painter, commands: Obj, batch: Vec<scene.Cloud>) -> u64 needs { Metal } fails { val.Fail } {
+    if batch.is_empty() { return 0 }
+    let total = batch[batch.len() - 1].end.to_u64()
+    if total == 0 { return 0 }
+    if p.simulation.is_none() { p.simulation = .Some(open_simulation(mut p.bag, p.device)?) }
+    let params = reserve(mut p.clouds, p.device.gpu, batch.len() * CLOUD_BYTES)?
+    let output = reserve(mut p.particles, p.device.gpu, total * 3 * VERTEX_BYTES)?
+    let _ = Metal.write_clouds(memory_of(params)?, batch, batch.len() * CLOUD_BYTES)
+    let count: [u32; 1] = [batch.len().to_u32()]
+    let e = need_object(Metal.compute_encoder(commands), "compute encoder")?
+    Metal.use_compute(e, need_object(p.simulation, "simulation")?)
+    Metal.use_buffer(e, params, 0, 0)
+    Metal.use_buffer(e, output, 0, 1)
+    Metal.use_u32(e, count, 4, 2)
+    Metal.dispatch(e, Extent { x: (total + 63) / 64, y: 1, z: 1 }, Extent { x: 64, y: 1, z: 1 })
+    Metal.end(e)
+    total * 3
+}

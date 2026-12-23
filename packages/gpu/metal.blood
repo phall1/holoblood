@@ -1,0 +1,267 @@
+/// The Metal calls this package makes, and who owns what they return.
+///
+/// `new*` hands over a reference: it goes into a `Bag`, which gives them all back at once.
+/// Everything else Metal returns is autoreleased and lives until the pool around the frame pops.
+namespace gpu
+
+/// An Objective-C object. Copying the handle does not retain it.
+@derive(Copy) @repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@derive(Copy) @repr(transparent)
+pub struct Class { priv raw: u64 }
+
+/// The CPU's address of a buffer.
+@derive(Copy) @repr(transparent)
+pub struct Addr { priv raw: u64 }
+
+@derive(Copy) @repr(transparent)
+pub struct Pool { priv raw: u64 }
+
+@derive(Copy) @repr(C)
+pub struct Clear { r: f64, g: f64, b: f64, a: f64 }
+
+/// `MTLSize`, and `MTLOrigin`.
+@derive(Copy) @repr(C)
+pub struct Extent { x: u64, y: u64, z: u64 }
+
+@derive(Copy) @repr(C)
+pub struct Region { at: Extent, size: Extent }
+
+@derive(Copy) @repr(C)
+pub struct Range { start: u64, count: u64 }
+
+const RGBA8_SRGB: u64 = 71
+const RGBA16F: u64 = 115
+const R32U: u64 = 53
+const DEPTH32F: u64 = 252
+const TEXTURE_2D: u64 = 2
+const TEXTURE_2D_MULTISAMPLE: u64 = 4
+const USE_READ: u64 = 1
+const USE_TARGET: u64 = 4
+const MANAGED: u64 = 1
+const PRIVATE: u64 = 2
+const TRIANGLES: u64 = 3
+
+pub extern service Metal {
+    fn device() -> Option<Obj> = "MTLCreateSystemDefaultDevice"
+    fn pool_push() -> Pool = "objc_autoreleasePoolPush"
+    fn pool_pop(p: Pool) = "objc_autoreleasePoolPop"
+    fn release(o: Obj) = "objc_release"
+    fn autorelease(o: Obj) -> Option<Obj> = "objc_autorelease"
+    fn write_vertices(to: Addr, @ptr from: [scene.Vertex], n: u64) -> Addr = "memcpy"
+    fn write_clouds(to: Addr, @ptr from: [scene.Cloud], n: u64) -> Addr = "memcpy"
+    fn read_bytes(@ptr mut to: [u8], from: Addr, n: u64) -> Addr = "memcpy"
+
+    @objc_class("NSString") fn string() -> Class
+    @objc_class("MTLRenderPipelineDescriptor") fn pipeline_desc() -> Class
+    @objc_class("MTLTextureDescriptor") fn texture_desc() -> Class
+    @objc_class("MTLRenderPassDescriptor") fn pass_desc() -> Class
+    @objc_class("MTLDepthStencilDescriptor") fn depth_desc() -> Class
+    @objc_class("MTLSamplerDescriptor") fn sampler_desc() -> Class
+    @objc("new") fn make(c: Class) -> Option<Obj>
+    @objc("stringWithUTF8String:") fn text(c: Class, s: std.ffi.CStr) -> Option<Obj>
+    @objc("UTF8String") fn utf8(s: Obj) -> Option<str>
+    @objc("localizedDescription") fn describe(e: Obj) -> Option<Obj>
+
+    @objc("newCommandQueue") fn queue(d: Obj) -> Option<Obj>
+    @objc("newLibraryWithSource:options:error:") fn library(d: Obj, src: Obj, options: Option<Obj>, mut error: Option<Obj>) -> Option<Obj>
+    @objc("newFunctionWithName:") fn function(l: Obj, name: Obj) -> Option<Obj>
+    @objc("newRenderPipelineStateWithDescriptor:error:") fn pipeline(d: Obj, p: Obj, mut error: Option<Obj>) -> Option<Obj>
+    @objc("newComputePipelineStateWithFunction:error:") fn compute_pipeline(d: Obj, f: Obj, mut error: Option<Obj>) -> Option<Obj>
+    @objc("newDepthStencilStateWithDescriptor:") fn depth_state(d: Obj, p: Obj) -> Option<Obj>
+    @objc("newSamplerStateWithDescriptor:") fn sampler(d: Obj, p: Obj) -> Option<Obj>
+    @objc("newTextureWithDescriptor:") fn texture(d: Obj, t: Obj) -> Option<Obj>
+    @objc("newTextureViewWithPixelFormat:textureType:levels:slices:") fn texture_view(t: Obj, format: u64, kind: u64, move levels: Range, move slices: Range) -> Option<Obj>
+    @objc("newBufferWithLength:options:") fn buffer(d: Obj, n: u64, options: u64) -> Option<Obj>
+    @objc("contents") fn contents(b: Obj) -> Option<Addr>
+    @objc("length") fn length(b: Obj) -> u64
+    @objc("currentAllocatedSize") fn allocated(d: Obj) -> u64
+
+    @objc("setVertexFunction:") fn set_vertex(p: Obj, f: Obj)
+    @objc("setFragmentFunction:") fn set_fragment(p: Obj, f: Obj)
+    @objc("setDepthAttachmentPixelFormat:") fn set_depth_format(p: Obj, f: u64)
+    @objc("setRasterSampleCount:") fn set_raster_samples(p: Obj, n: u64)
+    @objc("colorAttachments") fn colors(p: Obj) -> Option<Obj>
+    @objc("depthAttachment") fn depth(p: Obj) -> Option<Obj>
+    @objc("objectAtIndexedSubscript:") fn at(p: Obj, i: u64) -> Option<Obj>
+    @objc("setPixelFormat:") fn set_format(p: Obj, f: u64)
+    @objc("setBlendingEnabled:") fn set_blend(p: Obj, on: bool)
+    @objc("setSourceRGBBlendFactor:") fn set_blend_source(p: Obj, f: u64)
+    @objc("setDestinationRGBBlendFactor:") fn set_blend_under(p: Obj, f: u64)
+    @objc("setSourceAlphaBlendFactor:") fn set_blend_source_alpha(p: Obj, f: u64)
+    @objc("setDestinationAlphaBlendFactor:") fn set_blend_under_alpha(p: Obj, f: u64)
+    @objc("setDepthCompareFunction:") fn set_compare(p: Obj, f: u64)
+    @objc("setDepthWriteEnabled:") fn set_depth_write(p: Obj, on: bool)
+    @objc("setMinFilter:") fn set_min_filter(s: Obj, f: u64)
+    @objc("setMagFilter:") fn set_mag_filter(s: Obj, f: u64)
+    @objc("setMipFilter:") fn set_mip_filter(s: Obj, f: u64)
+    @objc("setSAddressMode:") fn set_wrap_x(s: Obj, m: u64)
+    @objc("setMaxAnisotropy:") fn set_anisotropy(s: Obj, n: u64)
+    @objc("setTextureType:") fn set_kind(t: Obj, n: u64)
+    @objc("setWidth:") fn set_width(t: Obj, n: u64)
+    @objc("setHeight:") fn set_height(t: Obj, n: u64)
+    @objc("setMipmapLevelCount:") fn set_levels(t: Obj, n: u64)
+    @objc("setSampleCount:") fn set_samples(t: Obj, n: u64)
+    @objc("setUsage:") fn set_usage(t: Obj, n: u64)
+    @objc("setStorageMode:") fn set_storage(t: Obj, n: u64)
+    @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn upload_bytes(t: Obj, r: Region, level: u64, @ptr from: [u8], row: u64)
+    @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn upload_counts(t: Obj, r: Region, level: u64, @ptr from: [u32], row: u64)
+
+    @objc("setTexture:") fn set_texture(a: Obj, t: Obj)
+    @objc("setResolveTexture:") fn set_resolve(a: Obj, t: Obj)
+    @objc("setLoadAction:") fn set_load(a: Obj, n: u64)
+    @objc("setStoreAction:") fn set_store(a: Obj, n: u64)
+    @objc("setClearColor:") fn set_clear(a: Obj, move c: Clear)
+    @objc("setClearDepth:") fn set_clear_depth(a: Obj, c: f64)
+
+    @objc("commandBuffer") fn commands(q: Obj) -> Option<Obj>
+    @objc("renderCommandEncoderWithDescriptor:") fn render_encoder(c: Obj, p: Obj) -> Option<Obj>
+    @objc("computeCommandEncoder") fn compute_encoder(c: Obj) -> Option<Obj>
+    @objc("blitCommandEncoder") fn blit_encoder(c: Obj) -> Option<Obj>
+    @objc("setRenderPipelineState:") fn use_pipeline(e: Obj, p: Obj)
+    @objc("setComputePipelineState:") fn use_compute(e: Obj, p: Obj)
+    @objc("setDepthStencilState:") fn use_depth(e: Obj, p: Obj)
+    @objc("setVertexBuffer:offset:atIndex:") fn use_vertices(e: Obj, b: Obj, offset: u64, i: u64)
+    @objc("setBuffer:offset:atIndex:") fn use_buffer(e: Obj, b: Obj, offset: u64, i: u64)
+    @objc("setBytes:length:atIndex:") fn use_u32(e: Obj, @ptr from: [u32], n: u64, i: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn use_rows(e: Obj, @ptr from: [[f32; 4]], n: u64, i: u64)
+    @objc("setFragmentTexture:atIndex:") fn use_texture(e: Obj, t: Obj, i: u64)
+    @objc("setFragmentSamplerState:atIndex:") fn use_sampler(e: Obj, s: Obj, i: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:") fn draw(e: Obj, kind: u64, start: u64, n: u64)
+    @objc("dispatchThreadgroups:threadsPerThreadgroup:") fn dispatch(e: Obj, groups: Extent, each: Extent)
+    @objc("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:")
+    fn copy_out(e: Obj, t: Obj, slice: u64, level: u64, at: Extent, size: Extent, to: Obj, offset: u64, row: u64, all: u64)
+    @objc("endEncoding") fn end(e: Obj)
+    @objc("commit") fn commit(c: Obj)
+    @objc("waitUntilCompleted") fn wait(c: Obj)
+    @objc("status") fn status(c: Obj) -> u64
+    @objc("error") fn error_of(c: Obj) -> Option<Obj>
+}
+
+/// Owned references, released together.
+pub struct Bag { priv held: Vec<Obj> = [] }
+
+/// Takes over a `new*` result.
+priv fn hold(mut b: Bag, o: Option<Obj>, what: str) -> Obj fails { val.Fail } {
+    let got = need_object(o, what)?
+    b.held.push(got)
+    got
+}
+
+priv fn drop_all(mut b: Bag) needs { Metal } {
+    for o in b.held { Metal.release(o) }
+    b.held.clear()
+}
+
+priv fn need_object(o: Option<Obj>, what: str) -> Obj fails { val.Fail } {
+    match o { .Some(v) => v, .None => fail val.Fail { message: "Metal gave no $what" } }
+}
+
+/// A new descriptor, freed with the pool.
+priv fn fresh(c: Class, what: str) -> Obj needs { Metal } fails { val.Fail } {
+    need_object(Metal.autorelease(need_object(Metal.make(c), what)?), what)?
+}
+
+priv fn string_of(s: str) -> Obj needs { Metal } fails { val.Fail } {
+    provide { std.mem.Arena } {
+        let c = try { std.ffi.CStr.from_str(s)? } catch { std.Malformed { .. } => fail val.Fail { message: "text holds a NUL" } }
+        need_object(Metal.text(Metal.string(), c), "string")?
+    }
+}
+
+/// `what: Metal's own words`.
+priv fn metal_failure(what: str, error: Option<Obj>) -> val.Fail needs { Metal } {
+    let said: Option<str> = match error {
+        .Some(e) => match Metal.describe(e) { .Some(s) => Metal.utf8(s), .None => .None }
+        .None => .None
+    }
+    val.Fail { message: "$what: ${said ?? "no reason given"}" }
+}
+
+/// Compiles a shader library. A mistake in the source fails with the compiler's report.
+priv fn compile(mut b: Bag, device: Obj, source: str) -> Obj needs { Metal } fails { val.Fail } {
+    let error: Option<Obj> = .None
+    let library = Metal.library(device, string_of(source)?, .None, mut error)
+    if library.is_none() { fail metal_failure("compile shaders", error) }
+    hold(mut b, library, "library")?
+}
+
+/// What a render pipeline draws into, and how.
+@derive(Copy)
+priv struct Shape { format: u64, samples: u64 = 1, depth: bool = false, blend: bool = false }
+
+priv fn render_pipeline(mut b: Bag, device: Obj, library: Obj, vertex: str, fragment: str, shape: Shape) -> Obj needs { Metal } fails { val.Fail } {
+    let p = fresh(Metal.pipeline_desc(), "pipeline descriptor")?
+    let functions = Bag {}
+    defer drop_all(mut functions)
+    Metal.set_vertex(p, hold(mut functions, Metal.function(library, string_of(vertex)?), vertex)?)
+    Metal.set_fragment(p, hold(mut functions, Metal.function(library, string_of(fragment)?), fragment)?)
+    Metal.set_raster_samples(p, shape.samples)
+    if shape.depth { Metal.set_depth_format(p, DEPTH32F) }
+    let c = need_object(Metal.at(need_object(Metal.colors(p), "color attachments")?, 0), "color attachment")?
+    Metal.set_format(c, shape.format)
+    if shape.blend {
+        // Straight alpha over: rgb by source alpha, alpha accumulating.
+        Metal.set_blend(c, true)
+        Metal.set_blend_source(c, 4)
+        Metal.set_blend_under(c, 5)
+        Metal.set_blend_source_alpha(c, 1)
+        Metal.set_blend_under_alpha(c, 5)
+    }
+    let error: Option<Obj> = .None
+    let state = Metal.pipeline(device, p, mut error)
+    if state.is_none() { fail metal_failure("create pipeline $fragment", error) }
+    hold(mut b, state, "pipeline")?
+}
+
+@derive(Copy)
+priv struct Picture { width: u64, height: u64, format: u64, usage: u64, storage: u64 = PRIVATE, samples: u64 = 1, levels: u64 = 1 }
+
+priv fn new_texture(mut b: Bag, device: Obj, p: Picture) -> Obj needs { Metal } fails { val.Fail } {
+    let t = fresh(Metal.texture_desc(), "texture descriptor")?
+    Metal.set_kind(t, if p.samples > 1 { TEXTURE_2D_MULTISAMPLE } else { TEXTURE_2D })
+    Metal.set_format(t, p.format)
+    Metal.set_width(t, p.width)
+    Metal.set_height(t, p.height)
+    Metal.set_levels(t, p.levels)
+    Metal.set_samples(t, p.samples)
+    Metal.set_usage(t, p.usage)
+    Metal.set_storage(t, p.storage)
+    hold(mut b, Metal.texture(device, t), "texture")?
+}
+
+/// A pass that replaces every texel of `target` with a full-screen draw.
+priv fn screen_pass(commands: Obj, target: Obj) -> Obj needs { Metal } fails { val.Fail } {
+    let p = fresh(Metal.pass_desc(), "pass descriptor")?
+    let c = need_object(Metal.at(need_object(Metal.colors(p), "color attachments")?, 0), "color attachment")?
+    Metal.set_texture(c, target)
+    Metal.set_load(c, 0)
+    Metal.set_store(c, 1)
+    need_object(Metal.render_encoder(commands, p), "render encoder")?
+}
+
+/// Runs the commands and waits for them.
+priv fn finish(commands: Obj) needs { Metal } fails { val.Fail } {
+    Metal.commit(commands)
+    Metal.wait(commands)
+    if Metal.status(commands) != 4 { fail metal_failure("run GPU commands", Metal.error_of(commands)) }
+}
+
+/// Shared memory the CPU rewrites each frame, grown in powers of two and never shrunk.
+priv struct Scratch { bag: Bag = Bag {}, buffer: Option<Obj> = .None }
+
+priv fn reserve(mut s: Scratch, device: Obj, bytes: u64) -> Obj needs { Metal } fails { val.Fail } {
+    if s.buffer is .Some(b) { if Metal.length(b) >= bytes { return b } }
+    drop_all(mut s.bag)
+    s.buffer = .None
+    let size: u64 = 256
+    while size < bytes { size *= 2 }
+    let b = hold(mut s.bag, Metal.buffer(device, std.num.min(size, MAX_BUFFER), 0), "buffer")?
+    s.buffer = .Some(b)
+    b
+}
+
+priv fn memory_of(b: Obj) -> Addr needs { Metal } fails { val.Fail } {
+    match Metal.contents(b) { .Some(a) => a, .None => fail val.Fail { message: "GPU buffer has no memory" } }
+}
