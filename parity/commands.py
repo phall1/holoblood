@@ -4,6 +4,7 @@ compares output, errors, exit codes and the session files they leave.
 
     parity/commands.py REFERENCE CANDIDATE [GROUP..]
 """
+import frames
 import base64, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -88,6 +89,12 @@ def groups():
             step("run", "--stream", stdin='{"steps":[{"op":"view","input":"atlas"}]}\n{"steps":[{"op":"timeline","input":{"time":1}}]}\n{\n{"steps":[{"op":"timeline","input":{"time":2}}]}'), step("export"),
             step("run", "--maritime", str(HERE / "maritime/data"), stdin='{"dry_run":true,"steps":[{"op":"query","input":{"kind":"node","limit":2}}]}'), step("run", "--maritime", "nowhere", stdin='{"steps":[]}'), step("run", "nofile.json"),
         ],
+        "frames": [
+            step("open"), step("frames", "seq", "--times", "0,-1.5,3", "--width", "64", "--height", "40", "--clean"), step("frames", "seq", "--times", "0"),
+            step("frames", "a", "--times", "1e14"), step("frames", "b", "--times", "0", "--width", "0"), step("frames", "c", "--times", ",".join(["0"] * 40), "--width", "4096", "--height", "4096"),
+            step("frames", "no/where", "--times", "0", "--width", "8", "--height", "8"), step("frames", "d"), step("describe", "nope"), step("describe", "script"),
+            step("describe", "entity"), step("describe", "observe"), step("search", "Skyline"), step("search", "zzzz"), step("search", "TERRAIN import"),
+        ],
         "bindings": [
             step("open"), step("script", str(HERE / "demo/charts.js")), step("export"), step("script", str(HERE / "demo/charts.js")), step("export"),
             *[step("script", stdin=code) for code in [
@@ -123,7 +130,7 @@ def files(root):
     out = {}
     for path in sorted(pathlib.Path(root).rglob("*")):
         if path.is_file():
-            out[str(path.relative_to(root))] = plain_grid(path.read_bytes())
+            out[str(path.relative_to(root))] = frames.pixels(path) if path.suffix == ".png" else plain_grid(path.read_bytes())
     return out
 
 

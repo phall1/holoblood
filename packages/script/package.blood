@@ -16,6 +16,7 @@ Package {
         Dep { name: "world" }
     ]
     caps: [.Clock]
+    test_caps: [.Clock, .Fs]
     /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
     ffi: Ffi { symbols: ["sin", "cos", "__sincos_stret", "__sincosf_stret", "atan2", "cbrt"] }
 }

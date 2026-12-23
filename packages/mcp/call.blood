@@ -20,7 +20,7 @@ priv enum Call {
     Guide
     Script { code: str, dry_run: bool }
     Read
-    Run { plan: val.Value }
+    Run { plan: operations.Plan }
     Inspect { frame: Frame }
     Query { filter: val.Value }
     Diff { key: str }
@@ -44,7 +44,7 @@ priv fn parse_call(params: val.Value) -> Call fails { val.Fail } {
         "guide" => { no_members(args)?; .Guide }
         "read" => { no_members(args)?; .Read }
         "script" => parse_script(args)?
-        "run" => .Run { plan: only(args, "plan")? }
+        "run" => .Run { plan: operations.Plan.from_value(only(args, "plan")?)? }
         "inspect" => .Inspect { frame: parse_frame(args)? }
         "preview" => .Preview { frame: parse_frame(args)? }
         "query" => .Query { filter: parse_filter(args)? }
@@ -168,8 +168,12 @@ priv fn invoke(s: store.Store, session: str, call: Call, id: val.Value) -> val.V
             let w = s.restore(session, key)?
             text(val.object([("restored", val.str(key)), ("revision", .Uint(w.revision))]))
         }
+        .Run { plan } => try {
+            text(operations.run_checked(s, session, plan, MAX_LINE, { receipt =>
+                if encoded(reply_to(id, text(receipt))) < MAX_LINE { .None } else { .Some("encoded run response exceeds 1 MiB") }
+            })?)
+        } catch { e => fail val.fail_with(e.message) }
         _ => {
-            let _ = id
             fail val.Fail { message: "not available yet" }
         }
     }
@@ -179,6 +183,8 @@ pub fn Frame.check(f: Frame) fails { val.Fail } {
     let ok = f.width >= 1 && f.width <= MAX_SIDE && f.height >= 1 && f.height <= MAX_SIDE
     val.ensure(ok, "Frame dimensions must be between 1 and $MAX_SIDE")?
 }
+
+priv fn encoded(v: val.Value) -> u64 { v.encode().len() }
 
 priv fn text(v: val.Value) -> val.Value { val.object([("content", val.Value.List([text_part(v.encode())]))]) }
 

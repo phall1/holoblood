@@ -1,0 +1,13 @@
+vm_heap_point_slot: measure the heap only when the meter says a measurement is due.
+It walked the whole heap for every parsed host reply, which also kept resetting the meter so nothing was ever collected.
+
+--- a/src/vm.blood
++++ b/src/vm.blood
+@@ -3969,6 +3969,7 @@
+ priv fn vm_heap_point_slot(mut vm: Vm, val: Slot) -> bool {
+     if !vm.limits.has_max_heap_bytes { return true }
+     if vm.has_fatal { return false }
++    if !gc_meter_needs_measure(vm.meter, vm.heap.objs.len(), vm.strs.entries.len()) { return true }
+     let mark: u64 = vm.stack.len()
+     vm.stack.push(val)
+     let ok: bool = vm_check_heap_limit(mut vm)

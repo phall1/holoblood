@@ -122,7 +122,7 @@ pub enum Cmd {
     Locate { @cli.Command(positional: true) id: u32 }
     @cli.Command(help: "Render timestamped PNGs from one session revision on one GPU device")
     Frames {
-        @cli.Command(positional: true, help: "Must not exist. The manifest is written last") directory: str
+        @cli.Command(positional: true, help: "Must not exist. The manifest is written last", require: "times") directory: str
         @cli.Command(help: "Comma-separated times in seconds, in output order", delimiter: ",", allow_hyphen_values: true) times: Vec<f64>
         width: u32 = 1600
         height: u32 = 900
