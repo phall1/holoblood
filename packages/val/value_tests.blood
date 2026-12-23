@@ -67,3 +67,10 @@ test "a repeated key is refused where a reader would lose it" {
         assert (try parse(b.0)).ok().is_some() || b.0.contains("\"b\"}")
     }
 }
+
+test "vast exponents stop at the digit that passes 32 bits" {
+    assert (try parse("[1.1e3009984106024565778]")).is_err()
+    let message = try { let _ = parse("[1.1e3009984106024565778]")?; "" } catch { Fail { message } => message }
+    assert message == "number out of range at line 1 column 15"
+    assert parse("[0e99999999999,1e-99999999999,-0.0e2147483648]")?.encode() == "[0.0,0.0,-0.0]"
+}
