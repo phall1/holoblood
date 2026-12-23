@@ -129,17 +129,8 @@ pub fn read_u64(f: val.Fields, key: str, fallback: u64) -> u64 fails { val.Fail 
 
 /// Exactly three numbers.
 pub fn triple_of(v: val.Value) -> [f32; 3] fails { val.Fail } {
-    match v {
-        .List(items) => {
-            if items.len() != 3 { fail val.Fail { message: "invalid length ${items.len()}, expected an array of length 3" } }
-            let out: [f32; 3] = [0.0, 0.0, 0.0]
-            for i in 0..3u64 {
-                match items[i].as_f64() { .Some(x) => { out[i] = x.to_f32() }, .None => fail wrong_type(items[i], "f32") }
-            }
-            out
-        }
-        _ => fail wrong_type(v, "an array of length 3")
-    }
+    let p = f32s_from(v, 3)?
+    [p[0], p[1], p[2]]
 }
 
 pub fn read_triple(f: val.Fields, key: str, fallback: [f32; 3]) -> [f32; 3] fails { val.Fail } {
