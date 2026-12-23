@@ -226,7 +226,7 @@ priv fn checksum(e: world.Entity) -> str {
 
 priv fn hex16(n: u64) -> str {
     let s = ""
-    for i in 0..16u64 { s.push_byte(std.enc.hex_digit_lower((n >> (60 - 4 * i)) & 15)) }
+    for i in 0..16u64 { s.push_byte(std.enc.hex_digit_lower((n >> (60 - 4 * i)) & 15) & 127) }
     s
 }
 

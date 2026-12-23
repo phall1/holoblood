@@ -1,0 +1,54 @@
+namespace compare
+
+const SAMPLE: str = "vision/examples/aral/result"
+
+priv fn sample() -> val.Value needs { std.sys.Fs } fails { val.Fail } {
+    let text = read("$SAMPLE/report.json", REPORT_BYTES)?
+    val.parse_unique(text.view_range(0, text.len()))?
+}
+
+priv fn said(move r: Result<str, val.Fail>) -> str { match move r { .Ok(_) => "accepted", .Err(e) => e.message.clone() } }
+
+/// `report` with one member of one of its objects replaced.
+priv fn with(report: val.Value, outer: str, key: str, move v: val.Value) -> val.Value {
+    let part = member(report, outer)
+    part.set(key, move v)
+    let next = report.clone()
+    next.set(outer, move part)
+    next
+}
+
+test "mismatched products and statistics are refused" {
+    provide { std.sys.SystemFs } {
+        let report = sample()?
+        let size = validate(report)?
+        assert size == (720, 720)
+        assert image(SAMPLE, "classes", size, report)?.starts_with("iVBOR")
+        assert said(try image(SAMPLE, "classes", size, with(report, "change", "strong_pixels", val.uint(0)))) == "incorrect strong count"
+        let swapped = with(report, "products", "before.png", inner(report, "products", "after.png"))
+        assert said(try image(SAMPLE, "before", size, swapped)) == "digest mismatch for before.png"
+        assert said(try image(SAMPLE, "classes", (720, 721), report)) == "expected a static registered PNG at (720, 721)"
+        let refused = try { let _ = validate(with(report, "registration", "median_error_px", .Null))?; "" } catch { val.Fail { message } => message }
+        assert refused == "invalid registration error"
+    }
+}
+
+/// A 2 by 2 grey image holding 1, 2, 3, 4, its second row filtered as `filter` says.
+priv fn tiny(filter: u8, second: [u8; 2]) -> Png {
+    let raw: [u8; 6] = [0, 1, 2, filter, second[0], second[1]]
+    Png { head: Header { width: 2, height: 2, depth: 8, color: .Grayscale }, data: std.compress.deflate.deflate_zlib(raw) }
+}
+
+test "every row filter is undone" {
+    let want: Vec<u8> = [1, 2, 3, 4]
+    assert pixels(tiny(0, [3, 4]))? == want && pixels(tiny(1, [3, 1]))? == want && pixels(tiny(2, [2, 2]))? == want
+    assert pixels(tiny(3, [3, 2]))? == want && pixels(tiny(4, [2, 1]))? == want
+    let refused = try { let _ = pixels(tiny(5, [0, 0]))?; "" } catch { val.Fail { message } => message }
+    assert refused == "Unknown filter method 5."
+}
+
+test "the page parts match their sources" {
+    provide { std.sys.SystemFs } {
+        assert std.sys.Fs.read_text("compare/page.html")? == PAGE && std.sys.Fs.read_text("compare/review.js")? == REVIEW
+    }
+}

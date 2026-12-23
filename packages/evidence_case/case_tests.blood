@@ -36,7 +36,7 @@ priv fn edited(w: world.World, id: str, from: str, to: str) -> world.World fails
 }
 
 /// What a removal leaves behind: no entity, no links to it and no edges.
-priv fn forget(mut w: world.World, id: str) fails { val.Fail } {
+priv fn forget(mut w: world.World, id: str) {
     let _ = w.entities.remove(id)
     let e = entity(w, "h1")
     e.links = [l.clone() for l in e.links if l != id]
@@ -86,7 +86,7 @@ test "checksums ignore key order" {
 test "a removed target keeps its citation" {
     provide { real.Libm } {
         let w = started("claim")?
-        forget(mut w, "imo:9144782")?
+        forget(mut w, "imo:9144782")
         let _ = asked(mut w, REVIEW)?
         assert asked(mut w, REPORT)?.encode().contains("\"missing_source\":true,\"state\":\"missing\",\"current\":null")
     }
@@ -128,7 +128,7 @@ test "competitors stay valid hypotheses of the same case, even after a reload" {
         let _ = asked(mut w, claim("hypothesis").replace("\"supports\"", "\"competes\":[\"other\"],\"supports\""))?
         let moved = edited(w, "other", "\"case\":\"audit\"", "\"case\":\"elsewhere\"")?
         assert refused(moved, REPORT) == "expected a record in case audit" && refused(moved, REVIEW) == "expected a record in case audit"
-        forget(mut w, "other")?
+        forget(mut w, "other")
         let _ = asked(mut w, REVIEW)?
         let late = edited(w, "h1", "\"observed_at\":1800000000.0", "\"observed_at\":1800000001.0")?
         assert refused(late, REPORT) == "invalid competitor snapshot"
