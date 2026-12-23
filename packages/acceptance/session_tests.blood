@@ -1,0 +1,149 @@
+namespace acceptance
+
+const NODES: str = "{\"kind\":\"node\"}"
+
+test "a failed or rehearsed script leaves the session alone, and snapshots bring it back" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-session")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        assert number(h.tell(["demo"])?, "entities")? == 46.0
+        let _ = h.refuses(["demo"], "")?
+        let _ = h.tell(["snapshot", "before"])?
+        let before = h.tell(["export"])?
+        for code in [
+            "world.remove('earth'); throw Error('stop')", "world.graph('ghost',{links:['missing']})",
+            "world.put('bad',{kind:'surface',data:{values:[[1,2],[3]]}})", "world.put('bad',{kind:'node',status:'observed'})",
+            "world.camera({distance:-1})",
+        ] { let _ = h.refuses(["script", "-"], code)? }
+        let _ = h.answer(["script", "-", "--dry-run"], "world.remove('earth')")?
+        assert h.tell(["export"])? == before
+        let _ = h.tell(["script", "demo/check.js"])?
+        for name in ["graph", "field", "investigation", "room"] {
+            let _ = h.tell(["script", "demo/$name.js"])?
+            assert number(h.tell(["inspect"])?, "viewport/triangles")? > 100.0
+        }
+        let _ = h.tell(["branch", "copy", "--from", "before"])?
+        assert Holo { session: "copy", ..h.clone() }.tell(["export"])? == before
+        let imported = Holo { session: "imported", ..h.clone() }
+        let _ = imported.answer(["import", "-"], before.encode())?
+        assert imported.tell(["export"])? == before
+        let _ = h.tell(["restore", "before"])?
+        assert number(h.tell(["query", NODES])?, "count")? == 18.0
+    }
+}
+
+test "the carried demo is demo/room.js" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-room")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.tell(["demo"])?
+        let script = Holo { session: "script", ..h.clone() }
+        let _ = script.tell(["open"])?
+        let _ = script.tell(["script", "demo/room.js"])?
+        let (carried, written) = (h.tell(["export"])?, script.tell(["export"])?)
+        for key in ["entities", "camera", "view", "time", "speed"] { assert at(carried, "world/$key")? == at(written, "world/$key")? }
+    }
+}
+
+test "the stellarator script can run twice" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-ncsx")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.tell(["open"])?
+        for _ in 0..2 {
+            let r = h.tell(["script", "demo/ncsx.js"])?
+            assert number(r, "result/coils")? == 18.0 && number(r, "result/coil_triangles")? == 9216.0 && number(r, "result/plasma_triangles")? == 1728.0
+            assert number(h.tell(["inspect"])?, "entities")? == 19.0
+        }
+    }
+}
+
+test "live tracks can be measured, and one restore undoes one change" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-live")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.tell(["open"])?
+        let _ = h.lines(["stream"], "{\"source\":\"test\",\"tracks\":{\"a\":[[0,0,0,0],[2,2,0,0]],\"b\":[[0,0,0,0]]}}")?
+        let _ = h.tell(["timeline", "--time", "1"])?
+        assert number(h.tell(["measure", "a", "b"])?, "distance")? == 1.0
+        // The same time again is no change.
+        assert number(h.tell(["timeline", "--time", "1"])?, "revision")? == 2.0
+        assert number(h.tell(["restore"])?, "time")? == 0.0
+        let _ = h.tell(["ingest", "demo/quakes.geojson"])?
+        assert number(h.tell(["watch", "--once"])?, "entities")? == 4.0
+        let deep = "0"
+        for _ in 0..80 { deep = "{\"data\":$deep}" }
+        let _ = h.refuses(["ingest", "-"], "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[0,0]},\"properties\":$deep}]}")?
+        assert number(h.tell(["open"])?, "revision")? == 4.0
+    }
+}
+
+test "predictions stay apart from observations" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-earth")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.tell(["open"])?
+        for name in ["weather", "orbits"] { let _ = h.tell(["script", "demo/earth/$name.js"])? }
+        assert number(h.tell(["query", "{\"status\":\"predicted\"}"])?, "count")? == 2.0
+        assert number(h.tell(["query", "{\"status\":\"observed\"}"])?, "count")? == 12.0
+    }
+}
+
+priv fn depths(h: Holo) -> Vec<f64> needs { std.sys.Process } fails { std.sys.IoError, val.Fail } {
+    let r = h.script("return Object.values(world.entities()).filter(e=>e.data&&e.data.graph_position).map(e=>e.data.graph_position[2])")?
+    [val.need(z.as_f64(), "depth")? for z in rows(r)?]
+}
+
+test "a graph layout, a cut and a spread all come undone" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-layout")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.tell(["demo"])?
+        let _ = h.tell(["script", "demo/graph.js"])?
+        let before = at(h.tell(["export"])?, "world/entities")?
+        let _ = h.tell(["snapshot", "map"])?
+        let _ = h.tell(["layout"])?
+        assert depths(h)?.any(|z| z.abs() > 0.01)
+        let _ = h.tell(["layout", "--planar"])?
+        assert depths(h)?.all(|z| z == 0.0)
+        let _ = h.tell(["slice", "x", "-0.4", "0.4"])?
+        let _ = h.tell(["explode", "1.5"])?
+        let _ = h.tell(["restore", "map"])?
+        assert at(h.tell(["export"])?, "world/entities")? == before
+    }
+}
+
+test "counted points answer the same from a script and a command" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-density")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.answer(["density", "--source", "fixture"], "20,30\n20,30\n")?
+        let cell = h.tell(["cell", "20", "30"])?
+        assert number(cell, "count")? == 2.0 && number(h.tell(["open"])?, "density/nodes")? == 2.0
+        let seen = h.script("world.select('earth');return world.cell(20,30)")?
+        for key in ["lon", "lat", "count", "west", "east", "north", "south"] { assert number(seen, key)? == number(cell, key)? }
+        assert number(h.tell(["inspect"])?, "density/nodes")? == 2.0
+        let _ = h.refuses(["locate", "0"], "")?
+        let _ = Holo { session: "bad", ..h.clone() }.refuses(["density", "--source", "fixture"], "20,30\n20,91\n")?
+        assert h.tell(["list"])?.encode() == "[\"default\"]"
+        assert number(h.tell(["branch", "copy"])?, "density/nodes")? == 2.0
+    }
+}
+
+test "a script that never ends is stopped and changes nothing" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-loop")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.tell(["open"])?
+        let _ = h.refuses(["script", "-"], "world.view('graph'); while (true) {}")?
+        assert number(h.tell(["open"])?, "revision")? == 0.0
+    }
+}

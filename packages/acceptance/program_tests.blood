@@ -1,0 +1,69 @@
+namespace acceptance
+
+const SCALED: str = "{\"version\":1,\"size\":8,\"nodes\":{\"x\":{\"op\":\"input\",\"name\":\"foo\"},\"u\":{\"op\":\"u\"},\"v\":{\"op\":\"mul\",\"args\":[\"x\",\"u\"]}},\"outputs\":{\"y\":\"v\"}}"
+
+test "a live program refuses a stale write and keeps its state through a patch" {
+    provide { std.sys.Host } {
+        let h = Holo { root: "build/none" }
+        let program = val.parse(std.sys.Fs.read_text("demo/feedback.holo")?)?.encode()
+        let told = h.lines(["live"], lines([
+            "{\"op\":\"load\",\"revision\":0,\"program\":$program}", "{\"op\":\"sample\",\"inputs\":{\"speed\":1},\"advance\":true}",
+            "{\"op\":\"load\",\"revision\":0,\"program\":$program}",
+            "{\"op\":\"patch\",\"edit\":{\"expect\":{\"new\":null},\"nodes\":{\"new\":{\"op\":\"const\",\"value\":4}}}}",
+            "{\"op\":\"checkpoint\"}", "{\"op\":\"sample\",\"inputs\":{\"speed\":1}}", "",
+        ]))?
+        assert number(told[0], "revision")? == 1.0 && number(told[1], "state/angle")? == 1.0
+        assert word(told[2], "error")?.contains("stale")
+        assert number(told[3], "revision")? == 2.0 && number(told[4], "nodes/phase/value")? == 1.0
+        assert number(told[5], "outputs/phase/min")? == 1.0
+        // A line that is too long is dropped whole, and the next one is read.
+        let wide = h.lines(["live"], "${" ".repeat(1_100_001)}{\"op\":\"guide\"}\n{\"op\":\"guide\"}\n")?
+        assert wide.len() == 2 && wide[0].str_of("error") is .Some("oversized live request") && wide[1].str_of("format") is .Some(".holo")
+    }
+}
+
+test "a program from standard input follows its inputs, and bad ones are refused" {
+    provide { std.sys.Host } {
+        let h = Holo { root: "build/none" }
+        let one = number(h.answer(["eval", "-", "--inputs", "{\"foo\":1}"], SCALED)?, "outputs/y/max")?
+        let half = number(h.answer(["eval", "-", "--inputs", "{\"foo\":0.5}"], SCALED)?, "outputs/y/max")?
+        assert one > 0.0 && half == one * 0.5
+        for bad in ["{", "{}", SCALED.replace("\"y\":\"v\"", "\"y\":\"missing\"")] { let _ = h.refuses(["eval", "-", "--inputs", "{\"foo\":1}"], bad)? }
+        for bad in ["[]", "{\"foo\":[1]}", "{\"foo\":\"1\"}"] { assert !h.run(["eval", "-", "--inputs", bad.clone()], SCALED)?.ok }
+    }
+}
+
+test "an orbit moves, and its picture and a chord's sound are written once" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-export")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let (png, wav) = (dir.join("orbit.png")?, dir.join("chord.wav")?)
+        let first = h.tell(["eval", "demo/orbit.holo", "--time", "0", "--png", png.clone()])?
+        for key in ["revision", "changed", "reused"] { let _ = number(first, "receipt/$key")? }
+        for axis in ["x", "y", "z"] {
+            assert number(first, "outputs/$axis/len")? == 4096.0 && number(first, "outputs/$axis/min")? < 0.0 && number(first, "outputs/$axis/max")? > 0.0
+        }
+        assert number(h.tell(["eval", "demo/orbit.holo", "--time", "1"])?, "outputs/z/max")? != number(first, "outputs/z/max")?
+        let picture = std.sys.Fs.read(png)?
+        assert picture.len() > 1000 && picture.view_range(1, 4) == std.bytes.of_str("PNG")
+
+        let sound = h.tell(["eval", "demo/resonance.holo", "--wav", wav.clone()])?
+        for channel in ["audio", "x", "y", "z"] { assert number(sound, "outputs/$channel/len")? == 48_000.0 }
+        let bytes = std.sys.Fs.read(wav)?
+        assert bytes.view_range(0, 4) == std.bytes.of_str("RIFF") && bytes.view_range(8, 16) == std.bytes.of_str("WAVEfmt ")
+        assert little(bytes, 24, 4) == 48_000 && little(bytes, 40, 4) == 48_000 * little(bytes, 32, 2) && bytes.len() == 44 + little(bytes, 40, 4)
+        assert bytes.view_range(44, bytes.len()).any(|b| b != 0)
+        for (flag, path, program) in [("--png", png, "demo/orbit.holo"), ("--wav", wav, "demo/resonance.holo")] {
+            std.sys.Fs.write(path, std.bytes.of_str("keep"))?
+            let _ = h.refuses(["eval", program.clone(), flag.clone(), path.clone()], "")?
+            assert std.sys.Fs.read_text(path)? == "keep"
+        }
+    }
+}
+
+priv fn little(b: [u8], at: u64, count: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..count { n = n * 256 + b[at + count - 1 - i].to_u64() }
+    n
+}

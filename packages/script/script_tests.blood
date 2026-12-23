@@ -82,7 +82,7 @@ test "the charts demo redraws in place" {
     }
 }
 
-// `while (true) {}` runs for a billion steps before it is stopped; parity/scripts.py covers it.
+// `while (true) {}` runs for a billion steps before it is stopped; packages/acceptance covers it.
 test "values outlive the interpreter's collections" {
     provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         assert result_of(r#"

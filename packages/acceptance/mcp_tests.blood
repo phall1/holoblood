@@ -1,0 +1,123 @@
+namespace acceptance
+
+test "the server recovers from bad lines and lists its tools" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-mcp")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let r = h.lines(["mcp"], lines([
+            "${" ".repeat(1024 * 1024 + 1)}{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "{",
+            "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "",
+        ]))?
+        assert r.len() == 4 && number(r[0], "error/code")? == -32600.0 && number(r[1], "error/code")? == -32700.0
+        assert r[2].str_of("id") is .Some("init") && at(r[2], "result/protocolVersion")? == val.str("2025-06-18")
+        let seen: u64 = 0
+        for tool in rows(at(r[3], "result/tools")?)? {
+            let name = word(tool, "name")?
+            if name == "inspect" || name == "query" || name == "diff" { seen += 1 }
+            if name == "materialize" {
+                seen += 1
+                assert at(tool, "inputSchema/required")?.encode() == "[\"program\"]" && at(tool, "inputSchema/properties/program/type")? == val.str("object")
+                assert at(tool, "inputSchema/properties/preview/default")? == val.bool(false)
+            }
+        }
+        assert seen == 4
+    }
+}
+
+test "a plan that would answer too much publishes nothing" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-mcp")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let big = h.call("run", "{\"plan\":{\"create\":true,\"steps\":[{\"op\":\"script\",\"input\":\"return '\\\"'.repeat(300000);\"}]}}")?
+        assert big.is_true("isError") && text(big)?.contains("encoded run response")
+        assert h.tell(["list"])?.encode() == "[]"
+        let done = h.call("run", "{\"plan\":{\"create\":true,\"steps\":[{\"op\":\"view\",\"input\":\"graph\"}]}}")?
+        assert !done.has("isError") && at(h.tell(["export"])?, "world/view")? == val.str("graph")
+    }
+}
+
+test "materialize samples a program without a session" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-mcp")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let clock = val.parse(text(h.call("materialize", "{\"program\":{\"version\":1,\"size\":8,\"nodes\":{\"clock\":{\"op\":\"time\"}},\"outputs\":{\"seconds\":\"clock\"}}}")?)?)?
+        assert number(clock, "receipt/revision")? == 1.0 && number(clock, "outputs/seconds/max")? == 0.0
+        let program = "{\"version\":1,\"size\":4096,\"nodes\":{\"bias\":{\"op\":\"input\",\"name\":\"offset\"},\"t\":{\"op\":\"time\"},\"value\":{\"op\":\"add\",\"args\":[\"bias\",\"t\"]},\"u\":{\"op\":\"u\"},\"scaled\":{\"op\":\"mul\",\"args\":[\"value\",\"u\"]}},\"outputs\":{\"signal\":\"scaled\"}}"
+        assert h.call("materialize", "{\"program\":$program,\"time\":1.25}")?.is_true("isError")
+        let given = "\"program\":$program,\"time\":1.25,\"inputs\":{\"offset\":0.5}"
+        let told = text(h.call("materialize", "{$given}")?)?
+        assert told.len() < 4096
+        let report = val.parse(told)?
+        assert number(report, "outputs/signal/len")? == 4096.0 && number(report, "outputs/signal/max")? == 1.75
+        // It has no x, y and z to draw.
+        assert h.call("materialize", "{$given,\"preview\":true}")?.is_true("isError")
+        for bad in ["{}", "{\"program\":[]}", "{\"program\":\"demo/orbit.holo\"}", "{\"program\":{},\"path\":\"demo/orbit.holo\"}", "{\"program\":{},\"inputs\":{\"speed\":[1]}}", "{\"program\":{},\"time\":\"0\"}", "{\"program\":{},\"preview\":1}"] {
+            assert number(h.call("materialize", bad)?, "code")? == -32602.0
+        }
+        assert h.call("materialize", "{\"program\":{}}")?.is_true("isError")
+        assert text(h.call("materialize", "{\"program\":{},\"width\":2049}")?)?.contains("Frame dimensions")
+        assert h.tell(["list"])?.encode() == "[]"
+    }
+}
+
+/// The width and height of a tool's picture.
+priv fn picture(result: val.Value, i: u64) -> (u64, u64) fails { val.Fail } {
+    let content = rows(at(result, "content")?)?
+    val.ensure(content.len() == i + 1 && content[i].str_of("mimeType") is .Some("image/png"), "expected a picture")?
+    let coded = word(content[i], "data")?
+    let head: [u8; 24] = [0; 24]
+    let n = try { std.enc.base64_decode_into(std.bytes.of_str(coded[0..32]), .Standard, mut head)? } catch { _ => fail val.fail_with("bad base64") }
+    val.ensure(n == 24, "short picture")?
+    (head[18].to_u64() * 256 + head[19].to_u64(), head[22].to_u64() * 256 + head[23].to_u64())
+}
+
+test "pictures have the size that was asked for" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-mcp")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let program = val.parse(std.sys.Fs.read_text("demo/orbit.holo")?)?.encode()
+        assert picture(h.call("materialize", "{\"program\":$program,\"preview\":true,\"width\":341,\"height\":192}")?, 1)? == (341, 192)
+        let _ = h.tell(["demo"])?
+        assert picture(h.call("preview", "{\"width\":341,\"height\":192}")?, 0)? == (341, 192)
+        assert number(h.call("preview", "{\"width\":null}")?, "code")? == -32602.0
+        assert h.call("preview", "{\"height\":2049}")?.is_true("isError")
+    }
+}
+
+test "tools read and change only the chosen session" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("holo-mcp")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let h = Holo { root: dir.path() }
+        let _ = h.tell(["open"])?
+        let _ = h.tell(["snapshot", "empty"])?
+        let _ = h.script("world.graph(\"hub\", {})")?
+        let _ = h.script("world.globe(\"earth\", {})")?
+        let report = val.parse(text(h.call("inspect", "{\"width\":320}")?)?)?
+        assert number(report, "entities")? == 2.0 && number(report, "viewport/width")? == 320.0 && number(report, "viewport/height")? == 540.0
+        assert at(val.parse(text(h.call("query", "{\"filter\":{\"kind\":\"node\"}}")?)?)?, "ids")?.encode() == "[\"hub\"]"
+        for (args, added) in [("{}", "[\"earth\"]"), ("{\"key\":\"empty\"}", "[\"earth\",\"hub\"]")] {
+            assert at(val.parse(text(h.call("diff", args)?)?)?, "added")?.encode() == added
+        }
+        for (tool, args) in [("inspect", "{\"height\":0}"), ("inspect", "{\"width\":2049}"), ("query", "{\"filter\":{\"radius\":1}}"), ("diff", "{\"key\":\"../outside\"}"), ("snapshot", "{\"key\":\"../escape\"}")] {
+            assert h.call(tool, args)?.is_true("isError")
+        }
+        assert number(h.call("read", "{\"path\":\"/\"}")?, "code")? == -32602.0
+        let _ = text(h.call("snapshot", "{\"key\":\"saved\"}")?)?
+        let _ = text(h.call("script", "{\"code\":\"world.timeline({time:12});\",\"dry_run\":true}")?)?
+        assert number(h.tell(["export"])?, "world/time")? == 0.0
+        let _ = text(h.call("script", "{\"code\":\"world.timeline({time:12});\"}")?)?
+        assert number(h.tell(["export"])?, "world/time")? == 12.0
+        let _ = text(h.call("restore", "{\"key\":\"saved\"}")?)?
+        let read = val.parse(text(h.call("read", "{}")?)?)?
+        assert number(read, "time")? == 0.0 && number(read, "revision")? == 4.0
+        // A script that names the server's own hooks is an error, not the end of the server.
+        let two = h.lines(["mcp"], "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"script\",\"arguments\":{\"code\":\"holo_host()\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n")?
+        assert two.len() == 2 && two[0].encode().contains("Unknown identifier")
+    }
+}

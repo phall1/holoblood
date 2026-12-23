@@ -1,0 +1,10 @@
+#!/bin/sh
+# Writes packages/cli/room.blood from demo/room.js, the script behind `holo demo`.
+# Blood has no way to embed a file. A test in packages/acceptance notices when the two differ.
+set -eu
+cd "$(dirname "$0")/.."
+{
+    printf '/// Written by `tools/embed-demo` from `demo/room.js`. Do not edit.\nnamespace holo\n\nconst ROOM: str = "'
+    sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g' demo/room.js | awk '{ printf "%s\\n", $0 }'
+    printf '"\n'
+} > packages/cli/room.blood

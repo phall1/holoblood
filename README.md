@@ -42,7 +42,8 @@ holo snapshot good      # then `holo diff good`, `holo restore good`
 ```
 
 `holo guide` is the full reference, made for agents. `holo search particles` and
-`holo describe motion` narrow it down. Errors are JSON on standard error.
+`holo describe motion` narrow it down. Errors are JSON on standard error; a mistyped command gets
+plain usage text.
 
 Sessions live in `.holoblood/` under the current folder; `--root DIR` and `-s NAME` choose others.
 
@@ -115,7 +116,7 @@ all. It joins ships, sanctions, companies and ports from [public records](mariti
 ## Work on it
 
 ```sh
-blood check && blood test packages && blood lint
+blood check && blood lint && blood test packages   # packages/acceptance runs build/holo: build it first
 packages/player/build.sh && site/build.sh       # the browser player, then the site's demo files
 ```
 

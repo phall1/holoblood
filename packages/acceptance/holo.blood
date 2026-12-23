@@ -1,0 +1,89 @@
+namespace acceptance
+
+/// One folder of sessions and the program that serves them.
+pub struct Holo { root: str, session: str = "default" }
+
+pub struct Reply { ok: bool, out: str, err: str }
+
+priv fn words(args: [str]) -> str { std.text.join([a.clone() for a in args], " ") }
+
+/// The requests of a session, one a line.
+pub fn lines(requests: [str]) -> str { std.text.join([r.clone() for r in requests], "\n") }
+
+/// Runs `holo` with `args`, hands it `stdin`, and waits for it to end.
+pub fn Holo.run(h: Holo, args: [str], stdin: str) -> Reply needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["build/holo", "--root", h.root.clone(), "-s", h.session.clone()]
+    for a in args { argv.push(a.clone()) }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), std.sys.SpawnOptions.piped())?
+    let sent = try { child.write_all(std.bytes.of_str(stdin))? }
+    child.close_stdin()
+    let done = std.sys.IoChild.close(move child)?
+    // A program that refuses its arguments may leave before it reads anything.
+    if sent is .Err(e) && e.kind != .BrokenPipe { fail e }
+    Reply { ok: done.status is .Code { code } && code == 0, out: done.stdout, err: done.stderr }
+}
+
+/// The JSON answer of a command that must succeed.
+pub fn Holo.answer(h: Holo, args: [str], stdin: str) -> val.Value needs { std.sys.Process } fails { std.sys.IoError, val.Fail } {
+    let r = h.run(args, stdin)?
+    val.ensure(r.ok, "holo ${words(args)} failed: ${r.err}")?
+    val.parse(r.out)?
+}
+
+pub fn Holo.tell(h: Holo, args: [str]) -> val.Value needs { std.sys.Process } fails { std.sys.IoError, val.Fail } { h.answer(args, "")? }
+
+/// Commits a script and answers what it returned.
+pub fn Holo.script(h: Holo, code: str) -> val.Value needs { std.sys.Process } fails { std.sys.IoError, val.Fail } {
+    let r = h.answer(["script", "-"], code)?
+    r.take("result")
+}
+
+/// The error message of a command that must fail.
+pub fn Holo.refuses(h: Holo, args: [str], stdin: str) -> str needs { std.sys.Process } fails { std.sys.IoError, val.Fail } {
+    let r = h.run(args, stdin)?
+    val.ensure(!r.ok, "holo ${words(args)} should have failed: ${r.out}")?
+    let e = val.parse(r.err)?
+    word(e, "error")?
+}
+
+/// One JSON answer for each line the command wrote.
+pub fn Holo.lines(h: Holo, args: [str], stdin: str) -> Vec<val.Value> needs { std.sys.Process } fails { std.sys.IoError, val.Fail } {
+    let r = h.run(args, stdin)?
+    val.ensure(r.ok, "holo ${words(args)} failed: ${r.err}")?
+    let out: Vec<val.Value> = []
+    for line in r.out.lines() { if !line.is_empty() { out.push(val.parse(line)?) } }
+    out
+}
+
+/// The `result` or `error` of one MCP tool call.
+pub fn Holo.call(h: Holo, tool: str, args: str) -> val.Value needs { std.sys.Process } fails { std.sys.IoError, val.Fail } {
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}\n"
+    let replies = h.lines(["mcp"], line)?
+    val.ensure(replies.len() == 1 && replies[0].u64_of("id") is .Some(5), "expected one reply")?
+    if replies[0].has("error") { return replies[0].take("error") }
+    replies[0].take("result")
+}
+
+/// The text of a tool's first piece of content.
+pub fn text(result: val.Value) -> str fails { val.Fail } { word(rows(at(result, "content")?)?[0], "text")? }
+
+/// The string at `key`.
+pub fn word(v: val.Value, key: str) -> str fails { val.Fail } {
+    match v.str_of(key) { .Some(s) => s.clone(), .None => fail val.fail_with("no text $key in ${v.encode()}") }
+}
+
+pub fn rows(v: val.Value) -> Vec<val.Value> fails { val.Fail } {
+    match v.as_list() { .Some(items) => items.to_owned(), .None => fail val.fail_with("not a list: ${v.encode()}") }
+}
+
+/// Follows `path`, with `/` between keys.
+pub fn at(v: val.Value, path: str) -> val.Value fails { val.Fail } {
+    let here = v.clone()
+    for key in path.split("/") {
+        let next: val.Value = val.need(here.get(key), "no $path in ${v.encode()}")?.to_owned()
+        here = next
+    }
+    here
+}
+
+pub fn number(v: val.Value, path: str) -> f64 fails { val.Fail } { val.need(at(v, path)?.as_f64(), "$path is no number")? }

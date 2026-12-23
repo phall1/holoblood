@@ -1,0 +1,6 @@
+/// `acceptance`: runs the built `build/holo` as an agent would and checks its answers. Build it first.
+Package {
+    name: "acceptance"
+    deps: [Dep { name: "val" }]
+    test_caps: [.Clock, .Env, .Fs, .Process]
+}
