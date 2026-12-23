@@ -1,0 +1,65 @@
+/// What the server room promises the rest of the film.
+namespace shot
+
+test "the request's path is smooth, even and ends at the wall" {
+    assert hall_path(0.0).size() < 0.001
+    assert hall_path(1.0).sub(v3(0.0, 2.3, 60.0)).size() < 0.000001
+    assert hall_path((HALL_LIGHT - HALL_GO) / (HALL_OUT - HALL_GO)).sub(v3(0.0, 0.0012, 0.2535)).size() < 0.001
+    let sharp: f64 = 1.0
+    let whole = hall_mark(HALL_WAY.len() - 1)
+    // Two steps that start a tenth of a millimetre apart never point more than a little apart.
+    for i in 1u64..30_000 {
+        let s = i.to_f64() * 0.0001
+        let (a, b, c) = (hall_at(s - 0.00005), hall_at(s), hall_at(s + 0.00005))
+        sharp = sharp.min(b.sub(a).unit().dot(c.sub(b).unit()))
+    }
+    assert sharp > 0.9
+    let back: u64 = 0
+    for i in 1u64..2000 { if hall_far(i.to_f64() / 2000.0) <= hall_far((i - 1).to_f64() / 2000.0) { back += 1 } }
+    assert back == 0
+    assert whole > 60.0
+}
+
+test "the request's trace is the middle one of its bundle" {
+    let way = hall_buses()[0].way
+    let far: f64 = 0.0
+    for p in way {
+        let near: f64 = 1.0
+        for i in 0u64..2600 { near = near.min(hall_at(i.to_f64() * 0.0001).sub(p).size()) }
+        far = far.max(near)
+    }
+    assert far < 0.0001
+}
+
+test "the tag at the wall tells the truth" {
+    // Light in glass goes 204 metres in a microsecond.
+    let seconds = hall_mark(HALL_WAY.len() - 1) / 204.0
+    assert seconds > 0.25 && seconds < 0.35
+    assert HALL_OUT - HALL_GO == 3.5
+}
+
+test "the server room keeps to its budget and its hours" {
+    let f = Film {}
+    f.forge.server()
+    f.forge.finish()
+    assert f.forge.lines.len() <= 45_000
+    assert f.forge.faces.len() / 3 <= 30_000
+    let odd: u64 = 0
+    for p in f.forge.parts { if p.from < HALL_FROM || p.until > HALL_END || p.host != .Hall { odd += 1 } }
+    assert odd == 0
+    let (most, bad): (u64, u64) = (0, 0)
+    for tick in 0u64..360 {
+        f.t = 52.0 + tick.to_f64() * 0.05
+        f.sparks.clear()
+        f.server_effects()
+        most = std.num.max(most, f.sparks.len())
+        for l in f.sparks { if !(l.a[0].abs() < 1.0e30) || !(l.b[2].abs() < 1.0e30) { bad += 1 } }
+    }
+    assert bad == 0
+    assert most <= 2500
+    assert most > 500
+    f.t = 69.5
+    f.sparks.clear()
+    f.server_effects()
+    assert f.sparks.len() == 0
+}

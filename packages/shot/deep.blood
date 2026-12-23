@@ -1,0 +1,1244 @@
+/// The sea floor, and the cable the request crosses it in.
+/// The cable runs along z through the origin, 250 m down the continental slope.
+namespace shot
+
+priv const DEEP_TOP: f64 = 250.0
+priv const DEEP_FROM: f64 = 66.5
+priv const DEEP_UNTIL: f64 = 82.4
+
+// The cable's layers from the outside in, as radii in metres.
+priv const DEEP_JACKET: f64 = 0.0175
+priv const DEEP_TAPE: f64 = 0.0137
+priv const DEEP_WIRE_AT: f64 = 0.0120
+priv const DEEP_WIRE: f64 = 0.00128
+priv const DEEP_BARRIER: f64 = 0.0105
+priv const DEEP_PLASTIC: f64 = 0.0098
+priv const DEEP_COPPER: f64 = 0.0062
+priv const DEEP_BORE: f64 = 0.0050
+/// One fibre: its coating, its glass, and the core the light stays in.
+priv const DEEP_COAT: f64 = 0.000125
+priv const DEEP_GLASS: f64 = 0.0000625
+priv const DEEP_CORE: f64 = 0.0000041
+/// Eight pairs, one fibre of each pair for each direction.
+pub const DEEP_FIBRES: u64 = 16
+/// Glass of index 1.4475 inside glass of 1.444 keeps any ray within 3.98 degrees of the axis.
+priv const DEEP_SLANT: f64 = 0.0611
+priv const DEEP_REPEATER: f64 = 14.0
+
+// The ground
+
+/// Zero near the origin, so the cutaway is straight, then ever closer to `z` less a little.
+priv fn deep_far(z: f64) -> f64 {
+    let u = (z.abs() - 0.4).max(0.0)
+    let v = u * u / (u + 3.0)
+    if z < 0.0 { -v } else { v }
+}
+
+priv fn deep_bump(u: f64) -> f64 { if u.abs() >= 1.0 { 0.0 } else { (1.0 - u * u) * (1.0 - u * u) } }
+
+/// The middle of the cable at `z`.
+pub fn deep_path(z: f64) -> V3 {
+    let q = deep_far(z)
+    v3(1.7 * std.f64.sin(q / 23.0) + 0.3 * std.f64.sin(q / 6.0), -0.045 * q + 0.9 * std.f64.sin(q / 41.0) + 0.05 * std.f64.sin(q / 3.7), z)
+}
+
+/// How far the cable hangs clear of the ground. Below zero it is sunk in it.
+priv fn deep_gap(z: f64) -> f64 {
+    -0.007 + 0.0395 * deep_bump(z / 1.5) + 0.03 * deep_bump((z + 2.4) / 1.2) + 0.30 * deep_bump((z - 6.0) / 3.4) + 0.5 * deep_bump((z + 17.0) / 6.0) + 0.13 * deep_bump((z - DEEP_REPEATER) / 2.6)
+}
+
+/// The height of the sea floor.
+pub fn deep_ground(x: f64, z: f64) -> f64 {
+    let c = deep_path(z)
+    let d = x - c.x
+    let a = d.abs()
+    c.y - DEEP_JACKET - deep_gap(z) * (1.0 - ease(0.5, 4.0, a)) + deep_shape(x, z, d, a)
+}
+
+priv fn deep_shape(x: f64, z: f64, d: f64, a: f64) -> f64 {
+    let ripple = 0.022 * std.f64.sin(d * 3.4 + 1.1 * std.f64.sin(z * 0.9) + z * 1.3) * ease(0.15, 1.2, a) * (1.0 - ease(8.0, 26.0, a))
+    let mound = 0.15 * ease(0.4, 4.0, a) * (1.0 - 0.8 * ease(8.0, 22.0, a)) * (std.f64.sin(x * 0.83 + z * 0.41) + std.f64.sin(z * 0.77 - x * 0.35 + 1.0) + 0.7 * std.f64.sin(x * 1.9 - z * 1.1))
+    let hill = 1.5 * ease(4.0, 70.0, a) * (std.f64.sin(x * 0.061 + z * 0.027) + std.f64.sin(z * 0.071 - x * 0.033 + 2.0) + 0.5 * std.f64.sin(x * 0.17 + z * 0.13) * (1.0 - ease(35.0, 80.0, a)))
+    let fold = 1.0 - std.f64.sin(x * 0.0137 + 0.9 * std.f64.sin(z * 0.0083) + 0.6).abs()
+    let ridge = ease(30.0, 230.0, a) * (30.0 * fold * fold + 7.0 * std.f64.sin(z * 0.019 + x * 0.011))
+    ripple + mound + hill + ridge - deep_canyon(x, z)
+}
+
+/// The canyon: an edge with gullies in it, about 150 m to the side of the cable.
+priv fn deep_canyon(x: f64, z: f64) -> f64 {
+    let gully = 1.0 - std.f64.sin(z * 0.031 + 0.7 * std.f64.sin(z * 0.013)).abs()
+    let rim = 175.0 + 34.0 * std.f64.sin(z * 0.0095 + 0.8) - 46.0 * gully * gully
+    150.0 * ease(rim, rim + 190.0, x) + 5.0 * gully * ease(rim - 40.0, rim + 40.0, x)
+}
+
+/// How much is left of a light `d` metres off.
+priv fn deep_dim(d: f64) -> f64 { std.f64.exp(-d / 210.0) }
+
+/// A grid of heights as contour lines over dark faces, leaving out the middle.
+priv struct DeepPatch {
+    x0: f64
+    z0: f64
+    cell: f64
+    nx: u64
+    nz: u64
+    step: f64
+    /// Nothing within this far of the middle, across and along.
+    hole: [f64; 2] = [0.0; 2]
+    glow: f64 = 0.4
+    sink: f64 = 0.0
+    /// How far off its lines are a third as bright.
+    fade: f64 = 210.0
+}
+
+priv fn Forge.deep_patch(mut f: Forge, p: DeepPatch) {
+    let at: Vec<V3> = []
+    for k in 0..p.nz + 1 {
+        for i in 0..p.nx + 1 {
+            let (x, z) = (p.x0 + i.to_f64() * p.cell, p.z0 + k.to_f64() * p.cell)
+            at.push(v3(x, deep_ground(x, z), z))
+        }
+    }
+    let row = p.nx + 1
+    for k in 0..p.nz {
+        for i in 0..p.nx {
+            let o = k * row + i
+            let m = at[o].toward(at[o + row + 1], 0.5)
+            if m.x.abs() < p.hole[0] && m.z.abs() < p.hole[1] { continue }
+            f.deep_contours([at[o], at[o + 1], at[o + row + 1], at[o + row]], p.step, p.glow * std.f64.exp(-v3(m.x, 0.0, m.z).size() / p.fade))
+        }
+    }
+    let down = v3(0.0, -p.sink, 0.0)
+    for k in 0..p.nz / 2 {
+        for i in 0..p.nx / 2 {
+            let o = k * 2 * row + i * 2
+            let m = at[o + row + 1]
+            if m.x.abs() < p.hole[0] && m.z.abs() < p.hole[1] { continue }
+            f.quad(at[o].add(down), at[o + 2 * row].add(down), at[o + 2 * row + 2].add(down), at[o + 2].add(down))
+        }
+    }
+}
+
+/// The contour lines that cross one cell. Every fifth is brighter, as on a chart.
+priv fn Forge.deep_contours(mut f: Forge, p: [V3; 4], step: f64, glow: f64) {
+    let low = p[0].y.min(p[1].y).min(p[2].y).min(p[3].y)
+    let high = p[0].y.max(p[1].y).max(p[2].y).max(p[3].y)
+    let n = std.f64.floor(low / step) + 1.0
+    while n * step < high {
+        let y = n * step
+        let hits: [V3; 4] = [V3 {}; 4]
+        let found: u64 = 0
+        for e in 0u64..4 {
+            let (a, b) = (p[e], p[(e + 1) % 4])
+            if (a.y < y) == (b.y < y) { continue }
+            hits[found] = a.toward(b, (y - a.y) / (b.y - a.y))
+            found += 1
+        }
+        let whole = fract(n / 5.0 + 0.01) < 0.1
+        f.ink(if whole { EMBER } else { BLOOD }, glow * (if whole { 1.7 } else { 0.8 }))
+        if found >= 2 { f.line(hits[0], hits[1]) }
+        if found == 4 { f.line(hits[2], hits[3]) }
+        n += 1.0
+    }
+}
+
+priv fn Forge.deep_floor(mut f: Forge) {
+    let part = Part { host: .Seabed, from: 67.4, take: 2.6, snap: 67.4, fill: 0.02, gain: 0.5, sweep: v3(0.0, 0.0, 1.0) }
+    // The slope and the canyon are gone from the picture by the time the cable fills it.
+    f.begin(Part { until: 72.8, ..part })
+    f.width = 0.8
+    f.deep_patch(DeepPatch { x0: -600.0, z0: -600.0, cell: 12.0, nx: 100, nz: 100, step: 5.0, hole: [48.0, 48.0], glow: 1.3, sink: 1.2 })
+    f.begin(Part { until: 74.6, ..part })
+    f.width = 0.8
+    f.deep_patch(DeepPatch { x0: -54.0, z0: -54.0, cell: 1.8, nx: 60, nz: 60, step: 0.5, hole: [9.0, 9.0], glow: 0.9, sink: 0.12, fade: 34.0 })
+    f.begin(Part { from: 69.0, take: 2.0, until: 77.0, ..part })
+    f.deep_sand()
+    f.begin(Part { from: 71.5, take: 1.6, until: 78.2, ..part })
+    f.deep_grit()
+}
+
+/// Close to the cable the floor is drawn as rows across it, so each fold hides the one behind.
+priv fn Forge.deep_sand(mut f: Forge) {
+    f.width = 0.8
+    let across = [{ let u = i.to_f64() / 28.0 - 1.0
+        u * (0.25 + 0.75 * u.abs()) * 10.2 } for i in 0u64..57]
+    let before: Vec<V3> = []
+    for k in 0u64..85 {
+        let z = -10.0 + k.to_f64() * 0.28
+        let x = deep_path(z).x
+        let row = [v3(x + d, deep_ground(x + d, z), z) for d in across]
+        for i in 1..row.len() {
+            let away = row[i].sub(v3(0.0, 0.0, 2.0)).size()
+            f.ink(if k % 8 == 0 { EMBER } else { BLOOD }, (if k % 8 == 0 { 1.1 } else { 0.7 }) * std.f64.exp(-away / 7.0))
+            f.line(row[i - 1], row[i])
+        }
+        if k % 2 == 0 {
+            if !before.is_empty() { for i in 0u64..28 { f.quad(before[i * 2], row[i * 2], row[i * 2 + 2], before[i * 2 + 2]) } }
+            before = row
+        }
+    }
+}
+
+/// The hand's breadth of sand under the cutaway: ripples, and small stones.
+priv fn Forge.deep_grit(mut f: Forge) {
+    f.width = 0.7
+    for k in 0u64..36 {
+        let z = -0.45 + k.to_f64() * 0.026
+        for i in 0u64..28 {
+            let (a, b) = (-0.42 + i.to_f64() * 0.03, -0.39 + i.to_f64() * 0.03)
+            f.ink(BLOOD, 0.9 * std.f64.exp(-v3(a, 0.0, z).size() / 0.16))
+            f.line(deep_grain(a, z), deep_grain(b, z))
+        }
+    }
+    for i in 0u64..40 {
+        let n = i.to_f64()
+        let (x, z) = ((chance(n + 11.0) - 0.5) * 0.5, (chance(n + 71.0) - 0.5) * 0.6)
+        f.ink(EMBER, 0.4 * std.f64.exp(-v3(x, 0.0, z).size() / 0.2))
+        f.deep_rock(deep_grain(x, z), 0.0012 + 0.005 * chance(n) * chance(n + 5.0), n, 6, 2)
+    }
+}
+
+priv fn deep_grain(x: f64, z: f64) -> V3 {
+    v3(x, deep_ground(x, z) + 0.004 * std.f64.sin(z * 130.0 + 2.2 * std.f64.sin(x * 21.0)) + 0.003 * std.f64.sin(x * 47.0 + z * 31.0), z)
+}
+
+/// A stone, half in the ground, drawn the way the chart draws a hill: as level lines.
+priv fn Forge.deep_rock(mut f: Forge, at: V3, size: f64, seed: f64, sides: u64, rows: u64) {
+    let (tall, thin, lean) = (0.45 + 0.4 * chance(seed + 2.0), 0.55 + 0.45 * chance(seed + 9.0), (chance(seed + 4.0) - 0.5) * 0.5)
+    let turn = chance(seed + 6.0) * TAU
+    let last: Vec<V3> = []
+    for r in 0..rows + 1 {
+        let up = -0.12 + 1.04 * r.to_f64() / rows.to_f64()
+        let wide = std.f64.sqrt((1.0 - up * up * up.abs()).max(0.03))
+        let ring = [{ let a = k.to_f64() / sides.to_f64() * TAU
+            let lump = wide * (1.0 + 0.20 * std.f64.sin(2.0 * a + seed + up) + 0.13 * std.f64.sin(3.0 * a + seed * 2.0 - up * 2.0) + 0.09 * std.f64.sin(5.0 * a + seed * 3.0))
+            let (c, s) = (lump * std.f64.cos(a), lump * thin * std.f64.sin(a))
+            at.add(v3(c * std.f64.cos(turn) - s * std.f64.sin(turn) + lean * up, up * tall, c * std.f64.sin(turn) + s * std.f64.cos(turn)).mul(size)) } for k in 0..sides]
+        f.run(ring, true)
+        if !last.is_empty() { for k in 0..sides { f.quad(last[k], last[(k + 1) % sides], ring[(k + 1) % sides], ring[k]) } }
+        last = ring
+    }
+}
+
+priv fn Forge.deep_boulders(mut f: Forge) {
+    f.begin(Part { host: .Seabed, from: 68.4, take: 2.2, snap: 68.4, until: 76.0, fill: 0.12 })
+    f.width = 0.8
+    for i in 0u64..42 {
+        let n = i.to_f64() * 3.0 + 400.0
+        let far = 2.4 + 95.0 * chance(n) * chance(n) * chance(n + 0.5)
+        let a = chance(n + 1.0) * TAU
+        let (x, z) = (far * std.f64.cos(a), far * std.f64.sin(a) + 1.0)
+        let off = (x - deep_path(z).x).abs()
+        let size = (0.10 + 0.034 * far * chance(n + 2.0)).min(off * 0.45)
+        f.ink(if i % 5 == 0 { BONE } else { EMBER }, 0.27 * std.f64.exp(-far / 30.0))
+        f.deep_rock(v3(x, deep_ground(x, z), z), size, n, 10, 4)
+    }
+}
+
+// The cable
+
+/// Which strand the request takes.
+priv const DEEP_MINE: u64 = 0
+
+/// 1 where the fibres are bare and stand apart.
+priv fn deep_open(z: f64) -> f64 { deep_soft((z - 0.008) / 0.012) * (1.0 - deep_soft((z - 0.026) / 0.012)) }
+
+priv fn deep_soft(t: f64) -> f64 {
+    let u = unit(t)
+    u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+
+/// The middle of fibre `k` at `z`: six inside ten, laid round each other.
+priv fn deep_strand(k: u64, z: f64) -> V3 {
+    let inner = k >= 10
+    let r = (if inner { 0.0008 } else { 0.0019 }) * (1.0 + 1.1 * deep_open(z))
+    let a = TAU * 0.25 + (if inner { (k - 10).to_f64() / 6.0 + 0.04 } else { k.to_f64() / 10.0 }) * TAU + deep_far(z) * 1.9
+    deep_path(z).add(polar(r, a, 0.0))
+}
+
+/// The middle of the fibre the request uses.
+pub fn deep_fibre(z: f64) -> V3 { deep_strand(DEEP_MINE, z) }
+
+/// A tube of flat `sides` round the cable's own path, with a ring every `every` stations.
+priv fn Forge.deep_tube(mut f: Forge, zs: Vec<f64>, r: f64, sides: u64, every: u64) {
+    for i in 0..zs.len() {
+        if i % every == 0 { for k in 0..sides { f.line(deep_round(zs[i], r, k, sides), deep_round(zs[i], r, k + 1, sides)) } }
+        if i == 0 { continue }
+        for k in 0..sides {
+            f.line(deep_round(zs[i - 1], r, k, sides), deep_round(zs[i], r, k, sides))
+            f.quad(deep_round(zs[i - 1], r, k, sides), deep_round(zs[i - 1], r, k + 1, sides), deep_round(zs[i], r, k + 1, sides), deep_round(zs[i], r, k, sides))
+        }
+    }
+}
+
+priv fn deep_round(z: f64, r: f64, k: u64, sides: u64) -> V3 { deep_path(z).add(polar(r, (k.to_f64() + 0.5) / sides.to_f64() * TAU, 0.0)) }
+
+priv fn Forge.deep_cable(mut f: Forge) {
+    let part = Part { host: .Seabed, from: 68.0, take: 2.4, snap: 68.0, until: 79.0, fill: 0.7 }
+    f.begin(Part { until: 77.0, ..part })
+    f.ink(BONE, 0.9)
+    f.width = 1.3
+    for i in 0u64..98 {
+        let (a, b) = (-600.0 + i.to_f64() * 6.0, -594.0 + i.to_f64() * 6.0)
+        for s in [-1.0f64, 1.0] {
+            f.ink(BONE, 0.9 * deep_dim(a.abs() * 1.4))
+            f.line(deep_path(s * a), deep_path(s * b))
+        }
+    }
+    f.begin(part)
+    f.ink(BONE, 0.2)
+    let near: [f64; 13] = [0.0, 0.1, 0.2, 0.34, 0.6, 1.0, 1.5, 2.1, 2.8, 3.6, 4.5, 5.5, 6.6]
+    f.deep_tube([-0.06 - near[12 - i] for i in 0u64..13], DEEP_JACKET, 10, 1)
+    f.deep_tube([0.072 + near[i] for i in 0u64..13], DEEP_JACKET, 10, 1)
+    f.deep_tube([-12.0 + i.to_f64() * 0.445 for i in 0u64..13], DEEP_JACKET, 6, 4)
+    f.deep_tube([6.672 + i.to_f64() * 0.444 for i in 0u64..13], DEEP_JACKET, 6, 4)
+    // The jacket is whole until the camera is near enough to see into it.
+    f.begin(Part { until: 74.5, ..part })
+    f.ink(BONE, 0.42)
+    f.lathe([(DEEP_JACKET, -0.06), (DEEP_JACKET, 0.072)], 0.0, TAU, 30, 10)
+}
+
+/// One layer of the cutaway, cut back from both sides of the bare fibres.
+priv fn Forge.deep_layer(mut f: Forge, order: f64, color: f64, glow: f64, outer: f64, inner: f64, left: f64, right: f64, ribs: u64) {
+    for s in [-1.0f64, 1.0] {
+        let cut = if s < 0.0 { left } else { right }
+        let deep: f64 = if s < 0.0 { -0.075 } else { 0.085 }
+        f.begin(Part { host: .Seabed, from: 71.6, take: 0.8, snap: 73.3 + order * 0.16, burst: v3(0.0, 0.0, s * 0.02 * (order + 1.0)), until: 79.0, sweep: v3(0.0, 0.0, -s), fill: 0.9 })
+        f.ink(color, glow)
+        f.lathe([(outer, deep), (outer, cut), (inner, cut), (inner, cut + s * 0.004)], 0.0, TAU, 40, ribs)
+        // The cut edge catches the light.
+        f.ink(BONE, 1.3)
+        f.ring(outer, cut, 48)
+        f.ink(BONE, 0.6)
+        f.ring(inner, cut, 40)
+    }
+}
+
+priv fn Forge.deep_cutaway(mut f: Forge) {
+    f.deep_layer(0.0, BONE, 0.32, DEEP_JACKET, DEEP_TAPE, -0.058, 0.070, 12)
+    f.deep_layer(1.0, BLOOD, 0.7, DEEP_TAPE - 0.0001, DEEP_TAPE - 0.0003, -0.049, 0.063, 6)
+    f.deep_layer(3.0, BONE, 0.3, DEEP_BARRIER, DEEP_PLASTIC, -0.014, 0.050, 10)
+    f.deep_layer(4.0, EMBER, 0.55, DEEP_PLASTIC - 0.0001, DEEP_COPPER, -0.004, 0.045, 10)
+    f.deep_layer(5.0, AMBER, 0.75, DEEP_COPPER - 0.0001, DEEP_BORE, 0.007, 0.040, 12)
+    f.deep_tape()
+    f.deep_wires()
+    f.deep_jelly()
+    f.begin(Part { host: .Seabed, from: 72.0, take: 1.2, snap: 72.0, until: DEEP_UNTIL, fill: 0.0 })
+    f.width = 0.9
+    let knots: Vec<f64> = [-0.4, -0.06, 0.0, 0.008]
+    for i in 1u64..17 { knots.push(0.008 + 0.00075 * i.to_f64()) }
+    for i in 0u64..17 { knots.push(0.026 + 0.00075 * i.to_f64()) }
+    for z in [0.06f64, 0.4] { knots.push(z) }
+    for k in 0..DEEP_FIBRES {
+        f.ink(if k == DEEP_MINE { WHITE } else { COLD }, if k == DEEP_MINE { 0.9 } else { 0.5 })
+        for side in 0u64..3 {
+            let off = polar(DEEP_COAT, side.to_f64() / 3.0 * TAU + 0.5, 0.0)
+            f.run([deep_strand(k, z).add(off) for z in knots], false)
+        }
+    }
+}
+
+/// The edges of the tape wound under the jacket.
+priv fn Forge.deep_tape(mut f: Forge) {
+    f.begin(Part { host: .Seabed, from: 71.8, take: 0.8, snap: 71.8, until: 79.0 })
+    f.ink(EMBER, 0.8)
+    for s in [-1.0f64, 1.0] {
+        let (from, to): (f64, f64) = if s < 0.0 { (-0.058, -0.049) } else { (0.063, 0.070) }
+        for turn in 0u64..3 {
+            f.run([polar(DEEP_TAPE, turn.to_f64() / 3.0 * TAU + i.to_f64() * 0.3, mix(from, to, i.to_f64() / 14.0)) for i in 0u64..15], false)
+        }
+    }
+}
+
+/// Twenty-six steel wires laid round the barrier, each drawn as the round wire it is.
+priv fn Forge.deep_wires(mut f: Forge) {
+    let lay = 34.0
+    for s in [-1.0f64, 1.0] {
+        let (from, to): (f64, f64) = if s < 0.0 { (-0.052, -0.022) } else { (0.066, 0.054) }
+        f.begin(Part { host: .Seabed, from: 71.8, take: 0.8, snap: 73.7, burst: v3(0.0, 0.0, s * 0.045), twist: s * 0.9, until: 79.0, sweep: v3(0.0, 0.0, -s), fill: 1.3 })
+        let steps: u64 = if s < 0.0 { 6 } else { 3 }
+        for w in 0u64..26 {
+            let a0 = w.to_f64() / 26.0 * TAU
+            let rows = [{ let z = mix(from, to, i.to_f64() / steps.to_f64())
+                let a = a0 + z * lay
+                [{ let b = k.to_f64() / 6.0 * TAU
+                    polar(DEEP_WIRE_AT + DEEP_WIRE * std.f64.cos(b), a + DEEP_WIRE * std.f64.sin(b) / DEEP_WIRE_AT, z) } for k in 0u64..6] } for i in 0..steps + 1]
+            for i in 1..rows.len() {
+                for k in 0u64..6 {
+                    f.ink(BONE, if k == 0 { 0.75 } else { 0.22 })
+                    if k == 0 || k == 1 || k == 5 { f.line(rows[i - 1][k], rows[i][k]) }
+                    f.quad(rows[i - 1][k], rows[i - 1][(k + 1) % 6], rows[i][(k + 1) % 6], rows[i][k])
+                }
+            }
+            f.ink(BONE, 1.0)
+            f.run(rows[steps], true)
+        }
+    }
+}
+
+/// The jelly that keeps water from running along the fibres, swelling a little from each cut end.
+priv fn Forge.deep_jelly(mut f: Forge) {
+    f.begin(Part { host: .Seabed, from: 74.9, take: 0.6, snap: 74.9, until: 78.8, fill: 0.6, clear: true })
+    f.ink(COLD, 0.16)
+    f.width = 0.7
+    for s in [-1.0f64, 1.0] {
+        let cut: f64 = if s < 0.0 { 0.007 } else { 0.040 }
+        let profile: Vec<(f64, f64)> = [(DEEP_BORE * std.f64.cos(i.to_f64() * 0.25), cut - s * 0.0022 * std.f64.sin(i.to_f64() * 0.25)) for i in 0u64..6]
+        f.lathe(profile, 0.0, TAU, 24, 8)
+    }
+}
+
+/// The amplifier housing. Every fibre has its own loop of doped glass inside.
+priv fn Forge.deep_repeater(mut f: Forge) {
+    let (a, b) = (deep_path(DEEP_REPEATER - 0.4), deep_path(DEEP_REPEATER + 0.4))
+    let rest = aim(deep_path(DEEP_REPEATER), b.sub(a), v3(0.0, 1.0, 0.0))
+    let part = Part { host: .Seabed, rest, from: 69.4, take: 1.4, snap: 69.4, until: 80.0 }
+    f.begin(Part { fill: 0.28, clear: true, ..part })
+    f.ink(BONE, 0.55)
+    f.lathe([(0.0176, -1.25), (0.026, -1.1), (0.045, -0.8), (0.075, -0.62), (0.075, -0.56), (0.13, -0.5), (0.15, -0.47), (0.15, 0.47), (0.13, 0.5), (0.075, 0.56), (0.075, 0.62), (0.045, 0.8), (0.026, 1.1), (0.0176, 1.25)], 0.0, TAU, 32, 8)
+    f.ink(BONE, 0.3)
+    for i in 0u64..12 { for s in [-1.0f64, 1.0] { f.ring(0.047 - 0.0018 * i.to_f64(), s * (0.66 + i.to_f64() * 0.036), 14) } }
+    f.ink(AMBER, 0.8)
+    for s in [-1.0f64, 1.0] { for i in 0u64..12 { f.line(polar(0.14, i.to_f64() / 12.0 * TAU, s * 0.486), polar(0.14, i.to_f64() / 12.0 * TAU, s * 0.505)) } }
+    f.begin(Part { fill: 0.5, from: 70.0, ..part })
+    f.ink(EMBER, 0.6)
+    for i in 0u64..5 { f.ring(0.115, -0.44 + i.to_f64() * 0.22, 32) }
+    for i in 0u64..6 { f.line(polar(0.115, i.to_f64() / 6.0 * TAU, -0.44), polar(0.115, i.to_f64() / 6.0 * TAU, 0.44)) }
+    for k in 0..DEEP_FIBRES {
+        let z = -0.40 + (k / 2).to_f64() * 0.114
+        let a = TAU * 0.25 + (k / 2).to_f64() * 0.9 + (k % 2).to_f64() * TAU * 0.5
+        f.ink(COLD, 0.6)
+        for turn in 0u64..4 {
+            for i in 0u64..14 {
+                let (p, q) = (i.to_f64() / 14.0 * TAU, (i + 1).to_f64() / 14.0 * TAU)
+                let c = polar(0.052, a, z)
+                let r = 0.030 + turn.to_f64() * 0.003
+                f.line(c.add(v3(r * std.f64.cos(p) * std.f64.cos(a), r * std.f64.cos(p) * std.f64.sin(a), r * std.f64.sin(p))), c.add(v3(r * std.f64.cos(q) * std.f64.cos(a), r * std.f64.cos(q) * std.f64.sin(a), r * std.f64.sin(q))))
+            }
+        }
+    }
+}
+
+// The submarine
+
+priv const DEEP_TURN: f64 = 500.0
+/// Six metres a second round a wide circle.
+priv const DEEP_PACE: f64 = 0.0019098593
+priv const DEEP_MEET: f64 = 70.2
+
+/// The circle the submarine sails, with up along its own z.
+priv fn deep_round_trip() -> Pose {
+    let flat = Pose { x: v3(0.0, 0.0, 1.0), y: v3(1.0, 0.0, 0.0), z: v3(0.0, 1.0, 0.0) }
+    let there = flat.turn(polar(DEEP_TURN, TAU * DEEP_PACE * DEEP_MEET, 0.0))
+    Pose { at: v3(-5.0, 60.0, -12.0).sub(there), ..flat }
+}
+
+priv const DEEP_AFLOAT: Pose = Pose { x: V3 { x: -1.0 }, y: V3 { z: 1.0 }, z: V3 { y: 1.0 }, at: V3 { x: DEEP_TURN } }
+
+/// Where the submarine is, bow along z. It is over the cable a little after 70 s.
+pub fn deep_submarine(t: f64) -> Pose { deep_round_trip().hold(roll(TAU * fract(DEEP_PACE * t))).hold(DEEP_AFLOAT) }
+
+/// Moves everything made since `lines` and `faces` to where `to` puts it.
+priv fn Forge.deep_move(mut f: Forge, lines: u64, faces: u64, to: Pose) {
+    for i in lines..f.lines.len() {
+        f.lines[i].a = to.point(deep_wide(f.lines[i].a)).narrow()
+        f.lines[i].b = to.point(deep_wide(f.lines[i].b)).narrow()
+    }
+    for i in faces..f.faces.len() {
+        f.faces[i].at = to.point(deep_wide(f.faces[i].at)).narrow()
+        f.faces[i].normal = to.turn(deep_wide(f.faces[i].normal)).narrow()
+    }
+}
+
+priv fn deep_wide(p: [f32; 3]) -> V3 { v3(p[0].to_f64(), p[1].to_f64(), p[2].to_f64()) }
+
+/// The hull's radius `z` metres ahead of its middle.
+priv fn deep_hull(z: f64) -> f64 {
+    let bow = unit((z - 39.0) / 16.0)
+    let stern = unit((-z - 16.0) / 39.0)
+    5.1 * std.f64.sqrt((1.0 - bow * bow * bow).max(0.0)) * (1.0 - 0.93 * stern * stern * (1.35 - 0.35 * stern))
+}
+
+priv fn Forge.deep_boat(mut f: Forge) {
+    let part = Part { host: .Seabed, rest: deep_round_trip(), spin: DEEP_PACE, from: 67.2, take: 1.8, snap: 67.2, until: 75.4, sweep: v3(0.0, -1.0, 0.0) }
+    f.begin(Part { fill: 0.45, clear: true, ..part })
+    let (l, c) = (f.lines.len(), f.faces.len())
+    f.width = 1.0
+    f.ink(BONE, 0.5)
+    let stations: [f64; 24] = [-55.0, -51.0, -47.0, -43.0, -38.0, -33.0, -28.0, -22.0, -16.0, -9.0, -2.0, 5.0, 12.0, 19.0, 26.0, 33.0, 39.0, 43.5, 47.0, 50.0, 52.3, 53.8, 54.7, 55.0]
+    let profile: Vec<(f64, f64)> = [(deep_hull(z), z) for z in stations]
+    f.lathe(profile, 0.0, TAU, 26, 10)
+    // Frames, a metre and a half apart.
+    f.ink(EMBER, 0.24)
+    f.width = 0.8
+    for i in 0u64..56 {
+        let z = -40.0 + i.to_f64() * 1.5
+        f.ring(deep_hull(z) * 0.96, z, 22)
+    }
+    f.deep_move(l, c, DEEP_AFLOAT)
+    f.begin(Part { fill: 0.5, from: 67.5, ..part })
+    let (l, c) = (f.lines.len(), f.faces.len())
+    f.deep_fins()
+    f.deep_inside()
+    f.deep_move(l, c, DEEP_AFLOAT)
+}
+
+/// A flat fin from `root` out to `tip`: two edges and the thickness between.
+priv fn Forge.deep_fin(mut f: Forge, root: V3, tip: V3, chord0: f64, chord1: f64, thick: V3) {
+    f.loft([[root.add(v3(0.0, 0.0, chord0 * 0.5)), root.add(thick).add(v3(0.0, 0.0, chord0 * 0.16)), root.add(v3(0.0, 0.0, -chord0 * 0.5)), root.sub(thick).add(v3(0.0, 0.0, chord0 * 0.16))], [tip.add(v3(0.0, 0.0, chord1 * 0.5)), tip.add(thick.mul(0.7)).add(v3(0.0, 0.0, chord1 * 0.16)), tip.add(v3(0.0, 0.0, -chord1 * 0.5)), tip.sub(thick.mul(0.7)).add(v3(0.0, 0.0, chord1 * 0.16))]], true, 1)
+}
+
+priv fn Forge.deep_fins(mut f: Forge) {
+    f.ink(BONE, 0.8)
+    for s in [-1.0f64, 1.0] {
+        f.deep_fin(v3(s * 1.4, 0.0, -48.0), v3(s * 7.4, 0.0, -49.4), 6.4, 3.6, v3(0.0, 0.35, 0.0))
+        f.deep_fin(v3(0.0, s * 1.4, -48.0), v3(0.0, s * 7.2, -49.4), 6.4, 3.6, v3(0.35, 0.0, 0.0))
+        f.deep_fin(v3(s * 0.8, 8.6, 21.0), v3(s * 5.2, 8.6, 20.4), 3.2, 2.0, v3(0.0, 0.2, 0.0))
+    }
+    // The sail, with the masts it hides.
+    let foil: [(f64, f64); 8] = [(0.0, 0.5), (0.7, 0.36), (1.0, 0.1), (0.75, -0.2), (0.0, -0.5), (-0.75, -0.2), (-1.0, 0.1), (-0.7, 0.36)]
+    // Height, length and half the width, from the hull up.
+    let decks: [V3; 4] = [v3(4.5, 14.5, 1.45), v3(5.6, 12.6, 1.25), v3(8.4, 11.8, 1.15), v3(10.9, 11.2, 1.0)]
+    let sail = [[v3(d.z * p.0, d.x, 20.0 + d.y * p.1) for p in foil] for d in decks]
+    f.loft(sail, true, 1)
+    f.ink(AMBER, 0.8)
+    for i in 0u64..4 {
+        let z = 17.0 + i.to_f64() * 1.8
+        f.line(v3(0.0, 5.0, z), v3(0.0, 11.6 + 0.8 * chance(i.to_f64()), z))
+    }
+}
+
+/// What the glass hull shows: decks, bulkheads, the sonar ball, a reactor and the long shaft.
+priv fn Forge.deep_inside(mut f: Forge) {
+    f.width = 0.8
+    f.ink(BLOOD, 0.34)
+    for y in [-2.2f64, 0.3, 2.7] {
+        let half = std.f64.sqrt(4.7 * 4.7 - y * y)
+        for x in [-half, 0.0, half] { f.line(v3(x, y, 2.0), v3(x, y, 38.0)) }
+        for i in 0u64..19 { f.line(v3(-half, y, 2.0 + i.to_f64() * 2.0), v3(half, y, 2.0 + i.to_f64() * 2.0)) }
+    }
+    f.ink(EMBER, 0.8)
+    for z in [-33.0f64, -14.0, 1.0, 38.5] {
+        let r = deep_hull(z) * 0.94
+        f.ring(r, z, 28)
+        for k in 0u64..4 { f.line(polar(r, k.to_f64() * TAU / 8.0, z), polar(r, k.to_f64() * TAU / 8.0 + TAU / 2.0, z)) }
+    }
+    f.ink(AMBER, 0.6)
+    let (l, c) = (f.lines.len(), f.faces.len())
+    f.ball(2.7, 18, 8, 9)
+    f.deep_move(l, c, put(0.0, -0.4, 46.5))
+    let (l, c) = (f.lines.len(), f.faces.len())
+    f.lathe([(0.0, -3.4), (1.5, -3.0), (1.7, -2.0), (1.7, 1.8), (1.3, 2.8), (0.0, 3.2)], 0.0, TAU, 18, 6)
+    f.deep_move(l, c, put(0.0, 0.0, -6.5).hold(pitch(-TAU / 4.0)))
+    f.ink(BONE, 0.5)
+    for x in [-1.8f64, 1.8] {
+        let (l, c) = (f.lines.len(), f.faces.len())
+        f.lathe([(0.0, -3.6), (0.7, -3.4), (1.2, 0.0), (0.7, 3.4), (0.0, 3.6)], 0.0, TAU, 14, 6)
+        f.deep_move(l, c, put(x, 0.4, -21.0))
+    }
+    f.lathe([(0.22, -56.0), (0.22, -28.0), (1.3, -28.0), (1.3, -25.5), (0.0, -25.5)], 0.0, TAU, 12, 4)
+}
+
+// Things on the floor
+
+/// A survey robot holding still over the cable, on the end of its tether.
+priv const DEEP_ROBOT: V3 = V3 { x: 1.9, y: 1.35, z: 4.4 }
+
+priv fn deep_robot() -> Pose { aim(DEEP_ROBOT, v3(-0.75, -0.12, -0.5), v3(0.0, 1.0, 0.0)) }
+
+priv fn Forge.deep_rover(mut f: Forge) {
+    let rest = deep_robot()
+    let part = Part { host: .Seabed, rest, from: 69.6, take: 1.2, snap: 69.6, until: 77.0, sweep: v3(0.0, -1.0, 0.0), fill: 0.8 }
+    f.begin(part)
+    f.ink(AMBER, 0.6)
+    f.crate(v3(0.0, 0.38, 0.0), v3(0.42, 0.13, 0.66))
+    f.ink(BONE, 0.7)
+    for x in [-0.42f64, 0.42] {
+        f.crate(v3(x, -0.42, 0.0), v3(0.03, 0.03, 0.72))
+        for z in [-0.6f64, 0.0, 0.6] { f.crate(v3(x, -0.08, z), v3(0.025, 0.33, 0.025)) }
+    }
+    f.ink(BONE, 0.5)
+    f.crate(v3(0.0, -0.1, -0.12), v3(0.24, 0.2, 0.42))
+    for i in 0u64..4 { f.line(v3(-0.24, -0.26 + i.to_f64() * 0.1, 0.3), v3(0.24, -0.26 + i.to_f64() * 0.1, 0.3)) }
+    // Lamps and the camera between them.
+    f.ink(WHITE, 1.6)
+    for x in [-0.32f64, 0.32] { f.deep_disc(v3(x, 0.14, 0.7), 0.05, 12) }
+    f.ink(COLD, 1.2)
+    f.deep_disc(v3(0.0, 0.08, 0.7), 0.075, 14)
+    f.deep_disc(v3(0.0, 0.08, 0.72), 0.04, 10)
+    // An arm, folded.
+    f.ink(EMBER, 0.9)
+    f.width = 1.8
+    f.run([v3(0.3, -0.3, 0.66), v3(0.42, -0.12, 0.92), v3(0.22, -0.3, 1.16), v3(0.17, -0.36, 1.25)], false)
+    f.run([v3(0.22, -0.3, 1.16), v3(0.26, -0.38, 1.24)], false)
+    for i in 0u64..4 {
+        let at = v3(if i % 2 == 0 { -0.3 } else { 0.3 }, -0.02, if i < 2 { -0.52 } else { 0.42 })
+        f.begin(Part { rest: rest.hold(put(at.x, at.y, at.z)).hold(yaw(if i % 2 == 0 { 0.7 } else { -0.7 })), spin: if i % 2 == 0 { 1.3 } else { -1.3 }, ..part })
+        f.ink(BONE, 0.7)
+        f.lathe([(0.11, -0.05), (0.115, 0.05)], 0.0, TAU, 16, 4)
+        f.blades(Blades { count: 4, r0: 0.02, r1: 0.1, chord0: 0.05, chord1: 0.06, lean0: 0.7, lean1: 1.1, steps: 1 })
+    }
+    f.begin(Part { host: .Seabed, from: 68.6, take: 2.0, snap: 68.6, until: 77.0, sweep: v3(0.0, -1.0, 0.0), fill: 0.0 })
+    let last = rest.point(v3(0.0, 0.5, -0.2))
+    for i in 1u64..60 {
+        let u = i.to_f64() / 59.0
+        let q = rest.point(v3(0.0, 0.5, -0.2)).add(v3(26.0 * u * u + 1.2 * u * std.f64.sin(u * 17.0), (DEEP_TOP - 2.0) * u * u, 40.0 * u * u * u + 0.8 * u * std.f64.cos(u * 13.0)))
+        f.ink(AMBER, 0.4 * std.f64.exp(-u * 3.0))
+        f.line(last, q)
+        last = q
+    }
+}
+
+priv fn Forge.deep_disc(mut f: Forge, c: V3, r: f64, n: u64) {
+    for i in 0..n { f.line(c.add(polar(r, i.to_f64() / n.to_f64() * TAU, 0.0)), c.add(polar(r, (i + 1).to_f64() / n.to_f64() * TAU, 0.0))) }
+}
+
+/// The old telegraph cable passes under the new one here.
+priv const DEEP_CROSSING: f64 = -2.4
+priv const DEEP_OLD: f64 = 0.0085
+priv const DEEP_BREAK: f64 = 1.9
+
+priv fn deep_telegraph(x: f64) -> V3 {
+    let z = DEEP_CROSSING + 0.22 * x + 0.12 * std.f64.sin(x * 1.1)
+    v3(x, deep_ground(x, z) + DEEP_OLD * 0.7, z)
+}
+
+/// A telegraph cable of the 1850s, broken: ten wires over gutta-percha over seven strands of copper.
+/// The five-pronged hook they fished for such cables with lies beyond its end.
+priv fn Forge.deep_relics(mut f: Forge) {
+    let part = Part { host: .Seabed, from: 70.2, take: 1.4, snap: 70.2, until: 78.0, sweep: v3(1.0, 0.0, 0.0), fill: 0.5 }
+    f.begin(part)
+    f.width = 0.8
+    let long: u64 = 130
+    for i in 0..long {
+        let (a, b) = (-9.0 + 10.9 * i.to_f64() / long.to_f64(), -9.0 + 10.9 * (i + 1).to_f64() / long.to_f64())
+        for k in 0u64..4 {
+            f.ink(EMBER, 0.55 * std.f64.exp(-a.abs() / 5.0))
+            f.line(deep_wrap(a, k), deep_wrap(b, k))
+            f.quad(deep_wrap(a, k), deep_wrap(a, k + 1), deep_wrap(b, k + 1), deep_wrap(b, k))
+        }
+    }
+    let end = deep_telegraph(DEEP_BREAK)
+    f.width = 0.9
+    for k in 0u64..10 {
+        let a = k.to_f64() / 10.0 * TAU
+        let out = v3(0.0, std.f64.sin(a), std.f64.cos(a))
+        let reach = 0.05 + 0.05 * chance(k.to_f64() + 3.0)
+        f.ink(EMBER, 0.9)
+        f.run([{ let u = i.to_f64() / 5.0
+            let p = end.add(out.mul(0.007 + 0.04 * u * u)).add(v3(reach * u, 0.02 * u, 0.0))
+            v3(p.x, p.y.max(deep_ground(p.x, p.z) + 0.002), p.z) } for i in 0u64..6], false)
+    }
+    for k in 0u64..7 {
+        let a = k.to_f64() / 6.0 * TAU
+        let off = if k == 6 { V3 {} } else { v3(0.0, std.f64.sin(a), std.f64.cos(a)) }
+        f.ink(AMBER, 1.3)
+        f.line(end.add(off.mul(0.0012)), end.add(off.mul(0.004)).add(v3(0.085, 0.022, 0.0)))
+    }
+    f.deep_hook(part)
+    f.deep_bottle(part)
+    f.deep_crab()
+}
+
+priv fn deep_wrap(x: f64, k: u64) -> V3 {
+    let a = k.to_f64() / 4.0 * TAU + x * 9.0
+    deep_telegraph(x).add(v3(0.0, DEEP_OLD * std.f64.sin(a), DEEP_OLD * std.f64.cos(a)))
+}
+
+priv fn Forge.deep_hook(mut f: Forge, part: Part) {
+    let (x, z): (f64, f64) = (2.75, -1.5)
+    f.begin(Part { rest: aim(v3(x, deep_ground(x, z) + 0.13, z), v3(0.8, 0.10, 0.35), v3(0.0, 1.0, 0.0)), sweep: v3(0.0, 0.0, 1.0), ..part })
+    f.ink(BONE, 0.6)
+    f.lathe([(0.022, -0.35), (0.026, 0.42)], 0.0, TAU, 8, 4)
+    for k in 0u64..5 {
+        let a = k.to_f64() / 5.0 * TAU + 0.3
+        let rows = [{ let u = i.to_f64() / 7.0
+            let bend = u * 2.7
+            let c = polar(0.03 + 0.10 * (1.0 - std.f64.cos(bend)), a, -0.33 - 0.10 * std.f64.sin(bend))
+            let w = 0.017 * (1.0 - u * 0.8)
+            [c.add(polar(w, a + k.to_f64() * TAU / 3.0, 0.0)) for k in 0u64..3] } for i in 0u64..8]
+        f.loft(rows, true, 1)
+    }
+    f.ink(EMBER, 0.8)
+    for link in 0u64..5 {
+        let c = v3(0.02 * link.to_f64(), -0.012 * link.to_f64(), 0.46 + link.to_f64() * 0.075)
+        let flat = link % 2 == 0
+        f.run([{ let a = i.to_f64() / 10.0 * TAU
+            c.add(if flat { v3(0.024 * std.f64.cos(a), 0.0, 0.048 * std.f64.sin(a)) } else { v3(0.0, 0.024 * std.f64.cos(a), 0.048 * std.f64.sin(a)) }) } for i in 0u64..10], true)
+    }
+}
+
+/// A slower way to send a packet across.
+priv fn Forge.deep_bottle(mut f: Forge, part: Part) {
+    let (x, z): (f64, f64) = (0.95, 1.55)
+    f.begin(Part { rest: aim(v3(x, deep_ground(x, z) + 0.03, z), v3(0.62, 0.16, -0.7), v3(0.0, 1.0, 0.0)), sweep: v3(0.0, 0.0, 1.0), clear: true, ..part })
+    f.ink(BONE, 0.5)
+    f.width = 0.9
+    f.lathe([(0.0, -0.125), (0.034, -0.13), (0.038, -0.12), (0.038, 0.06), (0.034, 0.085), (0.015, 0.115), (0.0135, 0.165), (0.016, 0.168), (0.016, 0.176), (0.012, 0.176)], 0.0, TAU, 20, 6)
+    f.ink(EMBER, 0.9)
+    f.lathe([(0.0115, 0.155), (0.0115, 0.19), (0.0, 0.19)], 0.0, TAU, 10, 5)
+    f.ink(AMBER, 0.7)
+    f.run([v3(-0.020, 0.004, -0.10), v3(0.020, 0.004, -0.10), v3(0.020, 0.004, 0.05), v3(-0.020, 0.004, 0.05)], true)
+    f.ink(WHITE, 1.2)
+    let words: Vec<Line> = []
+    write(mut words, "PING", 4, -0.0725, -0.013, 0.026, 1.0, 1.2, WHITE)
+    for w in words { f.line(v3(w.a[1].to_f64(), 0.0045, w.a[0].to_f64()), v3(w.b[1].to_f64(), 0.0045, w.b[0].to_f64())) }
+}
+
+/// Where the crab stands: on top of the repeater.
+priv fn deep_perch() -> Pose { aim(deep_path(DEEP_REPEATER - 0.2).add(v3(0.0, 0.152, 0.0)), v3(-0.6, 0.0, -0.8), v3(0.0, 1.0, 0.0)) }
+
+priv fn Forge.deep_crab(mut f: Forge) {
+    f.begin(Part { host: .Seabed, rest: deep_perch(), from: 71.0, take: 0.8, snap: 71.0, until: 78.0, fill: 0.8 })
+    f.ink(AMBER, 0.8)
+    f.width = 0.9
+    f.loft([[{ let a = i.to_f64() / 14.0 * TAU
+        v3(0.052 * r.0 * std.f64.cos(a), 0.034 + r.1, 0.036 * r.0 * std.f64.sin(a)) } for i in 0u64..14] for r in [(0.75f64, -0.008f64), (1.0, 0.0), (0.8, 0.012), (0.35, 0.019)]], true, 2)
+    f.ink(EMBER, 1.0)
+    for s in [-1.0f64, 1.0] {
+        for k in 0u64..4 {
+            let z = 0.016 - k.to_f64() * 0.013
+            let out = 0.115 - 0.012 * (k.to_f64() - 1.2).abs()
+            let end = v3(s * out, -(out * out) * 3.2, z * 3.4)
+            f.run([v3(s * 0.045, 0.034, z), v3(s * 0.082, 0.062, z * 2.3), end], false)
+        }
+        // A claw, half open.
+        f.run([v3(s * 0.036, 0.034, 0.026), v3(s * 0.062, 0.040, 0.050), v3(s * 0.044, 0.034, 0.070), v3(s * 0.026, 0.032, 0.088), v3(s * 0.014, 0.032, 0.092)], false)
+        f.run([v3(s * 0.044, 0.034, 0.070), v3(s * 0.022, 0.034, 0.078), v3(s * 0.012, 0.032, 0.088)], false)
+        f.ink(WHITE, 1.4)
+        f.line(v3(s * 0.011, 0.044, 0.034), v3(s * 0.013, 0.056, 0.040))
+        f.ink(EMBER, 1.0)
+    }
+}
+
+/// The water's surface from below and above, moved by the shader.
+priv fn Forge.deep_surface(mut f: Forge) {
+    f.begin(Part { host: .Seabed, rest: put(0.0, DEEP_TOP, 0.0), from: DEEP_FROM, take: 1.0, snap: DEEP_FROM, until: 73.0, fill: 0.0, wave: true })
+    f.width = 0.8
+    for i in 0u64..72 {
+        let u = i.to_f64() / 35.5 - 1.0
+        let z = u * (0.35 + 0.65 * u.abs()) * 460.0
+        for k in 0u64..56 {
+            let (a, b) = (-420.0 + k.to_f64() * 15.0, -405.0 + k.to_f64() * 15.0)
+            let far = v3(a, 0.0, z).size() / 420.0
+            if far > 1.0 { continue }
+            f.ink(if (i * 5 + k * 3) % 19 == 0 { BONE } else { COLD }, 0.42 * (1.0 - far) * (1.0 - far))
+            f.line(v3(a, 0.0, z), v3(b, 0.0, z))
+        }
+    }
+}
+
+pub fn Forge.deep(mut f: Forge) {
+    f.deep_surface()
+    f.deep_floor()
+    f.deep_boulders()
+    f.deep_cable()
+    f.deep_cutaway()
+    f.deep_repeater()
+    f.deep_boat()
+    f.deep_rover()
+    f.deep_relics()
+}
+
+// Light and life
+
+/// How far along the cable the request is. It races in, slows as the picture closes on it, creeps
+/// along the fibre at a speed the eye can follow, and is off again after 80 s.
+pub fn deep_request(t: f64) -> f64 {
+    let off = std.f64.exp(4.6 * (t.min(83.0) - 80.0).max(0.0)) - 1.0
+    0.0215 - 0.002 * std.f64.exp(1.6 * (77.0 - t.max(68.0))) + 0.00028 * (t - 77.0) + 0.00006 * off
+}
+
+/// One stroke of light between two places near the cable.
+priv fn Film.deep_show(mut f: Film, a: V3, b: V3, width: f64, glow: f64, color: f64) {
+    f.spark(f.seabed.point(a), f.seabed.point(b), width, glow, color)
+}
+
+priv fn Film.deep_loop(mut f: Film, c: V3, x: V3, y: V3, n: u64, width: f64, glow: f64, color: f64) {
+    if glow < 0.004 { return }
+    let last = c.add(x)
+    for i in 1..n + 1 {
+        let a = i.to_f64() / n.to_f64() * TAU
+        let p = c.add(x.mul(std.f64.cos(a))).add(y.mul(std.f64.sin(a)))
+        f.deep_show(last, p, width, glow, color)
+        last = p
+    }
+}
+
+pub fn Film.deep_effects(mut f: Film) {
+    let t = f.t
+    if t < DEEP_FROM || t > DEEP_UNTIL + 0.6 { return }
+    let eye = f.seabed.inside(f.eye)
+    let on = during(DEEP_FROM, DEEP_UNTIL + 0.6, 0.7, t)
+    if t < 74.0 {
+        // What is out in the open water goes once the camera is down at the cable.
+        let open = on * ease(26.0, 40.0, f.far) * ease(-12.0, 6.0, DEEP_TOP - eye.y)
+        f.deep_shafts(open * ease(20.0, 70.0, eye.y))
+        f.deep_bubbles(eye, on)
+        f.deep_screw(open)
+        f.deep_sonar(open)
+        f.deep_whale(0, open)
+        f.deep_whale(1, open)
+    }
+    if t < 78.0 && f.far > 0.05 {
+        f.deep_school(eye, on * ease(68.5, 70.0, t) * ease(0.05, 0.4, f.far))
+        f.deep_jellies(on * ease(0.05, 0.4, f.far) * (1.0 - ease(18.0, 26.0, f.far)))
+        f.deep_message(on * ease(71.0, 72.0, t))
+        f.deep_lamps(on * ease(70.6, 71.4, t))
+    }
+    f.deep_snow(eye, on)
+    if t > 71.0 { f.deep_packets(on * ease(71.0, 71.6, t)) }
+    if f.far < 0.03 { f.deep_inside_glass(on * (1.0 - ease(0.006, 0.03, f.far))) }
+}
+
+/// Specks drifting down. They fill a box that wraps round the camera, at whatever scale it sees.
+priv fn Film.deep_snow(mut f: Film, eye: V3, on: f64) {
+    let scale = std.f64.ln(f.far.max(0.02) * 1.6) / std.f64.ln(4.0)
+    let base = std.f64.floor(scale)
+    let near = scale - base
+    let show = on * ease(0.004, 0.03, f.far) * (1.0 - ease(DEEP_TOP - 6.0, DEEP_TOP, eye.y))
+    if show < 0.01 { return }
+    for octave in 0u64..2 {
+        let box = std.f64.exp((base + octave.to_f64()) * std.f64.ln(4.0))
+        let weight = show * (if octave == 0 { 1.0 - near } else { near })
+        for i in 0u64..180 {
+            let n = i.to_f64() + octave.to_f64() * 300.0
+            let fall = f.t * 0.012 * (0.6 + chance(n + 7.0))
+            let u = v3(chance(n) + 0.02 * std.f64.sin(f.t * 0.5 + n), chance(n + 500.0) - fall, chance(n + 900.0) + 0.02 * std.f64.cos(f.t * 0.4 + n))
+            let p = v3(fract(u.x - eye.x / box) - 0.5, fract(u.y - eye.y / box) - 0.5, fract(u.z - eye.z / box) - 0.5)
+            let edge = 1.0 - ease(0.3, 0.5, p.size())
+            let at = eye.add(p.mul(box))
+            if at.y > DEEP_TOP { continue }
+            f.deep_show(at, at.add(v3(0.0, box * 0.0012, 0.0)), 1.2 + 1.3 * chance(n + 3.0), weight * edge * (0.25 + 1.1 * chance(n + 21.0) * chance(n + 21.0)), if i % 5 == 0 { COLD } else { BONE })
+        }
+    }
+}
+
+/// Sunlight that comes through the waves in shafts and is gone by a hundred metres down.
+priv fn Film.deep_shafts(mut f: Film, on: f64) {
+    if on < 0.01 { return }
+    for i in 0u64..44 {
+        let n = i.to_f64()
+        let group = std.f64.floor(n / 4.0)
+        let (x, z) = ((chance(group * 3.0 + 1.0) - 0.5) * 260.0 + (chance(n) - 0.5) * 16.0, (chance(group * 3.0 + 2.0) - 0.5) * 260.0 + (chance(n + 60.0) - 0.5) * 16.0)
+        let sway = 5.0 * std.f64.sin(f.t * 0.5 + group)
+        let flicker = 0.55 + 0.45 * std.f64.sin(f.t * (0.8 + chance(n)) + n * 2.0)
+        let long = 60.0 + 60.0 * chance(n + 90.0)
+        for k in 0u64..5 {
+            let (u, w) = (k.to_f64() / 5.0, (k + 1).to_f64() / 5.0)
+            f.deep_show(v3(x + (24.0 + sway) * u, DEEP_TOP - long * u, z + 12.0 * u), v3(x + (24.0 + sway) * w, DEEP_TOP - long * w, z + 12.0 * w), 1.1, on * flicker * 0.30 * (1.0 - u) * (1.0 - u), COLD)
+        }
+    }
+}
+
+/// The air the camera drags under with it.
+priv fn Film.deep_bubbles(mut f: Film, eye: V3, on: f64) {
+    let under = DEEP_TOP - eye.y
+    let show = on * ease(-4.0, 4.0, under) * (1.0 - ease(55.0, 120.0, under))
+    if show < 0.01 { return }
+    let (right, up) = (f.lens.x, f.lens.y)
+    for i in 0u64..70 {
+        let n = i.to_f64() * 1.7 + 31.0
+        let life = fract(chance(n) + f.t * (0.25 + 0.25 * chance(n + 4.0)))
+        let away = 12.0 + 90.0 * chance(n + 8.0)
+        let side = (chance(n + 12.0) - 0.5) * away * 0.9
+        let high = (life - 0.55) * away * 0.7
+        let wobble = 0.02 * away * std.f64.sin(f.t * 5.0 + n)
+        let at = eye.add(f.lens.z.mul(away)).add(right.mul(side + wobble)).add(up.mul(high))
+        if at.y > DEEP_TOP - 0.5 { continue }
+        let r = away * (0.0022 + 0.007 * chance(n + 16.0) * chance(n + 16.0))
+        f.deep_loop(at, right.mul(r), up.mul(r * 0.78), 11, 1.0, show * 0.55 * during(0.0, 1.0, 0.2, life), if i % 3 == 0 { BONE } else { COLD })
+    }
+}
+
+/// Seven swept blades turning slowly behind the submarine.
+priv fn Film.deep_screw(mut f: Film, on: f64) {
+    if on < 0.01 { return }
+    let boat = deep_submarine(f.t)
+    let far = boat.at.sub(f.seabed.inside(f.eye)).size()
+    let glow = on * std.f64.exp(-far / 260.0)
+    for i in 0u64..7 {
+        let a = i.to_f64() / 7.0 * TAU + f.t * 1.9
+        for edge in [-1.0f64, 1.0] {
+            let last = V3 {}
+            for k in 0u64..7 {
+                let u = k.to_f64() / 6.0
+                let half = edge * (0.45 + 0.75 * std.f64.sin(u * 2.7)) * 0.5
+                let p = boat.point(polar(0.5 + 2.4 * u, a + 0.75 * u * u + half * 0.5 / (0.6 + u), -56.0 + half * 0.9 - 0.7 * u * u))
+                if k > 0 { f.deep_show(last, p, 1.1, glow * 0.95, if edge > 0.0 { BONE } else { EMBER }) }
+                last = p
+            }
+        }
+    }
+    f.deep_loop(boat.point(v3(0.0, 0.0, -56.0)), boat.x.mul(0.5), boat.y.mul(0.5), 12, 1.0, glow * 0.9, AMBER)
+}
+
+/// Rings of sound from the bow, slowed down far enough to see.
+priv fn Film.deep_sonar(mut f: Film, on: f64) {
+    if on < 0.01 { return }
+    for k in 0u64..3 {
+        let age = fract(f.t / 3.0 + k.to_f64() * 0.09)
+        let sent = f.t - age * 3.0
+        let boat = deep_submarine(sent)
+        let c = boat.point(v3(0.0, 0.0, 50.0))
+        let r = 4.0 + age * 190.0
+        let glow = on * 0.6 * (1.0 - age) * (1.0 - age) * (1.0 - k.to_f64() * 0.25)
+        f.deep_loop(c, boat.x.mul(r), boat.z.mul(r), 64, 1.0, glow, COLD)
+        f.deep_loop(c, boat.x.mul(r), boat.y.mul(r), 48, 0.8, glow * 0.35, COLD)
+    }
+}
+
+/// A whale, and the calf that keeps to her side.
+priv fn Film.deep_whale(mut f: Film, which: u64, on: f64) {
+    let calf = which == 1
+    let long = if calf { 6.0 } else { 15.0 }
+    let u = (f.t - 70.0) * 2.1
+    let beat = f.t * (if calf { 2.3 } else { 1.5 }) + (if calf { 1.0 } else { 0.0 })
+    let ahead = v3(0.78, 0.10, -0.6).unit()
+    let at = v3(-92.0, 88.0, -28.0).add(ahead.mul(u)).add(if calf { v3(2.4, -4.4, 5.6) } else { V3 {} })
+    let body = aim(at, ahead, v3(0.0, 1.0, 0.0))
+    let away = at.sub(f.seabed.inside(f.eye)).size()
+    let glow = on * std.f64.exp(-away / 170.0) * ease(2.0, 20.0, f.far)
+    if glow < 0.004 { return }
+    // From the nose at 0 to the notch of the flukes at 1.
+    for row in 0u64..14 {
+        let (p, q) = (row.to_f64() / 14.0, (row + 1).to_f64() / 14.0)
+        for k in 0u64..10 {
+            let a = (k.to_f64() + 0.5) / 10.0 * TAU
+            f.deep_show(deep_flank(body, long, beat, p, a), deep_flank(body, long, beat, q, a), 0.9, glow * (if k < 5 { 0.75 } else { 0.4 }), if k < 5 { BONE } else { COLD })
+            if row % 2 == 1 { f.deep_show(deep_flank(body, long, beat, p, a), deep_flank(body, long, beat, p, a + TAU / 10.0), 0.8, glow * 0.32, EMBER) }
+        }
+    }
+    let tail = deep_flank(body, long, beat, 1.0, 0.0)
+    let tip = std.f64.sin(beat - 3.9) * 0.05 * long
+    for s in [-1.0f64, 1.0] {
+        let fluke = [v3(0.0, 0.0, 0.0), v3(s * 0.05, 0.2, 0.012), v3(s * 0.15, 1.0, -0.055), v3(s * 0.08, 0.8, -0.045), v3(0.0, 0.5, -0.028)]
+        for i in 1..fluke.len() {
+            let (p, q) = (fluke[i - 1], fluke[i])
+            f.deep_show(tail.add(body.turn(v3(p.x * long, p.y * tip, p.z * long))), tail.add(body.turn(v3(q.x * long, q.y * tip, q.z * long))), 1.0, glow, BONE)
+        }
+        let flap = 0.05 * std.f64.sin(beat * 0.5 + 0.6)
+        let fin = [v3(s * 0.085, -0.03, 0.22), v3(s * 0.20, -0.07 + flap, 0.13), v3(s * 0.26, -0.085 + flap * 1.6, 0.05), v3(s * 0.18, -0.07 + flap, 0.08), v3(s * 0.085, -0.035, 0.16)]
+        for i in 1..fin.len() { f.deep_show(body.point(fin[i - 1].mul(long)), body.point(fin[i].mul(long)), 1.0, glow * 0.9, BONE) }
+    }
+}
+
+/// A point on the whale's skin: `u` along it, `a` round it. The beat runs down the body.
+priv fn deep_flank(body: Pose, long: f64, beat: f64, u: f64, a: f64) -> V3 {
+    let r = 0.098 * long * std.f64.sqrt(unit(u * 3.4) * (2.0 - unit(u * 3.4))) * (1.0 - 0.94 * ease(0.34, 1.02, u))
+    let heave = 0.05 * long * u * u * std.f64.sin(beat - u * 3.0)
+    body.point(v3(r * 0.9 * std.f64.cos(a), heave + r * std.f64.sin(a), long * (0.5 - u)))
+}
+
+/// Where fish `i` is. The school runs round a loop that crosses the cable; each fish keeps a loose
+/// place in it, and all are pushed aside by the cable the way water is.
+priv fn deep_fish(i: u64, t: f64) -> V3 {
+    let n = i.to_f64()
+    let s = t * 0.42 + (chance(n) - 0.5) * 2.5 + 0.07 * std.f64.sin(t * 0.9 + n)
+    let r = 0.62 + 0.22 * std.f64.sin(t * 0.7 + s * 2.0)
+    let a = chance(n + 200.0) * TAU + 0.5 * std.f64.sin(t * 0.35 + s)
+    let out = std.f64.sqrt(chance(n + 400.0)) * r
+    let c = v3(2.1 * std.f64.sin(s), 0.72 + 0.42 * std.f64.sin(s * 2.0 + 0.7), 0.9 + 2.5 * std.f64.cos(s))
+    let across = v3(std.f64.sin(s), 0.0, std.f64.cos(s))
+    let p = c.add(across.mul(out * std.f64.cos(a))).add(v3(0.0, out * 0.7 * std.f64.sin(a) + 0.05 * std.f64.sin(t * 1.6 + n * 2.0), 0.0))
+    let m = deep_path(p.z)
+    let (dx, dy) = (p.x - m.x, p.y - m.y)
+    let d = std.f64.sqrt(dx * dx + dy * dy).max(0.001)
+    let k = std.f64.sqrt(d * d + 0.05) / d
+    let floor = deep_ground(m.x + dx * k, p.z) + 0.12
+    let y = m.y + dy * k - floor
+    v3(m.x + dx * k, floor + 0.5 * (y + std.f64.sqrt(y * y + 0.02)), p.z)
+}
+
+/// Fish as strokes of light: the back, the belly and the tail. A flank turned to the light flashes.
+priv fn Film.deep_school(mut f: Film, eye: V3, on: f64) {
+    if on < 0.01 || f.far > 26.0 { return }
+    let show = on * (1.0 - ease(18.0, 26.0, f.far))
+    for i in 0u64..165 {
+        let n = i.to_f64()
+        let at = deep_fish(i, f.t)
+        let way = deep_fish(i, f.t + 0.05).sub(deep_fish(i, f.t - 0.05)).mul(10.0)
+        let ahead = way.unit()
+        let left = v3(0.0, 1.0, 0.0).cross(ahead).unit()
+        let up = ahead.cross(left)
+        let long = 0.17 + 0.09 * chance(n + 77.0)
+        let to_eye = eye.sub(at).unit()
+        let shine = left.dot(to_eye.add(v3(0.35, 0.75, 0.2)).unit()).abs()
+        let glow = show * (0.20 + 1.5 * std.f64.exp(10.0 * std.f64.ln(shine.max(0.01))))
+        let beat = f.t * (9.0 + 3.0 * way.size()) + n * 1.9
+        let (back, belly) = (at.add(ahead.mul(long * 0.5)), at.add(ahead.mul(long * 0.5)))
+        for k in 1u64..4 {
+            let u = [0.0f64, 0.3, 0.62, 0.86][k]
+            let half = [0.0f64, 0.135, 0.105, 0.022][k] * long
+            let mid = at.add(ahead.mul(long * (0.5 - u))).add(left.mul(deep_bend(u, beat) * long))
+            let (p, q) = (mid.add(up.mul(half)), mid.sub(up.mul(half)))
+            f.deep_show(back, p, 1.0, glow, BONE)
+            f.deep_show(belly, q, 0.9, glow * 0.7, COLD)
+            back = p
+            belly = q
+        }
+        let root = back.toward(belly, 0.5)
+        let fork = at.add(ahead.mul(-long * 0.54)).add(left.mul(deep_bend(1.05, beat) * long))
+        for s in [-1.0f64, 1.0] { f.deep_show(root, fork.add(up.mul(s * 0.1 * long)), 0.9, glow * 0.9, BONE) }
+    }
+}
+
+/// How far a fish's middle is bent aside at `u`: a wave that runs down it and grows to the tail.
+priv fn deep_bend(u: f64, beat: f64) -> f64 { (0.015 + 0.09 * u * u) * std.f64.sin(beat - u * 4.2) }
+
+priv fn Film.deep_jellies(mut f: Film, on: f64) {
+    f.deep_jelly(v3(-1.5, 1.5, 2.6), 0.24, 0.0, on)
+    f.deep_jelly(v3(-3.4, 2.5, -3.6), 0.34, 2.1, on * 0.75)
+    f.deep_jelly(v3(3.6, 3.1, -5.0), 0.30, 4.0, on * 0.6)
+}
+
+/// How closed the bell is: a quick squeeze, then a slow opening.
+priv fn deep_pulse(p: f64) -> f64 {
+    let u = fract(p)
+    if u < 0.28 { ease(0.0, 0.28, u) } else { 1.0 - ease(0.28, 1.0, u) }
+}
+
+/// A jellyfish `r` across the half of its bell. The rim closes after the crown and the arms trail it.
+priv fn Film.deep_jelly(mut f: Film, home: V3, r: f64, seed: f64, on: f64) {
+    if on < 0.01 { return }
+    let beat = f.t * 0.55 + seed
+    let lean = v3(0.16 * std.f64.sin(f.t * 0.3 + seed), 1.0, 0.14 * std.f64.cos(f.t * 0.26 + seed)).unit()
+    // Each squeeze lifts it, and it sinks back between.
+    let rise = 0.30 * r * deep_pulse(beat - 0.16)
+    let at = home.add(v3(0.12 * std.f64.sin(f.t * 0.2 + seed), rise + 0.05 * (f.t - 72.0), 0.1 * std.f64.cos(f.t * 0.17)))
+    let p = aim(at, v3(0.3, 0.0, 1.0), lean)
+    let bell = Pose { x: p.x, y: lean, z: p.x.cross(lean), at }
+    let ribs: u64 = 12
+    for k in 0..ribs {
+        let a = k.to_f64() / ribs.to_f64() * TAU
+        let last = deep_bell(bell, r, beat, 0.0, a)
+        for i in 1u64..7 {
+            let q = deep_bell(bell, r, beat, i.to_f64() / 6.0, a)
+            f.deep_show(last, q, 0.9, on * (0.16 + 0.06 * i.to_f64()), COLD)
+            last = q
+        }
+        let next = deep_bell(bell, r, beat, 1.0, a + TAU / ribs.to_f64())
+        let lappet = deep_bell(bell, r, beat, 1.07, a + TAU / ribs.to_f64() * 0.5)
+        f.deep_show(last, lappet, 1.2, on * 1.0, BONE)
+        f.deep_show(lappet, next, 1.2, on * 1.0, BONE)
+        f.deep_show(deep_bell(bell, r, beat, 0.55, a), deep_bell(bell, r, beat, 0.55, a + TAU / ribs.to_f64()), 0.8, on * 0.22, COLD)
+        // Tentacles hang from the rim, a wave running down each.
+        let t0 = last
+        for i in 1u64..8 {
+            let u = i.to_f64() / 7.0
+            let hang = deep_strand_of(bell, r, beat, seed, u, a, f.t)
+            if k % 2 == 0 || i < 5 { f.deep_show(t0, hang, 0.8, on * 0.42 * (1.0 - u * 0.8), EMBER) }
+            t0 = hang
+        }
+    }
+    // Four arms and the four rings that show through the crown.
+    for k in 0u64..4 {
+        let a = (k.to_f64() + 0.5) / 4.0 * TAU
+        let c = deep_bell(bell, r * 0.42, beat, 0.62, a).add(lean.mul(r * 0.30))
+        f.deep_loop(c, bell.x.mul(r * 0.13), bell.z.mul(r * 0.13), 8, 0.9, on * 0.5, AMBER)
+        let last = bell.point(v3(0.05 * r * std.f64.cos(a), 0.1 * r, 0.05 * r * std.f64.sin(a)))
+        for i in 1u64..9 {
+            let u = i.to_f64() / 8.0
+            let q = bell.point(v3(r * (0.05 + 0.16 * u) * std.f64.cos(a + u) + r * 0.13 * u * std.f64.sin(f.t * 1.4 - u * 5.0 + a), r * (0.1 - 1.9 * u + 0.18 * deep_pulse(beat - 0.2 * u)), r * (0.05 + 0.16 * u) * std.f64.sin(a + u) + r * 0.13 * u * std.f64.cos(f.t * 1.2 - u * 5.0 + a)))
+            f.deep_show(last, q, 1.3, on * 0.55 * (1.0 - u * 0.7), BONE)
+            last = q
+        }
+    }
+}
+
+priv fn deep_bell(p: Pose, r: f64, beat: f64, u: f64, a: f64) -> V3 {
+    let shut = deep_pulse(beat - 0.14 * u)
+    let bow = u * (1.62 - 0.12 * shut)
+    let wide = r * std.f64.sin(bow) * (1.0 - 0.34 * shut * u * u)
+    p.point(v3(wide * std.f64.cos(a), r * (0.78 + 0.22 * shut) * std.f64.cos(bow), wide * std.f64.sin(a)))
+}
+
+/// The point `u` down a tentacle. Its top is the rim.
+priv fn deep_strand_of(p: Pose, r: f64, beat: f64, seed: f64, u: f64, a: f64, t: f64) -> V3 {
+    let rim = deep_bell(p, r, beat - 0.30 * u, 1.0, a)
+    let long = r * (2.6 + 1.2 * chance(a * 3.0 + seed)) * u
+    let wave = 0.34 * r * u * std.f64.sin(t * 1.7 - u * 6.0 + a * 2.0)
+    rim.add(p.y.mul(-long)).add(p.x.mul(wave - 0.25 * r * u * std.f64.cos(a))).add(p.z.mul(0.34 * r * u * std.f64.cos(t * 1.3 - u * 5.0 + a) - 0.25 * r * u * std.f64.sin(a)))
+}
+
+/// The first official words sent under the Atlantic, on 16 August 1858, still going by in Morse.
+priv const DEEP_WORDS: str = ". ..- .-. --- .--. . / .- -. -.. / .- -- . .-. .. -.-. .- / .- .-. . / ..- -. .. - . -.. / -... -.-- / - . .-.. . --. .-. .- .--. .... / "
+
+priv fn Film.deep_message(mut f: Film, on: f64) {
+    if on < 0.01 { return }
+    let unit_long = 0.032
+    let whole: f64 = 0.0
+    for i in 0..DEEP_WORDS.len() { whole += deep_beats(DEEP_WORDS.byte(i)) }
+    let at: f64 = 0.0
+    for i in 0..DEEP_WORDS.len() {
+        let c = DEEP_WORDS.byte(i)
+        // The first letter leads, so it is the furthest along.
+        let head = DEEP_BREAK - fract((at + 4.0) / whole - (f.t - 71.0) * 0.012) * whole * unit_long
+        at += deep_beats(c)
+        if c == ' ' || c == '/' || head < -7.0 { continue }
+        let tail = head - (deep_beats(c) - 1.0) * unit_long
+        let show = on * std.f64.exp(-head.abs() / 4.0) * ease(DEEP_BREAK, DEEP_BREAK - 0.2, head)
+        f.deep_show(deep_telegraph(tail).add(v3(0.0, DEEP_OLD, 0.0)), deep_telegraph(head).add(v3(0.0, DEEP_OLD, 0.0)), 1.6, show * 1.4, AMBER)
+    }
+}
+
+/// How long a mark lasts, with the silence after it.
+priv fn deep_beats(c: u8) -> f64 { if c == '-' { 4.0 } else { 2.0 } }
+
+/// The robot's two lamps, and what they light on the cable.
+priv fn Film.deep_lamps(mut f: Film, on: f64) {
+    if on < 0.01 { return }
+    let rover = deep_robot()
+    for x in [-0.32f64, 0.32] {
+        let from = v3(x, 0.14, 0.72)
+        f.deep_show(rover.point(from), rover.point(from), 4.0, on * 2.4, WHITE)
+        for k in 0u64..12 {
+            let a = k.to_f64() / 12.0 * TAU
+            for i in 0u64..4 {
+                let (u, w) = (i.to_f64() * 0.42, (i + 1).to_f64() * 0.42)
+                f.deep_show(rover.point(from.add(polar(0.05 + u * 0.32, a, u))), rover.point(from.add(polar(0.05 + w * 0.32, a, w))), 0.8, on * 0.13 * (1.0 - u / 1.7), BONE)
+            }
+        }
+    }
+}
+
+/// How much of the fibre can be seen at `z`: all of it where it is bare, little through the jacket.
+priv fn deep_bare(z: f64) -> f64 { ease(0.005, 0.009, z) * (1.0 - ease(0.038, 0.042, z)) }
+
+/// Light in all sixteen fibres. One fibre of a pair carries it out and the other brings it back.
+priv fn Film.deep_packets(mut f: Film, on: f64) {
+    let t = f.t
+    let wide = ease(0.25, 1.2, f.far)
+    if wide > 0.01 {
+        for i in 0u64..56 {
+            let n = i.to_f64()
+            let out = i % 2 == 0
+            let u = fract(chance(n) + (if out { t } else { -t }) * 0.11)
+            let z = -24.0 + 48.0 * u
+            let long = 0.35 + 0.5 * chance(n + 40.0)
+            for k in 0u64..4 {
+                let (a, b) = (z - (if out { 1.0 } else { -1.0 }) * long * k.to_f64() / 4.0, z - (if out { 1.0 } else { -1.0 }) * long * (k + 1).to_f64() / 4.0)
+                f.deep_show(deep_path(a), deep_path(b), 1.6, on * wide * 3.2 * (1.0 - k.to_f64() / 4.0) * during(0.0, 1.0, 0.15, u), COLD)
+            }
+        }
+    }
+    let close = (1.0 - ease(0.3, 0.9, f.far)) * ease(0.0008, 0.006, f.far)
+    if close > 0.01 {
+        for k in 0..DEEP_FIBRES {
+            for i in 0u64..5 {
+                let n = k.to_f64() * 9.0 + i.to_f64()
+                let out = k % 2 == 0
+                let u = fract((i.to_f64() + 0.7 * chance(n)) / 5.0 + (if out { t } else { -t }) * (0.42 + 0.1 * chance(k.to_f64())))
+                let z = -0.11 + 0.23 * u
+                let long = (if out { -1.0 } else { 1.0 }) * (0.004 + 0.006 * chance(n + 3.0))
+                let glow = on * close * during(0.0, 1.0, 0.1, u) * mix(3.4, 1.7, deep_bare(z))
+                f.deep_show(deep_strand(k, z), deep_strand(k, z + long * 0.4), 1.8, glow, COLD)
+                f.deep_show(deep_strand(k, z + long * 0.4), deep_strand(k, z + long), 1.2, glow * 0.4, COLD)
+            }
+        }
+    }
+    f.deep_mine(on * ease(0.0006, 0.004, f.far))
+}
+
+/// The request: white at its head, amber behind.
+priv fn Film.deep_mine(mut f: Film, on: f64) {
+    let z = deep_request(f.t)
+    let long = (f.far * 0.30).min(3.0)
+    let last = deep_fibre(z)
+    for k in 1u64..17 {
+        let u = k.to_f64() / 16.0
+        let p = deep_fibre(z - long * u)
+        let lift = mix(8.0, 2.2, deep_bare(z - long * u)) * on * (1.0 - u) * (1.0 - u)
+        f.deep_show(last, p, 3.0 - 1.6 * u, lift, if u < 0.25 { WHITE } else { AMBER })
+        last = p
+    }
+    let head = deep_fibre(z)
+    f.deep_show(head, head, 6.0, on * mix(9.0, 3.0, deep_bare(z)), WHITE)
+}
+
+/// Which side of the core a ray is on at `z`: 1 and -1 are the walls it turns at.
+priv fn deep_zigzag(z: f64, half: f64) -> f64 {
+    let u = fract(z / (2.0 * half))
+    if u < 0.5 { 4.0 * u - 1.0 } else { 3.0 - 4.0 * u }
+}
+
+/// Inside the glass. The ray meets the wall of the core so flat that it cannot leave.
+priv fn Film.deep_inside_glass(mut f: Film, on: f64) {
+    if on < 0.01 { return }
+    let middle = f.seabed.inside(f.eye.add(f.lens.z.mul(f.far))).z
+    let (x, y) = (v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0))
+    // Rings on the glass every 50 microns, or twice that for each doubling of the view.
+    let level = (std.f64.ln(f.far / 0.00035) / std.f64.ln(2.0)).max(0.0)
+    let gap = 0.00005 * std.f64.exp(std.f64.floor(level) * std.f64.ln(2.0))
+    let first = std.f64.floor(middle / gap)
+    for i in 0u64..27 {
+        let n = first + i.to_f64() - 13.0
+        let z = n * gap
+        let odd = fract(n * 0.5) > 0.25
+        let edge = 1.0 - ease(6.0, 13.0, (n - middle / gap).abs())
+        let glow = on * edge * (if odd { 1.0 - fract(level) } else { 1.0 })
+        let c = deep_fibre(z)
+        f.deep_loop(c, x.mul(DEEP_GLASS), y.mul(DEEP_GLASS), 30, 0.8, glow * 0.26, if fract(n * 0.25) < 0.1 { BONE } else { EMBER })
+        f.deep_loop(c, x.mul(DEEP_CORE), y.mul(DEEP_CORE), 12, 0.8, glow * 0.42, COLD)
+    }
+    let reach = 13.0 * gap
+    for k in 0u64..12 {
+        let a = k.to_f64() / 12.0 * TAU
+        for i in 0u64..12 {
+            let (p, q) = (middle + reach * (i.to_f64() / 6.0 - 1.0), middle + reach * ((i + 1).to_f64() / 6.0 - 1.0))
+            let glow = on * (if i == 0 || i == 11 { 0.3 } else if i == 1 || i == 10 { 0.65 } else { 1.0 })
+            f.deep_show(deep_fibre(p).add(polar(DEEP_GLASS, a, 0.0)), deep_fibre(q).add(polar(DEEP_GLASS, a, 0.0)), 0.9, glow * 0.34, BONE)
+            if k % 3 == 0 { f.deep_show(deep_fibre(p).add(polar(DEEP_CORE, a, 0.0)), deep_fibre(q).add(polar(DEEP_CORE, a, 0.0)), 0.8, glow * 0.2, COLD) }
+        }
+    }
+    f.deep_ray(middle, on * (1.0 - ease(0.0015, 0.006, f.far)))
+}
+
+/// The rays' whole paths faintly, and on them what is being sent. The request says "GET /" in ones
+/// and noughts, eight to a letter; other colours of light share its glass and say other things.
+priv fn Film.deep_ray(mut f: Film, middle: f64, on: f64) {
+    if on < 0.01 { return }
+    let half = 2.0 * DEEP_CORE / (std.f64.sin(DEEP_SLANT) / std.f64.cos(DEEP_SLANT))
+    let first = std.f64.floor(middle / half)
+    for ray in 0u64..3 {
+        for i in 0u64..14 {
+            let a = (first + i.to_f64() - 7.0 + ray.to_f64() / 3.0) * half
+            let glow = on * (if ray == 0 { 0.8 } else { 0.3 }) * (1.0 - ease(3.0, 7.0, (a - middle).abs() / half))
+            f.deep_show(deep_ray_at(ray, a, half), deep_ray_at(ray, a + half, half), 0.9, glow, if ray == 0 { AMBER } else { COLD })
+        }
+    }
+    let head = deep_request(f.t)
+    let word = "GET /"
+    let bit = 0.000022
+    for i in 0u64..40 {
+        if (word.byte(i / 8).to_u64() >> (7 - i % 8)) & 1 == 0 { continue }
+        let z = head - i.to_f64() * bit
+        f.deep_bit(0, z, bit * 0.8, half, on * 3.2, 3.4)
+        // A ring where it has just turned at the wall.
+        let turn = std.f64.floor(z / half) * half
+        let since = (z - turn) / half
+        if since < 0.4 {
+            let r = DEEP_CORE * (1.0 + since * 2.4)
+            f.deep_loop(deep_fibre(turn), v3(r, 0.0, 0.0), v3(0.0, r, 0.0), 14, 1.0, on * 0.8 * (1.0 - since / 0.4), AMBER)
+        }
+    }
+    for ray in 1u64..3 {
+        let from = std.f64.floor((middle - head) / bit)
+        for i in 0u64..44 {
+            let n = from + i.to_f64() - 22.0
+            if chance(n + ray.to_f64() * 57.0) < 0.5 { continue }
+            f.deep_bit(ray, head + n * bit, bit * 0.7, half, on * 1.1 * (1.0 - ease(12.0, 22.0, (i.to_f64() - 22.0).abs())), 2.0)
+        }
+    }
+}
+
+/// One pulse, laid along its ray so that it bends where the ray does.
+priv fn Film.deep_bit(mut f: Film, ray: u64, z: f64, long: f64, half: f64, glow: f64, width: f64) {
+    for k in 0u64..4 {
+        let (a, b) = (z - long * k.to_f64() / 4.0, z - long * (k + 1).to_f64() / 4.0)
+        f.deep_show(deep_ray_at(ray, a, half), deep_ray_at(ray, b, half), width, glow * (1.0 - 0.12 * k.to_f64()), if ray > 0 { COLD } else if k < 2 { WHITE } else { AMBER })
+    }
+}
+
+priv fn deep_ray_at(ray: u64, z: f64, half: f64) -> V3 {
+    deep_fibre(z).add(polar(DEEP_CORE * deep_zigzag(z - ray.to_f64() * half / 3.0, half), TAU * (0.25 + ray.to_f64() / 6.0), 0.0))
+}

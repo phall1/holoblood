@@ -22,6 +22,9 @@ pub enum Host {
     Earth
     Craft
     Sky
+    /// The room the request starts in, and the sea floor it crosses. Both stand upright, y up.
+    Hall
+    Seabed
     Arm(u64, u64)
 }
 
@@ -45,6 +48,8 @@ pub struct Part {
     until: f64 = 1000.0
     /// Turns a second about its own z.
     spin: f64 = 0.0
+    /// Radians a second round its orbit, by the orbit clock.
+    orbit: f64 = 0.0
     /// Which way it is drawn in.
     sweep: V3 = V3 { z: 1.0 }
     gain: f64 = 1.0

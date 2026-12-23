@@ -17,5 +17,5 @@ blood toolchain install "$tag"
 blood pkg update
 blood check
 blood test packages
-blood lint
+blood lint packages
 echo "Moved to Blood $tag. Read packages/cells against its std.hot, then rebuild with packages/player/build.sh."

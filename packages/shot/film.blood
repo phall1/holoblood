@@ -2,7 +2,7 @@
 namespace shot
 
 /// Seconds. At the end the picture is the first one again.
-pub const LENGTH: f64 = 64.0
+pub const LENGTH: f64 = 120.0
 /// The tangent of half the angle the camera sees from top to bottom is one over this.
 priv const FOCAL: f64 = 2.9
 priv const CORE: V3 = V3 { y: -EARTH }
@@ -21,16 +21,20 @@ pub struct Draw {
     flash: f32
     lines: [u32; 2]
     faces: [u32; 2]
+    /// The way to the sun from inside the part, and whether it is the ground.
+    sun: [f32; 3]
+    ground: f32
 }
 
 @derive(Copy)
-priv enum Spot { Ball, Bearing, Gears, Engine, Jet, Ship, Craft, Globe }
+priv enum Spot { Ball, Bearing, Gears, Engine, Jet, Ship, Globe, Lap, Hall, Packet, Water, Sub, Cable, Glass, Middle, Rider, Deck, Craft }
 
 @derive(Copy)
 priv struct Key { t: f64, on: Spot, far: f64, yaw: f64, pitch: f64 }
 
-/// The camera: what it looks at, from how far, and from where round it.
-priv const KEYS: [Key; 17] = [
+/// The camera: what it looks at, from how far, and from where round it. Angles are in the frame of the
+/// thing looked at, so up is up on the ground anywhere.
+priv const KEYS: [Key; 49] = [
     Key { t: 0.0, on: .Ball, far: 0.033, yaw: 0.62, pitch: 0.3 }
     Key { t: 3.2, on: .Bearing, far: 0.24, yaw: 0.95, pitch: 0.34 }
     Key { t: 6.4, on: .Gears, far: 0.95, yaw: 0.72, pitch: 0.42 }
@@ -44,14 +48,42 @@ priv const KEYS: [Key; 17] = [
     Key { t: 31.4, on: .Jet, far: 52.0, yaw: 1.0, pitch: 0.16 }
     Key { t: 34.6, on: .Jet, far: 40.0, yaw: 1.75, pitch: 0.12 }
     Key { t: 38.2, on: .Jet, far: 44.0, yaw: 2.55, pitch: 0.24 }
-    Key { t: 41.8, on: .Jet, far: 50.0, yaw: 2.2, pitch: 0.3 }
-    Key { t: 46.4, on: .Globe, far: 2.3e7, yaw: 3.3, pitch: 0.95 }
-    Key { t: 51.0, on: .Craft, far: 27.0, yaw: 4.0, pitch: 0.16 }
-    Key { t: 54.2, on: .Craft, far: 33.0, yaw: 4.5, pitch: 0.24 }
-]
-priv const LAST: [Key; 2] = [
-    Key { t: 59.2, on: .Globe, far: 3.1e7, yaw: 6.0, pitch: 0.42 }
-    Key { t: 64.0, on: .Globe, far: 0.033 * EARTH / BALL, yaw: 0.62 + TAU, pitch: 0.3 }
+    Key { t: 41.4, on: .Jet, far: 50.0, yaw: 2.3, pitch: 0.3 }
+    Key { t: 45.2, on: .Globe, far: 2.2e7, yaw: 3.3, pitch: 0.95 }
+    Key { t: 47.6, on: .Lap, far: 1.5e6, yaw: 3.35, pitch: 0.3 }
+    Key { t: 52.4, on: .Lap, far: 1.3e6, yaw: 2.95, pitch: 0.26 }
+    Key { t: 54.2, on: .Hall, far: 330.0, yaw: 2.3, pitch: 0.95 }
+    Key { t: 56.0, on: .Hall, far: 62.0, yaw: 2.42, pitch: 1.02 }
+    Key { t: 58.0, on: .Hall, far: 6.6, yaw: 2.5, pitch: 0.92 }
+    Key { t: 60.0, on: .Hall, far: 0.78, yaw: 2.6, pitch: 0.98 }
+    Key { t: 62.0, on: .Hall, far: 0.11, yaw: 2.7, pitch: 1.0 }
+    Key { t: 64.0, on: .Packet, far: 0.08, yaw: 2.75, pitch: 0.92 }
+    Key { t: 65.2, on: .Packet, far: 0.3, yaw: 2.6, pitch: 0.7 }
+    Key { t: 66.2, on: .Packet, far: 2.6, yaw: 2.7, pitch: 0.42 }
+    Key { t: 67.2, on: .Packet, far: 6.0, yaw: 2.85, pitch: 0.32 }
+    Key { t: 68.0, on: .Water, far: 2.4e5, yaw: 0.9, pitch: 0.9 }
+    Key { t: 69.1, on: .Water, far: 240.0, yaw: 0.4, pitch: 0.3 }
+    Key { t: 70.4, on: .Sub, far: 135.0, yaw: 0.75, pitch: 0.2 }
+    Key { t: 72.2, on: .Cable, far: 5.4, yaw: 1.05, pitch: 0.24 }
+    Key { t: 74.5, on: .Cable, far: 0.125, yaw: 1.2, pitch: 0.42 }
+    Key { t: 76.5, on: .Cable, far: 0.10, yaw: 1.25, pitch: 0.36 }
+    Key { t: 78.0, on: .Glass, far: 0.0011, yaw: 1.9, pitch: 0.3 }
+    Key { t: 79.4, on: .Glass, far: 0.00016, yaw: 2.55, pitch: 0.2 }
+    Key { t: 80.9, on: .Glass, far: 0.00016, yaw: 2.75, pitch: 0.16 }
+    Key { t: 83.6, on: .Middle, far: 9.0e6, yaw: 0.6, pitch: 0.75 }
+    Key { t: 86.0, on: .Middle, far: 8.0e6, yaw: 0.35, pitch: 0.6 }
+    Key { t: 88.6, on: .Rider, far: 60.0, yaw: 2.5, pitch: 0.25 }
+    Key { t: 91.0, on: .Rider, far: 70.0, yaw: 3.05, pitch: 0.13 }
+    Key { t: 97.0, on: .Rider, far: 70.0, yaw: 3.2, pitch: 0.1 }
+    Key { t: 99.8, on: .Deck, far: 7.5, yaw: 3.7, pitch: 0.34 }
+    Key { t: 101.4, on: .Deck, far: 8.5, yaw: 4.35, pitch: 0.3 }
+    Key { t: 103.0, on: .Craft, far: 34.0, yaw: 4.7, pitch: 0.2 }
+    Key { t: 106.0, on: .Globe, far: 4.2e7, yaw: 5.2, pitch: 0.42 }
+    Key { t: 109.2, on: .Globe, far: 1.7e8, yaw: 6.1, pitch: 0.38 }
+    Key { t: 111.6, on: .Globe, far: 3.905e8, yaw: 6.298, pitch: 0.302 }
+    Key { t: 114.2, on: .Globe, far: 3.99e8, yaw: 6.302, pitch: 0.299 }
+    Key { t: 116.8, on: .Globe, far: 5.2e7, yaw: 6.7, pitch: 0.32 }
+    Key { t: LENGTH, on: .Globe, far: 0.033 * EARTH / BALL, yaw: 0.62 + TAU, pitch: 0.3 }
 ]
 
 pub struct Film {
@@ -65,6 +97,15 @@ pub struct Film {
     jet: Pose = Pose {}
     engine: Pose = Pose {}
     craft: Pose = Pose {}
+    /// Real seconds gone by in orbit.
+    clock: f64 = 0.0
+    /// The satellites the reply goes by way of.
+    way: Vec<V3> = []
+    /// Which way the camera flies, and how fast against light.
+    course: V3 = V3 { z: 1.0 }
+    beta: f64 = 0.0
+    hall: Pose = Pose {}
+    seabed: Pose = Pose {}
     eye: V3 = V3 {}
     /// Right, up and forward.
     lens: Pose = Pose {}
@@ -83,7 +124,12 @@ pub fn Film.new() -> Film {
     f.forge.jet()
     f.forge.ship()
     f.forge.orbit()
+    f.forge.server()
+    f.forge.deep()
     f.forge.finish()
+    f.way = way(place(SPAIN), place(BEACH), orbit_clock(FLIGHT))
+    f.hall = hall_pose()
+    f.seabed = seabed_at()
     f
 }
 
@@ -114,10 +160,26 @@ priv fn jet_at(t: f64) -> Pose {
     put(0.0, FLOOR + 2.5 + up + s * 0.6, HATCH_Z + s * 0.8).hold(pitch(nose)).hold(roll(bank))
 }
 
-priv fn craft_at(t: f64) -> Pose {
-    let a = (t - 51.0) * ORBIT
-    let up = v3(0.0, std.f64.cos(a), std.f64.sin(a))
-    aim(CORE.add(up.mul(SHELL)), v3(0.0, -std.f64.sin(a), std.f64.cos(a)), up)
+/// Where one end of the way is, flying the way the light does.
+priv fn craft_on(way: Vec<V3>, i: u64) -> Pose {
+    let to = if i + 1 < way.len() { way[i + 1].sub(way[i]) } else { way[i].sub(way[i - 1]) }
+    aim(way[i], to, way[i].sub(CORE))
+}
+
+/// Metres the reply has flown at `t`: away gently, then nearly at the speed of light, then to a stop.
+/// The film slows time to show it.
+pub fn Film.ridden(f: Film, t: f64) -> f64 {
+    let u = unit((t - 88.4) / 11.2)
+    long(f.way) * u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+
+/// Beside the reply, looking where it goes. It leans into each turn before it comes.
+priv fn Film.rider(f: Film) -> Pose {
+    let s = f.ridden(f.t)
+    let all = long(f.way)
+    let at = along_way(f.way, s)
+    let ahead = along_way(f.way, (s + 500_000.0).min(all + 1.0)).sub(along_way(f.way, (s - 60_000.0).min(all - 100_000.0)))
+    aim(at, ahead, at.sub(CORE))
 }
 
 // Robots
@@ -149,21 +211,44 @@ priv fn robot_at(t: f64, k: u64, link: u64, jet: Pose) -> Pose {
 
 // Camera
 
-priv fn key(i: u64) -> Key { if i < KEYS.len() { KEYS[i] } else { LAST[i - KEYS.len()] } }
-priv const KEY_COUNT: u64 = 19
+priv fn key(i: u64) -> Key { KEYS[i] }
+priv const KEY_COUNT: u64 = 49
 
-priv fn Film.spot(f: Film, on: Spot) -> V3 {
+/// What a key looks at, and which way is up there.
+priv fn Film.spot(f: Film, on: Spot) -> Pose {
     match on {
-        .Ball => f.engine.point(v3(PITCH, 0.0, 0.0))
-        .Bearing => f.engine.at
-        .Gears => f.engine.point(v3(0.0, 0.0, -0.05))
-        .Engine => f.engine.point(v3(0.0, 0.0, -0.95))
-        .Jet => f.jet.point(v3(0.0, 0.0, -0.5))
-        .Ship => v3(0.0, 16.0, 8.0)
-        .Craft => f.craft.point(v3(0.0, 4.6, -0.6))
-        .Globe => CORE
+        .Ball => Pose { at: f.engine.point(v3(PITCH, 0.0, 0.0)) }
+        .Bearing => Pose { at: f.engine.at }
+        .Gears => Pose { at: f.engine.point(v3(0.0, 0.0, -0.05)) }
+        .Engine => Pose { at: f.engine.point(v3(0.0, 0.0, -0.95)) }
+        .Jet => Pose { at: f.jet.point(v3(0.0, 0.0, -0.5)) }
+        .Ship => put(0.0, 16.0, 8.0)
+        .Globe => Pose { at: CORE }
+        .Lap => lap_at(f.t)
+        .Hall => f.hall
+        .Packet => f.hall.hold(Pose { at: hall_path(hall_when(f.t)) })
+        .Water => f.seabed.hold(put(0.0, 235.0, 0.0))
+        .Sub => f.seabed.hold(Pose { at: deep_submarine(f.t).at })
+        .Cable => f.seabed
+        .Glass => f.seabed.hold(Pose { at: deep_fibre(deep_request(f.t)) })
+        .Middle => {
+            let n = place(BEACH).add(place(SPAIN)).unit()
+            aim(CORE.add(n.mul(EARTH)), n.cross(place(SPAIN).sub(place(BEACH))), n)
+        }
+        .Rider => f.rider()
+        .Deck => f.craft.hold(put(0.0, 0.7, 0.5))
+        .Craft => f.craft.hold(put(0.0, 4.6, -0.6))
     }
 }
+
+/// How far the request is through the hall.
+pub fn hall_when(t: f64) -> f64 { unit((t - HALL_GO) / (HALL_OUT - HALL_GO)) }
+
+/// Indoors and under the sea the sky and the world map are out of sight.
+pub fn Film.outside(f: Film) -> f64 { 1.0 - during(53.6, 82.4, 0.4, f.t) * (1.0 - ease(600.0, 30_000.0, f.far)) }
+
+/// Between two frames, upright all the way.
+priv fn between(a: Pose, b: Pose, t: f64) -> Pose { aim(V3 {}, a.z.toward(b.z, t), a.y.toward(b.y, t)) }
 
 /// A smooth path through one number of every key that never overshoots a key.
 priv fn through(i: u64, u: f64, read: Key -> f64) -> f64 {
@@ -195,16 +280,18 @@ priv fn Film.frame(mut f: Film) {
     // never leaves the frame.
     let ratio = std.f64.ln(b.far / a.far)
     let across = if ratio.abs() > 0.5 { unit((far - a.far) / (b.far - a.far)) } else { ease(0.0, 1.0, u) }
-    let at = f.spot(a.on).toward(f.spot(b.on), across)
-    let out = v3(std.f64.cos(tilt) * std.f64.sin(turn), std.f64.sin(tilt), std.f64.cos(tilt) * std.f64.cos(turn))
+    let (here, next) = (f.spot(a.on), f.spot(b.on))
+    let at = here.at.toward(next.at, across)
+    let base = between(here, next, ease(0.0, 1.0, u))
+    let out = base.turn(v3(std.f64.cos(tilt) * std.f64.sin(turn), std.f64.sin(tilt), std.f64.cos(tilt) * std.f64.cos(turn)))
     let shake = 0.0035 * during(35.0, 42.4, 1.2, f.t) + 0.002 * during(28.8, 33.0, 1.0, f.t)
     let jolt = v3(std.f64.sin(f.t * 41.0) + std.f64.sin(f.t * 67.0), std.f64.sin(f.t * 53.0 + 1.0) + std.f64.sin(f.t * 31.0), 0.0).mul(shake)
     f.far = far
     f.eye = at.add(out.mul(far))
     let ahead = out.mul(-1.0)
-    let right = ahead.cross(v3(0.0, 1.0, 0.0)).unit()
-    let z = ahead.add(right.mul(jolt.x)).add(v3(0.0, jolt.y, 0.0)).unit()
-    let x = z.cross(v3(0.0, 1.0, 0.0)).unit()
+    let right = ahead.cross(base.y).unit()
+    let z = ahead.add(right.mul(jolt.x)).add(base.y.mul(jolt.y)).unit()
+    let x = z.cross(base.y).unit()
     f.lens = Pose { x, y: x.cross(z), z, at: f.eye }
 }
 
@@ -226,6 +313,8 @@ priv fn Film.host(f: Film, p: Part, t: f64) -> Pose {
         .Earth => Pose { at: CORE, size: EARTH }
         .Craft => f.craft
         .Sky => Pose { at: f.eye }
+        .Hall => f.hall
+        .Seabed => f.seabed
         .Arm(k, link) => robot_at(t, k, link, f.jet)
     }
 }
@@ -240,27 +329,37 @@ priv fn away(p: Part, t: f64) -> f64 {
 priv fn Film.show(mut f: Film, p: Part, host: Pose, t: f64) {
     if t < p.from || t > p.until { return }
     let out = away(p, t)
-    let own = Pose { at: p.rest.at.add(p.burst.mul(out)), ..p.rest }.hold(roll(TAU * fract(p.spin * t) + p.twist * out))
+    let own = Pose { at: p.rest.at.add(p.burst.mul(out)), ..p.rest }.hold(roll(TAU * fract(p.spin * t) + p.orbit * f.clock + p.twist * out))
     let at = host.hold(own)
     let reach = p.radius * at.size
     let away = at.at.sub(f.eye).size()
     let px = reach / away.max(reach * 0.3) * f.focal * f.high * 0.5
-    let sky = p.host == .Sky
+    let sky = p.host == .Sky || (p.host == .Earth && f.beta > 0.0)
     if px < 1.5 && !sky { return }
     if !sky && f.lens.inside(at.at).z < -reach { return }
     let landed = if p.burst.size() > 0.0 && t > p.snap { std.f64.exp((p.snap + 0.55 - t).min(0.0) * 3.5) * ease(p.snap, p.snap + 0.5, t) } else { 0.0 }
     let fade = 1.0 - ease(p.until - 1.4, p.until, t)
-    let small = if sky { 1.0 } else { ease(1.5, 26.0, px) }
+    // From far off, thousands of lights in a few pixels would be one white blot.
+    let small = if sky { 1.0 } else { ease(1.5, 26.0, px) } * (if p.host == .Earth && p.rest.size < 2.0 { mix(1.0, 0.07, ease(4.5e7, 2.4e8, f.far)) } else { 1.0 })
+    // The same goes for a room or a submarine seen from kilometres up.
+    let shown = match p.host {
+        .Earth | .Sky => f.outside()
+        .Hall | .Seabed => mix(1.0, 0.1, ease(500.0, 9_000.0, f.far))
+        _ => 1.0
+    }
+    if shown <= 0.002 { return }
     f.draws.push(Draw {
         view: f.matrix(at)
         eye: at.inside(f.eye).narrow()
         grow: (unit((t - p.from) / p.take) * 1.12).to_f32()
-        gain: (p.gain * fade * small).to_f32()
+        gain: (p.gain * fade * small * shown).to_f32()
         fill: (if p.clear { -p.fill } else if p.host == .Earth { p.fill * mix(0.22, 1.0, ease(1.0e5, 9.0e6, f.far)) } else { p.fill }).to_f32()
         wave: if p.wave { t.to_f32() } else { -1.0 }
         flash: landed.to_f32()
         lines: [p.lines[0].to_u32(), (p.lines[1] - p.lines[0]).to_u32()]
         faces: [p.faces[0].to_u32(), (p.faces[1] - p.faces[0]).to_u32()]
+        sun: Pose { size: 1.0, at: V3 {}, ..at }.inside(sunward()).narrow()
+        ground: if p.host == .Earth && p.orbit == 0.0 && p.rest.size == 1.0 { 1.0 } else { 0.0 }
     })
 }
 
@@ -289,7 +388,10 @@ pub fn Film.step(mut f: Film, t: f64, passed: f64, wide: f64, high: f64) {
     }
     f.jet = jet_at(f.t)
     f.engine = f.jet.hold(Pose { at: ENGINE_AT })
-    f.craft = craft_at(f.t)
+    f.clock = orbit_clock(f.t)
+    f.craft = craft_on(f.way, f.way.len() - 1)
+    f.course = f.rider().z
+    f.beta = beta(f.t)
     f.frame()
     f.draws.clear()
     f.sparks.clear()
@@ -304,8 +406,11 @@ pub fn Film.step(mut f: Film, t: f64, passed: f64, wide: f64, high: f64) {
         f.show(p, host, f.t)
         if p.twin { f.show(p, twin, f.t - 4.0) }
         if p.host == .Bearing { f.show(p, giant, f.t - LENGTH) }
+        if p.host == .Craft { for i in 0..f.way.len() - 1 { f.show(p, craft_on(f.way, i), f.t) } }
     }
     f.effects(twin)
+    f.server_effects()
+    f.deep_effects()
     f.notes()
     f.ruler()
 }
@@ -317,3 +422,20 @@ pub fn Film.turn(mut f: Film, dx: f64, dy: f64, held: bool) {
 
 /// The view of a frame's own lines in space.
 pub fn Film.space(f: Film) -> [f32; 16] { f.matrix(Pose { at: f.eye }) }
+
+/// Which way the camera flies, from the lens, and its share of light's speed.
+pub fn Film.boost(f: Film) -> [f32; 4] {
+    let c = f.course
+    [c.dot(f.lens.x).to_f32(), c.dot(f.lens.y).to_f32(), c.dot(f.lens.z).to_f32(), f.beta.to_f32()]
+}
+
+/// The sun on the glass: where from the lower left as a share of the screen, how bright, how large.
+/// Its size is the real one, half a degree across.
+pub fn Film.sunlight(f: Film) -> [f32; 4] {
+    let (d, shift) = aberrate(sunward(), f.course, f.beta)
+    let z = d.dot(f.lens.z)
+    let on = during(40.5, 118.0, 2.5, f.t) * (1.0 - during(54.0, 81.0, 1.0, f.t)) * ease(0.35, 0.75, z)
+    if on <= 0.0 { return [0.0; 4] }
+    let (x, y) = (d.dot(f.lens.x) / z * f.focal * f.high / f.wide, d.dot(f.lens.y) / z * f.focal)
+    [(x * 0.5 + 0.5).to_f32(), (y * 0.5 + 0.5).to_f32(), on.to_f32(), (0.00465 * f.focal * 0.5 / shift).to_f32()]
+}

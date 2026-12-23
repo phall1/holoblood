@@ -23,7 +23,7 @@ test "the last picture is the first one" {
 test "every number is finite and every range is inside the film, all the way through" {
     let f = Film.new()
     let (lines, faces) = (f.forge.lines.len(), f.forge.faces.len())
-    for tick in 0u64..256 {
+    for tick in 0u64..480 {
         f.step(tick.to_f64() * 0.25, 0.25, 390.0, 844.0)
         let bad: u64 = 0
         for d in f.draws {
@@ -61,4 +61,37 @@ test "lengths are short to read" {
     assert length_text(0.0046) == "4.6 MM"
     assert length_text(340.0) == "340 M"
     assert length_text(12_031_000.0) == "12031 KM"
+}
+
+test "the lasers join up" {
+    for s in SHELLS {
+        for at in 0..s.planes * s.per {
+            let n = s.beside(at)
+            assert s.beside(n[0])[1] == at && s.beside(n[2])[3] == at
+        }
+    }
+    assert fleet() == 4408
+}
+
+test "orbits take as long as they should" {
+    let minutes = TAU / SHELLS[0].pace() / 60.0
+    assert minutes > 95.0 && minutes < 96.0
+    assert (TAU / GPS.pace() / 3600.0 - 11.97).abs() < 0.03
+    assert (TAU / STILL.pace() / 3600.0 - 23.93).abs() < 0.05
+}
+
+test "the reply takes the shortest links and beats the glass" {
+    let f = Film.new()
+    let direct = f.way[0].sub(f.way[f.way.len() - 1]).size()
+    assert f.way.len() > 3 && long(f.way) >= direct && long(f.way) < direct * 1.6
+    assert trip(f.way) / LIGHT < CABLE * GLASS / LIGHT
+}
+
+test "aberration keeps directions whole and squeezes the sky ahead" {
+    let z = v3(0.0, 0.0, 1.0)
+    let (side, shift) = aberrate(v3(1.0, 0.0, 0.0), z, 0.99)
+    assert (side.size() - 1.0).abs() < 0.000001
+    assert (side.z - 0.99).abs() < 0.000001
+    assert (shift - 7.0888).abs() < 0.001
+    assert (aberrate(v3(0.0, 1.0, 0.0), z, 0.0).0.y - 1.0).abs() < 0.000001
 }

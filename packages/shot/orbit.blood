@@ -2,9 +2,6 @@
 namespace shot
 
 pub const EARTH: f64 = 6_371_000.0
-pub const SHELL: f64 = 6_921_000.0
-pub const PLANES: u64 = 36
-pub const PER_PLANE: u64 = 22
 /// Where the ship is: the middle of the North Atlantic.
 priv const LAT: f64 = 0.62
 priv const LON: f64 = -0.62
@@ -17,7 +14,7 @@ pub fn globe(lat: f64, lon: f64) -> V3 {
 }
 
 /// The same for a direction given from the poles.
-priv fn turned(p: V3) -> V3 {
+pub fn turned(p: V3) -> V3 {
     let (up, east) = (fixed(LAT, LON), v3(-std.f64.sin(LON), std.f64.cos(LON), 0.0))
     v3(p.dot(up.cross(east)), p.dot(up), p.dot(east))
 }
@@ -27,7 +24,7 @@ priv fn fixed(lat: f64, lon: f64) -> V3 { v3(std.f64.cos(lat) * std.f64.cos(lon)
 priv fn Forge.dot(mut f: Forge, p: V3) { f.line(p, p) }
 
 priv fn Forge.land(mut f: Forge) {
-    f.begin(Part { host: .Earth, from: 41.0, take: 3.0, snap: 41.0, until: 63.0, fill: 0.0, sweep: v3(0.0, -1.0, 0.0) })
+    f.begin(Part { host: .Earth, from: 41.0, take: 3.0, snap: 41.0, until: 118.6, fill: 0.0, sweep: v3(0.0, -1.0, 0.0) })
     let deg = TAU / 360.0
     f.width = 1.3
     for line in world.LAND.lines() {
@@ -58,7 +55,7 @@ priv fn Forge.land(mut f: Forge) {
 priv fn number(s: str) -> f64 { (std.num.parse_i64(s) ?? 0).to_f64() }
 
 priv fn Forge.earth(mut f: Forge) {
-    f.begin(Part { host: .Earth, from: 40.6, take: 3.0, snap: 40.6, until: 63.4, fill: 0.55, sweep: v3(0.0, -1.0, 0.0) })
+    f.begin(Part { host: .Earth, from: 40.6, take: 3.0, snap: 40.6, until: 119.0, fill: 0.55, sweep: v3(0.0, -1.0, 0.0) })
     f.ink(BONE, 0.0)
     f.ball(0.9985, 96, 48, 1)
     f.ink(BLOOD, 0.35)
@@ -73,60 +70,232 @@ priv fn Forge.earth(mut f: Forge) {
     }
 }
 
-/// The satellite: a flat body with a long solar wing, folded out as the camera comes near.
+/// The satellite: a flat body with a long solar wing, folded out as the camera comes near. The layout is
+/// that of a flat-packed internet satellite; the details are ours.
 priv fn Forge.craft(mut f: Forge) {
-    let base = Part { host: .Craft, from: 46.6, take: 0.8, until: 58.0, fill: 0.8 }
-    f.begin(Part { snap: 46.6, ..base })
+    let base = Part { host: .Craft, from: 85.0, take: 0.8, until: 106.0, fill: 0.8 }
+    f.begin(Part { snap: 85.0, ..base })
     f.ink(BONE, 0.9)
+    f.width = 1.2
     f.crate(v3(0.0, 0.0, 0.0), v3(1.4, 0.14, 3.2))
-    f.ink(EMBER, 0.8)
-    for i in 0u64..4 {
-        for k in 0u64..11 {
-            let (x, z) = (-1.05 + i.to_f64() * 0.7, -2.9 + k.to_f64() * 0.58)
-            f.run([v3(x - 0.27, -0.15, z - 0.23), v3(x + 0.27, -0.15, z - 0.23), v3(x + 0.27, -0.15, z + 0.23), v3(x - 0.27, -0.15, z + 0.23)], true)
-        }
-    }
+    f.belly()
+    f.topside()
     for i in 0u64..12 {
-        f.begin(Part { rest: put(0.0, 0.5 + i.to_f64() * 1.02, -2.4).hold(yaw(1.0)), snap: 48.4 + i.to_f64() * 0.09, burst: v3(0.0, -i.to_f64() * 1.02 + i.to_f64() * 0.03, 0.0), ..base })
-        f.ink(BONE, 0.8)
-        f.crate(v3(0.0, 0.0, 0.0), v3(1.9, 0.48, 0.02))
-        f.ink(COLD, 0.55)
-        for k in 0u64..11 { f.line(v3(-1.75 + k.to_f64() * 0.35, -0.46, 0.025), v3(-1.75 + k.to_f64() * 0.35, 0.46, 0.025)) }
-        for k in 0u64..3 { f.line(v3(-1.88, -0.24 + k.to_f64() * 0.24, 0.025), v3(1.88, -0.24 + k.to_f64() * 0.24, 0.025)) }
+        f.begin(Part { rest: put(0.0, 0.5 + i.to_f64() * 1.02, -2.4).hold(yaw(1.0)), snap: 86.0 + i.to_f64() * 0.09, burst: v3(0.0, -i.to_f64() * 1.02 + i.to_f64() * 0.03, 0.0), ..base })
+        f.panel(i)
     }
-    for s in [-1.0f64, 1.0] {
-        f.begin(Part { rest: put(s * 0.9, 0.3, 2.6), snap: 49.2, burst: v3(0.0, 1.5, 0.0), ..base })
-        f.ink(AMBER, 1.2)
-        f.lathe([(0.0, -0.2), (0.2, -0.2), (0.24, 0.2), (0.18, 0.28)], 0.0, TAU, 28, 8)
+    for s in [-1.0f64, 0.0, 1.0] {
+        f.begin(Part { rest: put(s * 1.0, 0.24, 2.6 - s.abs() * 0.3).hold(yaw(s * 0.5)), snap: 86.4, burst: v3(0.0, 1.5, 0.0), ..base })
+        f.terminal()
     }
+    f.begin(Part { rest: put(0.0, 0.02, -3.2), snap: 86.2, burst: v3(0.0, 0.0, -1.2), ..base })
+    f.thruster()
 }
 
-priv fn Forge.shell(mut f: Forge) {
-    let (s, c) = (std.f64.sin(0.925), std.f64.cos(0.925))
-    for i in 0..PLANES {
-        let a = i.to_f64() / PLANES.to_f64() * TAU
-        let n = turned(v3(s * std.f64.sin(a), -s * std.f64.cos(a), c))
-        let node = turned(v3(std.f64.cos(a), std.f64.sin(a), 0.0))
-        let rest = Pose { x: node, y: n.cross(node), z: n, size: SHELL / EARTH }
-        f.begin(Part { host: .Earth, rest, from: 44.0 + i.to_f64() * 0.05, take: 2.0, snap: 44.0, until: 62.6, spin: ORBIT / TAU, fill: 0.0, sweep: v3(1.0, 0.0, 0.0) })
-        f.ink(BLOOD, 0.30)
-        f.width = 0.8
-        f.ring(1.0, 0.0, 180)
-        for k in 0..PER_PLANE {
-            let p = polar(1.0, (k.to_f64() + i.to_f64() * 0.39) / PER_PLANE.to_f64() * TAU, 0.0)
-            f.width = 2.5
-            f.ink(if (k + i) % 9 == 0 { AMBER } else { WHITE }, 1.8)
-            f.dot(p)
+/// Underneath: four flat antennas, each a field of small radiators, with a dish between them.
+priv fn Forge.belly(mut f: Forge) {
+    for q in 0u64..4 {
+        let (cx, cz) = ((q % 2).to_f64() * 1.34 - 0.67, (q / 2).to_f64() * 2.2 - 1.9)
+        f.width = 1.0
+        f.ink(BONE, 0.7)
+        f.crate(v3(cx, -0.16, cz), v3(0.6, 0.02, 0.98))
+        f.width = 0.7
+        for i in 0u64..14 {
+            for k in 0u64..24 {
+                let x = cx - 0.55 + i.to_f64() * 0.0815 + (k % 2).to_f64() * 0.04
+                let z = cz - 0.93 + k.to_f64() * 0.0808
+                f.ink(if (i * 5 + k * 3) % 17 == 0 { AMBER } else { EMBER }, 0.45)
+                f.run([v3(x, -0.183, z).add(polar(0.026, h.to_f64() / 6.0 * TAU, 0.0).flat()) for h in 0u64..6], true)
+            }
         }
     }
+    f.width = 1.0
+    f.ink(AMBER, 0.8)
+    for r in [0.1f64, 0.2, 0.3, 0.36] { f.run([v3(0.0, -0.15 - (0.36 - r) * 0.3, 2.65).add(polar(r, k.to_f64() / 40.0 * TAU, 0.0).flat()) for k in 0u64..40], true) }
 }
 
-/// How far round the satellites go in a second: about eighteen times too fast, so it shows.
-pub const ORBIT: f64 = 0.02
+/// Puts a circle drawn round z on the floor.
+priv fn V3.flat(p: V3) -> V3 { v3(p.x, 0.0, p.y) }
+
+/// On top: boxes, wheels that turn it, radiators, pipes and star cameras.
+priv fn Forge.topside(mut f: Forge) {
+    f.width = 0.9
+    let boxes: [(f64, f64, f64, f64, f64); 9] = [(-0.8, 1.2, 0.34, 0.09, 0.5), (0.1, 1.35, 0.36, 0.06, 0.34), (0.9, 1.1, 0.26, 0.12, 0.6), (-0.9, -0.2, 0.28, 0.07, 0.42), (0.95, -0.4, 0.22, 0.05, 0.4), (-0.3, 0.35, 0.18, 0.1, 0.2), (0.35, 0.4, 0.2, 0.05, 0.26), (-0.85, -1.4, 0.3, 0.06, 0.4), (0.85, -1.6, 0.32, 0.08, 0.36)]
+    for (x, z, w, h, d) in boxes {
+        f.ink(BONE, 0.65)
+        f.crate(v3(x, 0.14 + h, z), v3(w, h, d))
+        f.ink(EMBER, 0.55)
+        let fins = (d / 0.045).to_u64()
+        for i in 1..fins {
+            let at = z - d + i.to_f64() * 2.0 * d / fins.to_f64()
+            f.line(v3(x - w * 0.86, 0.142 + 2.0 * h, at), v3(x + w * 0.86, 0.142 + 2.0 * h, at))
+        }
+    }
+    // Four wheels: speed one up and the whole thing turns the other way.
+    for i in 0u64..4 {
+        let c = v3(-0.32 + (i % 2).to_f64() * 0.42, 0.16, -0.75 - (i / 2).to_f64() * 0.42)
+        f.ink(AMBER, 0.8)
+        for r in [0.17f64, 0.14, 0.04] { f.run([c.add(polar(r, k.to_f64() / 28.0 * TAU, 0.0).flat()) for k in 0u64..28], true) }
+        for k in 0u64..6 { f.line(c.add(polar(0.04, k.to_f64() / 6.0 * TAU, 0.0).flat()), c.add(polar(0.14, k.to_f64() / 6.0 * TAU, 0.0).flat())) }
+    }
+    f.ink(COLD, 0.6)
+    for i in 0u64..7 {
+        let x = -0.09 + i.to_f64() * 0.03
+        f.run([v3(x, 0.15, 2.3), v3(x, 0.15, 1.8), v3(x - 0.48, 0.15, 1.75 - x), v3(x - 0.48, 0.15, 0.62 + x), v3(x + 0.6, 0.15, -0.05 + x), v3(x + 0.6, 0.15, -2.1), v3(x * 2.0, 0.15, -2.4)], false)
+    }
+    f.ink(BONE, 0.7)
+    for i in 0u64..40 {
+        let z = -3.1 + i.to_f64() * 0.159
+        for s in [-1.36f64, 1.36] { f.dot(v3(s, 0.145, z)) }
+    }
+}
+
+/// One leaf of the wing: a frame, 10 by 32 cells with their silver fingers, wires, hinges.
+priv fn Forge.panel(mut f: Forge, i: u64) {
+    f.width = 1.2
+    f.ink(BONE, 0.8)
+    f.crate(v3(0.0, 0.0, 0.0), v3(1.9, 0.48, 0.02))
+    f.width = 0.6
+    for r in 0u64..5 {
+        for k in 0u64..20 {
+            let (x, y) = (-1.79 + k.to_f64() * 0.1885, -0.36 + r.to_f64() * 0.18)
+            let dead = i == 7 && r == 2 && k == 13
+            f.ink(if dead { BLOOD } else { COLD }, if dead { 1.6 } else { 0.24 })
+            f.run([v3(x - 0.088, y - 0.07, 0.024), v3(x - 0.075, y - 0.084, 0.024), v3(x + 0.075, y - 0.084, 0.024), v3(x + 0.088, y - 0.07, 0.024), v3(x + 0.088, y + 0.084, 0.024), v3(x - 0.088, y + 0.084, 0.024)], true)
+            f.ink(COLD, 0.09)
+            for w in [-0.035f64, 0.035] { f.line(v3(x + w, y - 0.08, 0.024), v3(x + w, y + 0.08, 0.024)) }
+        }
+    }
+    f.ink(EMBER, 0.6)
+    for k in 0u64..12 {
+        let x = -1.85 + k.to_f64() * 0.308
+        f.line(v3(x, -0.46, -0.025), v3(x + 0.154, 0.46, -0.025))
+        f.line(v3(x + 0.154, 0.46, -0.025), v3(x + 0.308, -0.46, -0.025))
+    }
+    f.width = 1.4
+    f.ink(AMBER, 1.0)
+    for x in [-1.3f64, 0.0, 1.3] { f.line(v3(x - 0.09, 0.5, 0.0), v3(x + 0.09, 0.5, 0.0)) }
+}
+
+/// A laser terminal: a small telescope in a fork that can point anywhere.
+priv fn Forge.terminal(mut f: Forge) {
+    f.width = 1.0
+    f.ink(BONE, 0.8)
+    f.run([polar(0.2, k.to_f64() / 32.0 * TAU, 0.0).flat().add(v3(0.0, -0.09, 0.0)) for k in 0u64..32], true)
+    f.run([polar(0.2, k.to_f64() / 32.0 * TAU, 0.0).flat().add(v3(0.0, -0.03, 0.0)) for k in 0u64..32], true)
+    for s in [-1.0f64, 1.0] { f.crate(v3(s * 0.17, 0.12, 0.0), v3(0.02, 0.15, 0.06)) }
+    f.ink(AMBER, 1.1)
+    f.lathe([(0.05, -0.18), (0.11, -0.16), (0.11, 0.05), (0.14, 0.07), (0.14, 0.2), (0.12, 0.2), (0.10, 0.06)], 0.0, TAU, 32, 8)
+    f.ink(COLD, 1.6)
+    for r in [0.03f64, 0.06, 0.09] { f.run([polar(r, k.to_f64() / 24.0 * TAU, 0.12) for k in 0u64..24], true) }
+}
+
+/// An ion thruster: a ring of magnets round a channel, and a cathode beside it.
+priv fn Forge.thruster(mut f: Forge) {
+    f.width = 1.0
+    f.ink(BONE, 0.9)
+    f.lathe([(0.06, 0.0), (0.06, -0.12), (0.10, -0.12), (0.10, -0.03), (0.15, -0.03), (0.15, -0.14), (0.2, -0.14), (0.2, 0.0)], 0.0, TAU, 40, 10)
+    f.ink(AMBER, 0.9)
+    for i in 0u64..8 {
+        let c = polar(0.175, i.to_f64() / 8.0 * TAU, 0.0)
+        f.run([c.add(polar(0.018, k.to_f64() / 10.0 * TAU, -0.15)) for k in 0u64..10], true)
+    }
+    f.ink(COLD, 0.6)
+    for i in 0u64..48 {
+        let a = i.to_f64() / 48.0 * TAU
+        f.line(polar(0.125, a, -0.05), polar(0.16 + 0.12 * chance(i.to_f64()), a, -0.5 - 0.9 * chance(i.to_f64() + 60.0)))
+    }
+}
+
+/// One plane of satellites: a dim circle and a bright dot each.
+priv fn Forge.plane(mut f: Forge, s: Shell, i: u64, from: f64, path: f64, dot: f64) {
+    f.begin(Part { host: .Earth, rest: s.plane(i), from, take: 2.0, snap: from, until: 117.6, orbit: if s.lean == 0.0 { 0.0 } else { s.pace() }, fill: 0.0, sweep: v3(1.0, 0.0, 0.0) })
+    f.ink(BLOOD, path)
+    f.width = 0.7
+    f.ring(1.0, 0.0, 160)
+    for k in 0..s.per {
+        f.width = dot
+        f.ink(if (k * 7 + i * 3) % 11 == 0 { AMBER } else { WHITE }, 1.1)
+        f.dot(polar(1.0, s.phase(i, k), 0.0))
+    }
+}
+
+priv fn Forge.shells(mut f: Forge) {
+    for n in 0..SHELLS.len() {
+        let s = SHELLS[n]
+        for i in 0..s.planes { f.plane(s, i, 43.6 + n.to_f64() * 0.35 + i.to_f64() * 0.02, if n < 2 { 0.09 } else { 0.16 }, 1.7) }
+    }
+    for i in 0..GPS.planes { f.plane(GPS, i, 101.0 + i.to_f64() * 0.3, 0.5, 3.6) }
+    f.plane(STILL, 0, 103.0, 0.9, 2.6)
+}
+
+/// The cable's two ends joined the short way. The real one wanders and is longer.
+priv fn Forge.crossing(mut f: Forge) {
+    let (a, b) = (place(BEACH), place(SPAIN))
+    f.begin(Part { host: .Earth, from: 43.0, take: 3.0, snap: 43.0, until: 104.0, fill: 0.0, sweep: b.sub(a) })
+    f.width = 1.5
+    f.ink(AMBER, 1.1)
+    f.run([a.toward(b, i.to_f64() / 90.0).unit().mul(1.0004) for i in 0u64..91], false)
+    f.width = 4.0
+    f.ink(WHITE, 1.6)
+    f.dot(a)
+    f.dot(b)
+}
+
+/// Which way the Moon is from the Earth. The camera backs out past its far side.
+pub fn moonward() -> V3 {
+    let (turn, tilt): (f64, f64) = (6.3 + 0.0085, 0.3 - 0.0035)
+    v3(std.f64.cos(tilt) * std.f64.sin(turn), std.f64.sin(tilt), std.f64.cos(tilt) * std.f64.cos(turn))
+}
+
+/// The Moon where it belongs: 384,400 km off and 1,737 km in radius, and nobody mentions it. Its
+/// craters are made up, all but one.
+priv fn Forge.moon(mut f: Forge) {
+    let way = moonward()
+    f.begin(Part { host: .Earth, rest: Pose { at: way.mul(384_400_000.0 / EARTH), size: 1_737_400.0 / EARTH }, from: 101.0, take: 2.0, snap: 101.0, until: 117.0, fill: 1.6 })
+    f.ink(BONE, 0.0)
+    f.ball(1.0, 96, 48, 1)
+    for i in 0u64..620 {
+        let n = i.to_f64()
+        let z = chance(n + 40.0) * 2.0 - 1.0
+        let c = polar(std.f64.sqrt(1.0 - z * z), chance(n + 9000.0) * TAU, z)
+        let q = chance(n + 700.0)
+        let r = 0.008 + 0.15 * q * q * q * q * q
+        f.crater(c, r, if r > 0.04 { 48 } else { 18 }, 0.22 + 0.4 * chance(n + 3.0))
+    }
+    // Von Karman, 45.5 S 177.6 E, and the light of the one lander on this side.
+    let north = turned(v3(0.0, 0.0, 1.0))
+    let up = north.sub(way.mul(north.dot(way))).unit()
+    let (lat, lon) = (-45.5 / 360.0 * TAU, -2.4 / 360.0 * TAU)
+    let east = up.cross(way)
+    let site = way.mul(std.f64.cos(lat) * std.f64.cos(lon)).add(east.mul(std.f64.cos(lat) * std.f64.sin(lon))).add(up.mul(std.f64.sin(lat)))
+    f.crater(site, 0.054, 60, 0.7)
+    f.width = 2.6
+    f.ink(AMBER, 2.4)
+    f.dot(site.mul(1.004))
+}
+
+/// A circle laid on a unit ball.
+priv fn hoop(p: Pose, r: f64, n: u64) -> Vec<V3> {
+    [p.point(polar(r, i.to_f64() / n.to_f64() * TAU, 0.0)).unit().mul(1.002) for i in 0..n]
+}
+
+/// A rim, a floor and the slope between.
+priv fn Forge.crater(mut f: Forge, c: V3, r: f64, n: u64, glow: f64) {
+    let p = aim(c.mul(1.001), c, v3(0.1, 1.0, 0.2))
+    let (rim, floor) = (hoop(p, r, n), hoop(p, r * 0.72, n))
+    f.width = 0.8
+    f.ink(BONE, glow)
+    f.run(rim, true)
+    if r < 0.02 { return }
+    f.ink(EMBER, glow * 0.6)
+    f.run(floor, true)
+    for i in 0..n / 2 { f.line(rim[i * 2], floor[i * 2]) }
+}
 
 priv fn Forge.stars(mut f: Forge) {
-    f.begin(Part { host: .Sky, from: 36.0, take: 6.0, snap: 36.0, until: 62.0, fill: 0.0 })
-    for i in 0u64..1400 {
+    f.begin(Part { host: .Sky, from: 36.0, take: 6.0, snap: 36.0, until: 117.4, fill: 0.0 })
+    for i in 0u64..4200 {
         let n = i.to_f64()
         let z = chance(n) * 2.0 - 1.0
         let r = std.f64.sqrt(1.0 - z * z)
@@ -141,7 +310,9 @@ priv fn Forge.stars(mut f: Forge) {
 pub fn Forge.orbit(mut f: Forge) {
     f.earth()
     f.land()
-    f.shell()
+    f.shells()
+    f.crossing()
+    f.moon()
     f.craft()
     f.stars()
 }

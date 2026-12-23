@@ -1,0 +1,1682 @@
+/// The room the request starts in: a data hall 192 m long, down to the wiring on one chip.
+/// Local metres, y up. The top of the die is the origin, and the building runs along z.
+namespace shot
+
+priv const HALL_FROM: f64 = 52.5
+priv const HALL_END: f64 = 69.0
+priv const HALL_FLOOR: f64 = -0.62
+/// The underside of the roof.
+priv const HALL_TOP: f64 = 7.4
+priv const HALL_BACK: f64 = -132.0
+priv const HALL_WALL: f64 = 60.0
+priv const HALL_SIDE: f64 = 32.0
+/// The roof opens this far to either side of the middle.
+priv const HALL_GAP: f64 = 14.0
+/// The copper on the board, and the copper on the chip's package.
+priv const HALL_BOARD: f64 = -0.0034
+priv const HALL_SUB: f64 = -0.00115
+/// When the request leaves the die, reaches the transceiver, and reaches the wall.
+pub const HALL_GO: f64 = 64.0
+pub const HALL_LIGHT: f64 = 65.2
+pub const HALL_OUT: f64 = 67.5
+
+// The path
+
+/// The corners of the request's way as (x, y, z, how far before the corner it starts to turn).
+priv const HALL_WAY: [(f64, f64, f64, f64); 22] = [
+    (0.0, 0.00004, 0.0, 0.0)
+    (0.0, 0.00004, 0.0054, 0.0005)
+    (0.0036, 0.00004, 0.0054, 0.0005)
+    (0.0036, 0.00004, 0.0122, 0.0003)
+    (0.0036, HALL_SUB, 0.0138, 0.0003)
+    (0.0036, HALL_SUB, 0.018, 0.0012)
+    (0.0072, HALL_SUB, 0.0216, 0.0012)
+    (0.0072, HALL_SUB, 0.0274, 0.0006)
+    (0.0072, HALL_BOARD, 0.0297, 0.0006)
+    (0.0072, HALL_BOARD, 0.0452, 0.003)
+    (0.02, HALL_BOARD, 0.058, 0.003)
+    (0.02, HALL_BOARD, 0.12, 0.004)
+    (0.0, HALL_BOARD, 0.14, 0.004)
+    (0.0, HALL_BOARD, 0.202, 0.001)
+    (0.0, -0.001, 0.206, 0.001)
+    (0.0, -0.001, 0.249, 0.001)
+    (0.0, 0.0012, 0.2535, 0.001)
+    (0.0, 0.0012, 0.4, 0.07)
+    (0.0, 0.58, 0.54, 0.16)
+    (0.0, 0.58, 1.0, 0.22)
+    (0.0, 2.3, 3.6, 0.9)
+    (0.0, 2.3, HALL_WALL, 0.0)
+]
+
+priv fn hall_corner(i: u64) -> V3 { v3(HALL_WAY[i].0, HALL_WAY[i].1, HALL_WAY[i].2) }
+
+/// How far along the way corner `n` is.
+priv fn hall_mark(n: u64) -> f64 {
+    let s = 0.0
+    for i in 1..n + 1 { s += hall_corner(i).sub(hall_corner(i - 1)).size() }
+    s
+}
+
+/// The place `s` metres along the way, with its corners rounded.
+priv fn hall_at(s: f64) -> V3 {
+    let start = 0.0
+    let last = HALL_WAY.len() - 1
+    for i in 1..last + 1 {
+        let (a, b) = (hall_corner(i - 1), hall_corner(i))
+        let long = b.sub(a).size()
+        let d = HALL_WAY[i].3
+        if s > start + long + d && i < last {
+            start += long
+            continue
+        }
+        if s > start + long - d && i < last {
+            let c = hall_corner(i + 1)
+            let u = (s - (start + long - d)) / (2.0 * d)
+            let (p, q) = (b.add(a.sub(b).unit().mul(d)), b.add(c.sub(b).unit().mul(d)))
+            return p.toward(b, u).toward(b.toward(q, u), u)
+        }
+        return a.toward(b, unit((s - start) / long))
+    }
+    hall_corner(last)
+}
+
+/// How far the request has got at `u`: it runs through copper, then faster and faster through glass.
+priv fn hall_far(u: f64) -> f64 {
+    let turn = (HALL_LIGHT - HALL_GO) / (HALL_OUT - HALL_GO)
+    let (copper, whole) = (hall_mark(16), hall_mark(HALL_WAY.len() - 1))
+    if u <= turn {
+        let x = unit(u / turn)
+        return copper * (0.3 * x + 0.7 * x * x)
+    }
+    let w = unit((u - turn) / (1.0 - turn))
+    let glass = whole - copper
+    let k = copper * 1.7 / turn * (1.0 - turn) / glass
+    copper + glass * (k * w + (1.0 - k) * w * w * std.f64.sqrt(w))
+}
+
+/// The request's path in the hall's own metres, from the die at 0 to the wall at 1. It is even in
+/// time: at `t` the request is at `(t - HALL_GO) / (HALL_OUT - HALL_GO)`.
+pub fn hall_path(u: f64) -> V3 { hall_at(hall_far(unit(u))) }
+
+/// The way between two distances, as points: few where it is straight, many where it bends.
+priv fn hall_points(s0: f64, s1: f64) -> Vec<V3> {
+    let out: Vec<V3> = [hall_at(s0)]
+    let s = 0.0
+    for i in 1..HALL_WAY.len() - 1 {
+        s += hall_corner(i).sub(hall_corner(i - 1)).size()
+        let d = HALL_WAY[i].3
+        for k in 0u64..9 {
+            let x = s - d + d * 0.25 * k.to_f64()
+            if x > s0 && x < s1 { out.push(hall_at(x)) }
+        }
+    }
+    out.push(hall_at(s1))
+    out
+}
+
+/// The same line moved sideways by `o` in the flat, with its corners mitred.
+priv fn hall_shift(way: Vec<V3>, o: f64) -> Vec<V3> {
+    let n = way.len()
+    let out: Vec<V3> = []
+    for i in 0..n {
+        let before = if i > 0 { way[i].sub(way[i - 1]) } else { way[1].sub(way[0]) }
+        let after = if i + 1 < n { way[i + 1].sub(way[i]) } else { before }
+        let (a, b) = (v3(before.z, 0.0, -before.x).unit(), v3(after.z, 0.0, -after.x).unit())
+        let m = a.add(b).unit()
+        out.push(way[i].add(m.mul(o / m.dot(a).max(0.4))))
+    }
+    out
+}
+
+/// The same line with its corners cut twice.
+priv fn hall_soft(way: Vec<V3>) -> Vec<V3> {
+    let now = way.clone()
+    for pass in 0u64..2 {
+        let next: Vec<V3> = [now[0]]
+        for i in 1..now.len() {
+            next.push(now[i - 1].toward(now[i], 0.25))
+            next.push(now[i - 1].toward(now[i], 0.75))
+        }
+        next.push(now[now.len() - 1])
+        now = next
+    }
+    now
+}
+
+/// A bundle of traces on the board. `beat` sets how fast light runs along it.
+priv struct HallBus { way: Vec<V3>, n: u64, pitch: f64, beat: f64 }
+
+priv fn hall_bus(way: [(f64, f64)], n: u64, pitch: f64, beat: f64) -> HallBus {
+    HallBus { way: [v3(p.0, HALL_BOARD, p.1) for p in way], n, pitch, beat }
+}
+
+/// Every bundle on the board. The first holds the request's own trace as its middle one.
+priv fn hall_buses() -> Vec<HallBus> {
+    let all: Vec<HallBus> = [
+        HallBus { way: hall_points(hall_mark(8) + 0.0006, hall_mark(13) - 0.001), n: 9, pitch: 0.00105, beat: 1.0 }
+        hall_bus([(0.0185, 0.0297), (0.0185, 0.034), (0.046, 0.0615), (0.046, 0.158), (0.038, 0.166), (0.038, 0.2)], 9, 0.00105, 0.8)
+        hall_bus([(-0.0085, 0.0297), (-0.0085, 0.058), (-0.038, 0.0875), (-0.038, 0.2)], 9, 0.00105, 0.9)
+        hall_bus([(-0.02, 0.0297), (-0.02, 0.04), (-0.07, 0.09), (-0.07, 0.128), (-0.092, 0.15)], 7, 0.00115, 0.5)
+        hall_bus([(0.0, -0.0297), (0.0, -0.196)], 12, 0.0014, 0.7)
+        hall_bus([(0.02, -0.0297), (0.02, -0.048), (0.05, -0.078), (0.05, -0.196)], 12, 0.0014, 0.75)
+        hall_bus([(-0.02, -0.0297), (-0.02, -0.048), (-0.05, -0.078), (-0.05, -0.196)], 12, 0.0014, 0.65)
+        hall_bus([(-0.092, 0.118), (-0.092, 0.078), (-0.076, 0.062), (-0.076, -0.082), (-0.1, -0.106), (-0.1, -0.196)], 6, 0.0014, 0.4)
+    ]
+    for side in [-1.0f64, 1.0] {
+        for i in 0u64..4 {
+            let z = -0.036 + i.to_f64() * 0.024
+            let near = z * 0.66
+            let turn = (z - near).abs()
+            all.push(hall_bus([(side * 0.0297, near), (side * 0.034, near), (side * (0.034 + turn), z), (side * 0.0515, z)], 9, 0.00105, 1.3 + i.to_f64() * 0.13))
+        }
+    }
+    all
+}
+
+// Drawing
+
+priv fn hall_part(from: f64, take: f64) -> Part { Part { host: .Hall, from, take, snap: from, until: HALL_END, fill: 0.5 } }
+
+priv fn hall_pen(mut f: Forge, width: f64, color: f64, glow: f64) {
+    f.width = width
+    f.ink(color, glow)
+}
+
+/// The outline of a flat rectangle at height `y`.
+priv fn hall_rect(mut f: Forge, x0: f64, x1: f64, z0: f64, z1: f64, y: f64) {
+    f.run([v3(x0, y, z0), v3(x1, y, z0), v3(x1, y, z1), v3(x0, y, z1)], true)
+}
+
+priv fn hall_slab(mut f: Forge, x0: f64, x1: f64, z0: f64, z1: f64, y: f64) {
+    f.quad(v3(x0, y, z0), v3(x1, y, z0), v3(x1, y, z1), v3(x0, y, z1))
+}
+
+/// A box standing on `at`.
+priv fn hall_box(mut f: Forge, at: V3, x: f64, y: f64, z: f64) {
+    f.crate(v3(at.x, at.y + y * 0.5, at.z), v3(x * 0.5, y * 0.5, z * 0.5))
+}
+
+priv fn hall_ring(mut f: Forge, c: V3, r: f64, n: u64) {
+    f.run([v3(c.x + r * std.f64.cos(i.to_f64() / n.to_f64() * TAU), c.y, c.z + r * std.f64.sin(i.to_f64() / n.to_f64() * TAU)) for i in 0..n], true)
+}
+
+/// An upright can standing on `at`.
+priv fn hall_can(mut f: Forge, at: V3, r: f64, high: f64, n: u64, ribs: u64) {
+    let top = at.add(v3(0.0, high, 0.0))
+    hall_ring(mut f, at, r, n)
+    hall_ring(mut f, top, r, n)
+    for i in 0..n {
+        let (a, b) = (i.to_f64() / n.to_f64() * TAU, (i + 1).to_f64() / n.to_f64() * TAU)
+        let (p, q) = (v3(r * std.f64.cos(a), 0.0, r * std.f64.sin(a)), v3(r * std.f64.cos(b), 0.0, r * std.f64.sin(b)))
+        if ribs > 0 && i % (n / ribs) == 0 { f.line(at.add(p), top.add(p)) }
+        f.face(at.add(p), at.add(q), top.add(q), p.unit(), q.unit(), q.unit())
+        f.face(at.add(p), top.add(q), top.add(p), p.unit(), q.unit(), p.unit())
+        let up = v3(0.0, 1.0, 0.0)
+        f.face(top, top.add(p), top.add(q), up, up, up)
+    }
+}
+
+/// A round tube through `way`.
+priv fn hall_pipe(mut f: Forge, way: Vec<V3>, r: f64, n: u64) {
+    let rows: Vec<Vec<V3>> = []
+    for i in 0..way.len() {
+        let ahead = way[std.num.min(i + 1, way.len() - 1)].sub(way[if i == 0 { 0 } else { i - 1 }]).unit()
+        let side = ahead.cross(if ahead.y.abs() > 0.8 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).unit()
+        let up = side.cross(ahead)
+        rows.push([way[i].add(side.mul(r * std.f64.cos(k.to_f64() / n.to_f64() * TAU))).add(up.mul(r * std.f64.sin(k.to_f64() / n.to_f64() * TAU))) for k in 0..n])
+    }
+    f.loft(rows, true, std.num.max(n / 4, 1))
+}
+
+/// Letters engraved in a surface. `right` and `up` are one unit long.
+priv fn hall_write(mut f: Forge, s: str, at: V3, right: V3, up: V3, high: f64) {
+    let k = high / 6.0
+    for i in 0..s.len() {
+        let pen = strokes(s.byte(i))
+        let last: Option<V3> = .None
+        let j: u64 = 0
+        while j + 1 < pen.len() {
+            let c = pen.byte(j)
+            if c == ',' { last = .None }
+            if c < '0' {
+                j += 1
+                continue
+            }
+            let p = at.add(right.mul(i.to_f64() * high + (c - '0').to_f64() * k)).add(up.mul((pen.byte(j + 1) - '0').to_f64() * k))
+            if last is .Some(q) { f.line(q, p) }
+            last = .Some(p)
+            j += 2
+        }
+    }
+}
+
+/// Letters lying flat, read by someone looking along +z.
+priv fn hall_flat(mut f: Forge, s: str, x: f64, y: f64, z: f64, high: f64) {
+    hall_write(mut f, s, v3(x, y, z), v3(-1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), high)
+}
+
+// Outside
+
+/// The land is level round the building and rolls beyond it.
+priv fn hall_hill(x: f64, z: f64) -> f64 {
+    let d = unit((x.abs() - 80.0) / 130.0) + unit(((z + 36.0).abs() - 150.0) / 130.0)
+    HALL_FLOOR - 0.25 + d * (3.0 + 3.0 * std.f64.sin(x * 0.021 + z * 0.013) + 2.0 * std.f64.sin(z * 0.034 - x * 0.012))
+}
+
+priv fn hall_ground(mut f: Forge) {
+    f.begin(Part { sweep: v3(1.0, 0.0, 0.4), fill: 0.0, until: 60.0, ..hall_part(HALL_FROM, 1.8) })
+    f.width = 0.8
+    for i in 0u64..32 {
+        for k in 0u64..32 {
+            let (x, z) = (-312.0 + i.to_f64() * 20.0, -346.0 + k.to_f64() * 20.0)
+            let away = std.f64.sqrt(x * x + (z + 36.0) * (z + 36.0)) / 310.0
+            if away > 1.0 { continue }
+            f.ink(BLOOD, 0.5 * (1.0 - away))
+            let in_z = z > -150.0 && z < 70.0
+            if !(x.abs() < 52.0 && in_z) { f.line(v3(x, hall_hill(x, z), z), v3(x, hall_hill(x, z + 20.0), z + 20.0)) }
+            if !(x > -70.0 && x < 52.0 && in_z) { f.line(v3(x, hall_hill(x, z), z), v3(x + 20.0, hall_hill(x + 20.0, z), z)) }
+        }
+    }
+}
+
+/// Standby power, the substation, lorries at the dock, cars, and the ducts the cables leave by.
+priv fn hall_yard(mut f: Forge) {
+    let y = HALL_FLOOR - 0.25
+    f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.3, until: 60.0, ..hall_part(HALL_FROM + 0.2, 1.6) })
+    // The road round the building, with its middle marked.
+    hall_pen(mut f, 1.0, EMBER, 0.6)
+    for o in [50.0f64, 57.0] { hall_rect(mut f, -o, o, -96.0 - o, 25.0 + o, y) }
+    hall_pen(mut f, 0.9, AMBER, 0.6)
+    for i in 0u64..58 {
+        let z = -142.0 + i.to_f64() * 3.8
+        for x in [-53.5f64, 53.5] { f.line(v3(x, y, z), v3(x, y, z + 1.7)) }
+        if i < 27 { for w in [-149.5f64, 78.5] { f.line(v3(-50.0 + i.to_f64() * 3.8, y, w), v3(-48.3 + i.to_f64() * 3.8, y, w)) } }
+    }
+    hall_pen(mut f, 1.0, EMBER, 0.6)
+    for x in [-24.0f64, -17.0] { f.line(v3(x, y, 82.0), v3(x, hall_hill(x, 240.0), 240.0)) }
+    // Engines that start when the grid stops, each on its own tank.
+    for i in 0u64..19 {
+        let z = -124.0 + i.to_f64() * 9.4
+        hall_pen(mut f, 0.9, BONE, 0.55)
+        hall_box(mut f, v3(41.0, y + 0.7, z), 9.0, 3.0, 3.2)
+        hall_pen(mut f, 0.8, EMBER, 0.6)
+        hall_box(mut f, v3(41.0, y, z), 9.6, 0.7, 3.4)
+        hall_can(mut f, v3(38.2, y + 3.7, z), 0.45, 2.4, 6, 2)
+        for k in 0u64..6 { f.line(v3(42.0 + k.to_f64() * 0.55, y + 3.71, z - 1.3), v3(42.0 + k.to_f64() * 0.55, y + 3.71, z + 1.3)) }
+        f.line(v3(36.4, y + 0.1, z), v3(HALL_SIDE, y + 0.1, z))
+    }
+    // The grid comes in here.
+    for i in 0u64..6 {
+        let z = -112.0 + i.to_f64() * 13.0
+        hall_pen(mut f, 0.9, BONE, 0.55)
+        hall_box(mut f, v3(-41.0, y, z), 4.4, 3.4, 3.0)
+        hall_pen(mut f, 0.8, EMBER, 0.5)
+        for k in 0u64..4 { for s in [-1.0f64, 1.0] { f.run([v3(-42.6 + k.to_f64() * 1.1, y + 0.4, z + s * 1.55), v3(-42.6 + k.to_f64() * 1.1, y + 0.4, z + s * 2.5), v3(-42.6 + k.to_f64() * 1.1, y + 3.0, z + s * 2.5), v3(-42.6 + k.to_f64() * 1.1, y + 3.0, z + s * 1.55)], false) } }
+        for k in 0u64..3 {
+            let foot = v3(-42.2 + k.to_f64() * 1.2, y + 3.4, z)
+            hall_can(mut f, foot, 0.16, 1.3, 6, 0)
+            hall_pen(mut f, 0.8, AMBER, 0.5)
+            f.run([foot.add(v3(0.0, 1.3, 0.0)), v3(-47.0, y + 7.4, z + (k.to_f64() - 1.0) * 2.4)], false)
+            hall_pen(mut f, 0.8, EMBER, 0.5)
+        }
+        hall_pen(mut f, 0.9, BONE, 0.5)
+        for s in [-4.0f64, 4.0] { f.run([v3(-47.4, y, z + s), v3(-47.0, y + 8.4, z + s), v3(-46.6, y, z + s)], false) }
+        f.line(v3(-47.0, y + 7.4, z - 4.0), v3(-47.0, y + 7.4, z + 4.0))
+        f.line(v3(-47.0, y + 8.4, z - 4.0), v3(-47.0, y + 8.4, z + 4.0))
+    }
+    // Pylons carry it over the hills.
+    for i in 0u64..4 {
+        let (x, z) = (-84.0 - i.to_f64() * 62.0, -80.0 - i.to_f64() * 16.0)
+        let g = hall_hill(x, z)
+        hall_pen(mut f, 0.9, BONE, 0.45)
+        for s in [-1.0f64, 1.0] {
+            f.run([v3(x, g, z + s * 4.0), v3(x, g + 18.0, z + s * 1.0), v3(x, g + 31.0, z)], false)
+            for k in 0u64..4 { f.line(v3(x, g + k.to_f64() * 6.0, z + s * (4.0 - k.to_f64())), v3(x, g + 6.0 + k.to_f64() * 6.0, z - s * (3.0 - k.to_f64()))) }
+        }
+        for h in [19.0f64, 25.0] { f.run([v3(x, g + h, z - 7.0), v3(x, g + h + 1.6, z), v3(x, g + h, z + 7.0)], true) }
+        hall_pen(mut f, 0.7, AMBER, 0.35)
+        for h in [19.0f64, 25.0] {
+            for s in [-7.0f64, 7.0] {
+                let from = v3(x, g + h, z + s)
+                let to = if i == 0 { v3(-47.0, y + 8.4, -80.0 + s) } else { v3(x + 62.0, hall_hill(x + 62.0, z + 16.0) + h, z + 16.0 + s) }
+                f.run([from.toward(to, k.to_f64() / 6.0).add(v3(0.0, -4.0 * (k.to_f64() / 6.0) * (1.0 - k.to_f64() / 6.0) * 3.0, 0.0)) for k in 0u64..7], false)
+            }
+        }
+    }
+    // Lorries at the dock.
+    for i in 0u64..6 {
+        let x = -20.0 + i.to_f64() * 6.0
+        hall_pen(mut f, 0.8, AMBER, 0.5)
+        for s in [-2.0f64, 2.0] { f.line(v3(x + s, y, HALL_BACK - 0.4), v3(x + s, y, HALL_BACK - 15.0)) }
+        if i % 3 == 1 { continue }
+        hall_pen(mut f, 0.9, BONE, 0.55)
+        hall_box(mut f, v3(x, y + 1.0, HALL_BACK - 7.4), 2.5, 2.8, 13.0)
+        hall_box(mut f, v3(x, y + 0.5, HALL_BACK - 15.8), 2.4, 2.6, 2.2)
+    }
+    // People work here too.
+    for i in 0u64..22 {
+        let z = 8.0 + i.to_f64() * 2.7
+        hall_pen(mut f, 0.7, EMBER, 0.45)
+        f.line(v3(-47.0, y, z - 1.35), v3(-36.6, y, z - 1.35))
+        for s in [-1.0f64, 1.0] {
+            if chance(i.to_f64() * 3.0 + s) < 0.42 { continue }
+            hall_pen(mut f, 0.7, BONE, 0.4)
+            hall_box(mut f, v3(-41.8 + s * 2.8, y + 0.25, z), 4.3, 0.7, 1.75)
+            hall_rect(mut f, -42.6 + s * 2.8, -40.6 + s * 2.8, z - 0.7, z + 0.7, y + 1.45)
+        }
+    }
+    // Ducts from the wall to the manholes and away.
+    hall_pen(mut f, 1.2, AMBER, 1.0)
+    for x in [-0.35f64, 0.0, 0.35] { f.run([v3(x, 2.3, HALL_WALL + 0.2), v3(x, 2.3, HALL_WALL + 0.8), v3(x, y - 0.8, HALL_WALL + 1.6), v3(x, y - 0.8, 250.0)], false) }
+    for z in [68.0f64, 128.0, 188.0] {
+        hall_pen(mut f, 0.9, BONE, 0.7)
+        hall_rect(mut f, -1.6, 1.6, z - 1.0, z + 1.0, y)
+        hall_ring(mut f, v3(0.0, y, z), 0.6, 12)
+    }
+}
+
+// The building
+
+/// Walls, columns and trusses.
+priv fn hall_frame(mut f: Forge) {
+    let y = HALL_FLOOR
+    f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.22, ..hall_part(HALL_FROM + 0.3, 1.5) })
+    hall_slab(mut f, -HALL_SIDE, HALL_SIDE, HALL_BACK, HALL_WALL, y)
+    hall_pen(mut f, 0.7, BLOOD, 0.35)
+    for i in 0u64..27 { f.line(v3(-31.2 + i.to_f64() * 2.4, y, HALL_BACK), v3(-31.2 + i.to_f64() * 2.4, y, HALL_WALL)) }
+    for i in 0u64..81 { f.line(v3(-HALL_SIDE, y, HALL_BACK + i.to_f64() * 2.4), v3(HALL_SIDE, y, HALL_BACK + i.to_f64() * 2.4)) }
+    f.begin(Part { sweep: v3(0.0, 1.0, 0.0), fill: 0.25, ..hall_part(HALL_FROM + 0.4, 1.3) })
+    for s in [-1.0f64, 1.0] {
+        let x = s * HALL_SIDE
+        f.quad(v3(x, y, HALL_BACK), v3(x, HALL_TOP + 0.6, HALL_BACK), v3(x, HALL_TOP + 0.6, HALL_WALL), v3(x, y, HALL_WALL))
+        hall_pen(mut f, 0.8, EMBER, 0.32)
+        for i in 0u64..65 { f.line(v3(x, y, HALL_BACK + i.to_f64() * 3.0), v3(x, HALL_TOP + 0.6, HALL_BACK + i.to_f64() * 3.0)) }
+        hall_pen(mut f, 1.1, BONE, 0.7)
+        for h in [y, 5.2, HALL_TOP + 0.6] { f.line(v3(x, h, HALL_BACK), v3(x, h, HALL_WALL)) }
+        // Louvres that let the cool air in.
+        hall_pen(mut f, 0.7, EMBER, 0.35)
+        for i in 0u64..16 { for h in 0u64..5 { f.line(v3(x, 5.5 + h.to_f64() * 0.35, HALL_BACK + 1.0 + i.to_f64() * 12.0), v3(x, 5.5 + h.to_f64() * 0.35, HALL_BACK + 8.0 + i.to_f64() * 12.0)) } }
+    }
+    for z in [HALL_BACK, HALL_WALL] {
+        f.quad(v3(-HALL_SIDE, y, z), v3(HALL_SIDE, y, z), v3(HALL_SIDE, HALL_TOP + 0.6, z), v3(-HALL_SIDE, HALL_TOP + 0.6, z))
+        hall_pen(mut f, 0.8, EMBER, 0.32)
+        for i in 0u64..22 {
+            let x = -31.5 + i.to_f64() * 3.0
+            f.line(v3(x, y, z), v3(x, HALL_TOP + 0.6, z))
+        }
+        hall_pen(mut f, 1.1, BONE, 0.7)
+        for h in [y, 5.2, HALL_TOP + 0.6] { f.line(v3(-HALL_SIDE, h, z), v3(HALL_SIDE, h, z)) }
+    }
+    f.begin(Part { sweep: v3(0.0, 1.0, 0.0), fill: 0.3, ..hall_part(HALL_FROM + 0.6, 1.3) })
+    for i in 0u64..17 {
+        let z = HALL_BACK + i.to_f64() * 12.0
+        hall_pen(mut f, 0.8, BONE, 0.35)
+        for x in [-14.7f64, 14.7] { hall_box(mut f, v3(x, y, z), 0.36, HALL_TOP - y, 0.36) }
+        if i == 0 || i == 16 { continue }
+        hall_pen(mut f, 0.9, BONE, 0.45)
+        f.line(v3(-HALL_SIDE, HALL_TOP, z), v3(HALL_SIDE, HALL_TOP, z))
+        f.line(v3(-HALL_SIDE, HALL_TOP - 1.3, z), v3(HALL_SIDE, HALL_TOP - 1.3, z))
+        hall_pen(mut f, 0.7, EMBER, 0.4)
+        for k in 0u64..16 {
+            let x = -32.0 + k.to_f64() * 4.0
+            f.run([v3(x, HALL_TOP, z), v3(x + 2.0, HALL_TOP - 1.3, z), v3(x + 4.0, HALL_TOP, z)], false)
+        }
+    }
+}
+
+/// The two fixed strips of roof, with a row of dry coolers on each side of a walkway.
+priv fn hall_roof(mut f: Forge) {
+    let y = HALL_TOP + 0.7
+    for s in [-1.0f64, 1.0] {
+        f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.3, until: 59.4, ..hall_part(HALL_FROM + 0.8, 1.4) })
+        let (a, b) = (s * HALL_GAP, s * HALL_SIDE)
+        hall_slab(mut f, a, b, HALL_BACK, HALL_WALL, y)
+        hall_pen(mut f, 1.2, BONE, 0.9)
+        hall_rect(mut f, a, b, HALL_BACK, HALL_WALL, y)
+        hall_rect(mut f, a, b, HALL_BACK, HALL_WALL, y + 0.7)
+        hall_pen(mut f, 0.7, BLOOD, 0.4)
+        for i in 1u64..32 { f.line(v3(a, y, HALL_BACK + i.to_f64() * 6.0), v3(b, y, HALL_BACK + i.to_f64() * 6.0)) }
+        hall_pen(mut f, 0.9, EMBER, 0.7)
+        for o in [22.6f64, 23.4] { f.line(v3(s * o, y + 0.5, HALL_BACK + 2.0), v3(s * o, y + 0.5, HALL_WALL - 2.0)) }
+        // The water that carries the heat up here.
+        hall_pen(mut f, 1.0, AMBER, 0.6)
+        for o in [15.4f64, 15.9, 30.9] { f.line(v3(s * o, y + 0.4, HALL_BACK + 3.0), v3(s * o, y + 0.4, HALL_WALL - 3.0)) }
+    }
+    for at in hall_coolers() {
+        let near = (at.z / 12.0).abs()
+        f.begin(Part { rest: Pose { at }, fill: 0.55, until: 59.2, sweep: v3(0.0, 1.0, 0.0), ..hall_part(HALL_FROM + 1.0 + near * 0.03, 0.8) })
+        hall_pen(mut f, 0.9, BONE, 0.55)
+        hall_box(mut f, v3(0.0, 0.5, 0.0), 5.2, 2.2, 10.2)
+        hall_pen(mut f, 0.8, EMBER, 0.6)
+        f.line(v3(-2.6, 0.5, -5.1), v3(-2.6, 2.7, 5.1))
+        f.line(v3(2.6, 0.5, -5.1), v3(2.6, 2.7, 5.1))
+        for i in 0u64..8 { hall_ring(mut f, hall_fan(i), 1.08, 7) }
+    }
+}
+
+priv fn hall_coolers() -> Vec<V3> {
+    let all: Vec<V3> = []
+    for i in 0u64..15 { for x in [-27.2f64, -19.0, 19.0, 27.2] { all.push(v3(x, HALL_TOP + 0.7, -122.0 + i.to_f64() * 12.4)) } }
+    all
+}
+
+/// The middle of fan `i` of a cooler.
+priv fn hall_fan(i: u64) -> V3 { v3(if i % 2 == 0 { -1.25 } else { 1.25 }, 2.72, -3.75 + (i / 2).to_f64() * 2.5) }
+
+/// The middle of the roof is hinged along both edges. Its place is standing open, and it starts shut.
+priv fn hall_petals(mut f: Forge) {
+    let open = 1.92
+    for i in 0u64..32 {
+        let z = HALL_BACK + 3.0 + i.to_f64() * 6.0
+        for s in [-1.0f64, 1.0] {
+            let rest = put(s * HALL_GAP, HALL_TOP + 0.7, z).hold(roll(-s * open))
+            f.begin(Part { rest, burst: v3(0.0, 0.02, 0.0), twist: s * open, sweep: v3(s, 0.0, 0.0), fill: 0.42, until: 59.0, ..hall_part(HALL_FROM + 0.7, 1.0) })
+            let n = f.parts.len() - 1
+            f.parts[n].snap = 54.7 + z.abs() * 0.0085 + (if s > 0.0 { 0.05 } else { 0.0 })
+            let e = -s * (HALL_GAP - 0.08)
+            hall_slab(mut f, 0.0, e, -2.92, 2.92, 0.0)
+            hall_pen(mut f, 1.0, BONE, 0.5)
+            hall_rect(mut f, 0.0, e, -2.92, 2.92, 0.0)
+            hall_pen(mut f, 0.6, BLOOD, 0.42)
+            for k in 1u64..7 { f.line(v3(0.0, 0.0, -2.92 + k.to_f64() * 0.834), v3(e, 0.0, -2.92 + k.to_f64() * 0.834)) }
+            hall_pen(mut f, 0.7, EMBER, 0.42)
+            for k in 1u64..4 { f.line(v3(e * k.to_f64() * 0.25, -0.25, -2.92), v3(e * k.to_f64() * 0.25, -0.25, 2.92)) }
+            f.run([v3(e * 0.25, -0.25, -2.6), v3(e * 0.95, -0.12, 0.0), v3(e * 0.25, -0.25, 2.6)], false)
+        }
+    }
+}
+
+// Racks
+
+/// The middle of row `i`, counted from the aisle the fibre runs over.
+priv fn hall_row(i: u64) -> f64 { 1.35 + (i / 2).to_f64() * 4.9 + (i % 2).to_f64() * 2.2 }
+/// The near end of block `i` along the hall. The tanks stand between blocks 13 and 14.
+priv fn hall_block(i: u64) -> f64 { if i < 14 { -12.2 - (13 - i).to_f64() * 8.8 } else { 5.0 + (i - 14).to_f64() * 8.8 } }
+
+priv const HALL_RACK: f64 = 1.48
+
+/// Twelve racks in a row, as one block with its seams.
+priv fn hall_racks(mut f: Forge, x: f64, z: f64, seams: u64, glow: f64) {
+    let (a, b, c, y) = (x - 0.55, x + 0.55, z + 7.2, HALL_FLOOR)
+    hall_pen(mut f, 0.8, BONE, glow)
+    hall_rect(mut f, a, b, z, c, HALL_RACK)
+    // Rows under the fixed roof are only ever seen from above their tops.
+    if seams > 2 { for p in [v3(a, y, z), v3(b, y, z), v3(a, y, c), v3(b, y, c)] { f.line(p, v3(p.x, HALL_RACK, p.z)) } }
+    hall_slab(mut f, a, b, z, c, HALL_RACK)
+    for w in [a, b] { f.quad(v3(w, y, z), v3(w, HALL_RACK, z), v3(w, HALL_RACK, c), v3(w, y, c)) }
+    for w in [z, c] { f.quad(v3(a, y, w), v3(b, y, w), v3(b, HALL_RACK, w), v3(a, HALL_RACK, w)) }
+    hall_pen(mut f, 0.7, EMBER, glow * 0.75)
+    for i in 1..seams {
+        let w = z + 7.2 * i.to_f64() / seams.to_f64()
+        f.line(v3(a, HALL_RACK, w), v3(b, HALL_RACK, w))
+    }
+}
+
+priv fn hall_rows(mut f: Forge) {
+    for block in 0u64..20 {
+        let z = hall_block(block)
+        for group in 0u64..8 {
+            let (side, first) = (if group % 2 == 0 { -1.0f64 } else { 1.0f64 }, group / 2 * 3)
+            let far = (z.abs() + first.to_f64() * 4.0) * 0.012
+            f.begin(Part { rest: put(side * hall_row(first + 1), 0.0, z + 3.6), sweep: v3(0.0, 1.0, 0.0), fill: 0.5, ..hall_part(HALL_FROM + 0.9 + far, 0.9) })
+            for k in 0u64..3 {
+                let x = side * (hall_row(first + k) - hall_row(first + 1))
+                hall_racks(mut f, x, -3.6, if first == 0 { 12 } else if first == 3 { 4 } else { 2 }, if first < 6 { 0.42 } else { 0.28 })
+            }
+        }
+    }
+    // The fronts along the aisle the light flies down.
+    for block in 14u64..20 {
+        for side in [-1.0f64, 1.0] {
+            f.begin(Part { rest: put(side * 0.79, 0.0, hall_block(block) + 3.6), sweep: v3(0.0, 1.0, 0.0), fill: 0.6, ..hall_part(54.6, 1.2) })
+            for k in 0u64..12 { hall_front(mut f, -side, -3.6 + k.to_f64() * 0.6, block * 24 + k * 2 + (if side > 0.0 { 1 } else { 0 })) }
+            // Grilles on the tops.
+            hall_pen(mut f, 0.7, EMBER, 0.35)
+            for k in 0u64..12 {
+                let z = -3.6 + k.to_f64() * 0.6
+                hall_rect(mut f, side * 0.18, side * 0.62, z + 0.08, z + 0.52, HALL_RACK + 0.01)
+                f.line(v3(side * 0.18, HALL_RACK + 0.01, z + 0.3), v3(side * 0.62, HALL_RACK + 0.01, z + 0.3))
+            }
+        }
+    }
+}
+
+/// The front of one rack: machines of one to four units, their bays, and a handle. It faces `s`.
+priv fn hall_front(mut f: Forge, s: f64, z: f64, seed: u64) {
+    let (x, y0) = (s * 0.012, HALL_FLOOR + 0.1)
+    let (a, b) = (z + 0.05, z + 0.55)
+    hall_pen(mut f, 0.8, BONE, 0.3)
+    f.run([v3(x, y0, z + 0.015), v3(x, HALL_RACK - 0.03, z + 0.015), v3(x, HALL_RACK - 0.03, z + 0.585), v3(x, y0, z + 0.585)], true)
+    let unit_high = 0.0445
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < 42 {
+        let luck = chance(seed.to_f64() * 5.3 + n.to_f64())
+        let high = if luck < 0.3 { 2 } else if luck < 0.62 { 3 } else if luck < 0.88 { 4 } else { 7 }
+        let (lo, up) = (y0 + 0.02 + at.to_f64() * unit_high, y0 + 0.02 + std.num.min(at + high, 44).to_f64() * unit_high - 0.008)
+        hall_pen(mut f, 0.7, if n % 3 == 1 { BONE } else { EMBER }, 0.3)
+        f.line(v3(x, up, z + 0.015), v3(x, up, z + 0.585))
+        hall_pen(mut f, 0.6, BONE, 0.2)
+        if high == 4 { for k in 1u64..4 { f.line(v3(x, lo, a + k.to_f64() * 0.125), v3(x, up, a + k.to_f64() * 0.125)) } }
+        if high == 7 { hall_front_box(mut f, x, a + 0.05, b - 0.05, lo + 0.05, up - 0.05) }
+        hall_pen(mut f, 0.7, BLOOD, 0.8)
+        if high == 3 { f.line(v3(x, mix(lo, up, 0.5), a + 0.04), v3(x, mix(lo, up, 0.5), a + 0.3)) }
+        at += high
+        n += 1
+    }
+    hall_pen(mut f, 1.0, AMBER, 0.45)
+    f.line(v3(x * 2.0, 0.35, z + 0.03), v3(x * 2.0, 0.6, z + 0.03))
+}
+
+priv fn hall_front_box(mut f: Forge, x: f64, a: f64, b: f64, lo: f64, up: f64) { f.run([v3(x, lo, a), v3(x, lo, b), v3(x, up, b), v3(x, up, a)], true) }
+
+/// Ladders over the racks, and the fibres in the one the request takes.
+priv fn hall_trays(mut f: Forge) {
+    for half in 0u64..2 {
+        let (z0, z1): (f64, f64) = if half == 0 { (-129.0, -4.6) } else { (4.6, 57.6) }
+        f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.0, ..hall_part(HALL_FROM + 1.0, 1.4) })
+        for i in 0u64..6 {
+            for s in [-1.0f64, 1.0] {
+                let x = s * (2.45 + i.to_f64() * 4.9)
+                hall_pen(mut f, 0.8, BONE, if i < 3 { 0.3 } else { 0.16 })
+                for o in [-0.25f64, 0.25] { f.line(v3(x + o, 2.25, z0), v3(x + o, 2.25, z1)) }
+                hall_pen(mut f, 0.7, EMBER, if i < 3 { 0.3 } else { 0.16 })
+                let step = if i == 0 { 1.2 } else { 4.4 }
+                for k in 0..((z1 - z0) / step).to_u64() { f.line(v3(x - 0.25, 2.25, z0 + k.to_f64() * step), v3(x + 0.25, 2.25, z0 + k.to_f64() * step)) }
+                hall_pen(mut f, 0.8, AMBER, 0.2)
+                for o in [-0.12f64, 0.0, 0.1] { f.line(v3(x + o, 2.29, z0), v3(x + o, 2.29, z1)) }
+            }
+        }
+    }
+    // The tray over the middle aisle.
+    f.begin(Part { rest: put(0.0, 2.3, 32.0), sweep: v3(0.0, 0.0, 1.0), fill: 0.3, ..hall_part(54.2, 1.4) })
+    let (z0, z1): (f64, f64) = (-28.7, 28.0)
+    hall_pen(mut f, 0.9, BONE, 0.42)
+    for s in [-1.0f64, 1.0] { for y in [-0.05f64, 0.05] { f.line(v3(s * 0.24, y, z0), v3(s * 0.24, y, z1)) } }
+    hall_pen(mut f, 0.8, EMBER, 0.42)
+    for i in 0u64..142 { f.line(v3(-0.24, -0.045, z0 + i.to_f64() * 0.4), v3(0.24, -0.045, z0 + i.to_f64() * 0.4)) }
+    hall_pen(mut f, 0.7, BONE, 0.35)
+    for i in 0u64..19 {
+        let z = z0 + 1.0 + i.to_f64() * 3.1
+        for s in [-1.0f64, 1.0] { f.line(v3(s * 0.27, -0.06, z), v3(s * 0.27, HALL_TOP - 3.6, z)) }
+        f.line(v3(-0.3, -0.06, z), v3(0.3, -0.06, z))
+    }
+    // From far off so many lines would melt into one, so the others' fibres come late.
+    f.begin(Part { rest: put(0.0, 2.3, 32.0), sweep: v3(0.0, 0.0, 1.0), fill: 0.0, ..hall_part(62.4, 1.4) })
+    for i in 0u64..HALL_LANES {
+        let x = hall_lane(i)
+        hall_pen(mut f, 0.7, if i % 4 == 0 { BONE } else { AMBER }, 0.26)
+        f.line(v3(x, -0.02, z0 + 0.4), v3(x, -0.02, z1))
+    }
+    // Where fibres drop to the racks.
+    hall_pen(mut f, 0.8, AMBER, 0.5)
+    for i in 0u64..12 {
+        let s = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let z = hall_block(14 + i / 2) + 1.2 - 32.0
+        for k in 0u64..3 {
+            let w = z + k.to_f64() * 2.0
+            let drop = HALL_RACK - 2.3
+            f.run(hall_soft([v3(s * 0.14, -0.02, w - 0.3), v3(s * 0.24, 0.0, w - 0.1), v3(s * 0.42, -0.12, w), v3(s * 0.62, -0.45, w), v3(s * 0.88, drop + 0.06, w), v3(s * 1.2, drop + 0.02, w)]), false)
+        }
+    }
+}
+
+priv const HALL_LANES: u64 = 14
+/// Where the other fibres lie in the tray. The request's own is in the middle.
+priv fn hall_lane(i: u64) -> f64 { (if i % 2 == 0 { -1.0 } else { 1.0 }) * (0.022 + (i / 2).to_f64() * 0.027) }
+
+/// The wall where the fibre leaves: a sealed sleeve through a plate.
+priv fn hall_exit(mut f: Forge) {
+    f.begin(Part { rest: put(0.0, 2.3, HALL_WALL), sweep: v3(0.0, 1.0, 0.0), fill: 0.4, ..hall_part(57.0, 1.0) })
+    hall_pen(mut f, 1.1, BONE, 0.9)
+    f.lathe([(0.09, -0.7), (0.13, -0.7), (0.13, 0.4), (0.09, 0.4)], 0.0, TAU, 24, 8)
+    for x in [-0.42f64, 0.42] { for y in [-0.18f64, 0.18] { for r in [0.09f64, 0.12] { hall_hoop(mut f, v3(x, y, -0.1), r, 18) } } }
+    hall_pen(mut f, 1.0, EMBER, 0.9)
+    f.run([v3(-0.75, -0.42, -0.06), v3(0.75, -0.42, -0.06), v3(0.75, 0.42, -0.06), v3(-0.75, 0.42, -0.06)], true)
+    hall_pen(mut f, 1.0, AMBER, 0.8)
+    for i in 0u64..12 { hall_hoop(mut f, v3(-0.7 + (i % 6).to_f64() * 0.28, if i < 6 { -0.38 } else { 0.38 }, -0.07), 0.014, 6) }
+    // A tag on the sleeve: what the film slows down.
+    hall_pen(mut f, 0.9, BONE, 0.75)
+    let (r, u) = (v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0))
+    hall_write(mut f, "DIE TO WALL: ${(hall_mark(HALL_WAY.len() - 1) + 0.5).to_u64()} M", v3(0.68, 0.72, -0.07), r, u, 0.07)
+    hall_write(mut f, "IN GLASS: 0.3 MICROSECONDS", v3(0.68, 0.61, -0.07), r, u, 0.05)
+    hall_write(mut f, "ON THIS SCREEN: 3.5 SECONDS", v3(0.68, 0.53, -0.07), r, u, 0.05)
+    hall_pen(mut f, 0.8, EMBER, 0.6)
+    f.run([v3(-0.75, 0.49, -0.07), v3(0.75, 0.49, -0.07), v3(0.75, 0.83, -0.07), v3(-0.75, 0.83, -0.07)], true)
+}
+
+/// A circle facing along z.
+priv fn hall_hoop(mut f: Forge, c: V3, r: f64, n: u64) {
+    f.run([c.add(polar(r, i.to_f64() / n.to_f64() * TAU, 0.0)) for i in 0..n], true)
+}
+
+/// A rack that answers every request in the same way.
+priv fn hall_teapot(mut f: Forge) {
+    f.begin(Part { rest: put(-0.66, 1.1, 9.5).hold(pitch(TAU * 0.25)), sweep: v3(0.0, 0.0, 1.0), fill: 1.0, ..hall_part(57.0, 1.0) })
+    hall_pen(mut f, 0.9, BONE, 0.8)
+    f.lathe([(0.055, 0.0), (0.085, 0.02), (0.1, 0.055), (0.092, 0.095), (0.065, 0.125), (0.06, 0.128), (0.03, 0.148), (0.008, 0.152), (0.008, 0.16), (0.015, 0.168), (0.01, 0.18), (0.0, 0.182)], 0.0, TAU, 24, 8)
+    // In this pose z is up, so the spout and the handle lie in x and z.
+    let spout: [(f64, f64, f64); 5] = [(0.085, 0.045, 0.026), (0.125, 0.06, 0.02), (0.145, 0.095, 0.014), (0.16, 0.125, 0.011), (0.18, 0.135, 0.011)]
+    let bow: [(f64, f64, f64); 6] = [(-0.09, 0.1, 0.008), (-0.13, 0.108, 0.008), (-0.155, 0.09, 0.008), (-0.15, 0.06, 0.008), (-0.125, 0.035, 0.008), (-0.09, 0.03, 0.008)]
+    hall_neck(mut f, [v3(0.0, p.0, p.1) for p in spout], [p.2 for p in spout])
+    hall_neck(mut f, [v3(0.0, p.0, p.1) for p in bow], [p.2 for p in bow])
+    hall_pen(mut f, 1.0, EMBER, 0.8)
+    f.crate(v3(0.02, 0.0, -0.012), v3(0.12, 0.26, 0.008))
+    hall_pen(mut f, 1.0, AMBER, 1.0)
+    hall_write(mut f, "418", v3(0.145, -0.075, -0.02), v3(0.0, 1.0, 0.0), v3(-0.35, 0.0, 0.94), 0.05)
+}
+
+priv fn hall_neck(mut f: Forge, way: Vec<V3>, r: Vec<f64>) {
+    let rows: Vec<Vec<V3>> = []
+    for i in 0..way.len() {
+        let ahead = way[std.num.min(i + 1, way.len() - 1)].sub(way[if i == 0 { 0 } else { i - 1 }]).unit()
+        let up = v3(1.0, 0.0, 0.0).cross(ahead)
+        rows.push([way[i].add(v3(r[i] * std.f64.cos(k.to_f64() / 8.0 * TAU), 0.0, 0.0)).add(up.mul(r[i] * std.f64.sin(k.to_f64() / 8.0 * TAU))) for k in 0u64..8])
+    }
+    f.loft(rows, true, 2)
+}
+
+// The tank
+
+priv fn hall_tank(mut f: Forge) {
+    let (x, z, top) = (1.74f64, 0.68f64, 0.42f64)
+    f.begin(Part { sweep: v3(0.0, 1.0, 0.0), fill: 0.45, ..hall_part(54.6, 1.6) })
+    hall_pen(mut f, 1.1, BONE, 0.6)
+    // Two skins with a flange over both.
+    for o in [0.0f64, 0.06] {
+        let (a, b) = (x + o, z + o)
+        for y in [top, HALL_FLOOR + 0.06 + o] { hall_rect(mut f, -a, a, -b, b, y) }
+        for sx in [-1.0f64, 1.0] { for sz in [-1.0f64, 1.0] { f.line(v3(sx * a, HALL_FLOOR + 0.06, sz * b), v3(sx * a, top, sz * b)) } }
+        for sx in [-1.0f64, 1.0] { f.quad(v3(sx * a, HALL_FLOOR + 0.06, -b), v3(sx * a, top, -b), v3(sx * a, top, b), v3(sx * a, HALL_FLOOR + 0.06, b)) }
+        for sz in [-1.0f64, 1.0] { f.quad(v3(-a, HALL_FLOOR + 0.06, sz * b), v3(-a, top, sz * b), v3(a, top, sz * b), v3(a, HALL_FLOOR + 0.06, sz * b)) }
+    }
+    hall_slab(mut f, -x, x, -z, z, HALL_FLOOR + 0.1)
+    hall_pen(mut f, 1.0, EMBER, 0.7)
+    let (a, b) = (x + 0.11, z + 0.11)
+    hall_rect(mut f, -a, a, -b, b, top)
+    hall_rect(mut f, -a, a, -b, b, top - 0.03)
+    // Bolts round the flange.
+    hall_pen(mut f, 0.8, AMBER, 0.45)
+    for i in 0u64..19 { for s in [-1.0f64, 1.0] { hall_ring(mut f, v3(-1.8 + i.to_f64() * 0.2, top + 0.004, s * (z + 0.085)), 0.011, 6) } }
+    for i in 0u64..11 { for s in [-1.0f64, 1.0] { hall_ring(mut f, v3(s * (x + 0.085), top + 0.004, -0.6 + i.to_f64() * 0.12), 0.011, 6) } }
+    // Ribs outside, and feet.
+    hall_pen(mut f, 0.8, BONE, 0.4)
+    for i in 0u64..13 { for s in [-1.0f64, 1.0] { f.run([v3(-1.68 + i.to_f64() * 0.28, -0.54, s * (z + 0.06)), v3(-1.68 + i.to_f64() * 0.28, -0.54, s * (z + 0.1)), v3(-1.68 + i.to_f64() * 0.28, 0.38, s * (z + 0.1)), v3(-1.68 + i.to_f64() * 0.28, 0.38, s * (z + 0.06))], false) } }
+    for sx in [-1.0f64, -0.33, 0.33, 1.0] { for s in [-1.0f64, 1.0] { hall_can(mut f, v3(sx * 1.6, HALL_FLOOR, s * 0.6), 0.04, 0.06, 8, 2) } }
+    // Marks for the level of the liquid.
+    hall_pen(mut f, 0.8, AMBER, 0.6)
+    for i in 0u64..18 { f.line(v3(-0.64, -0.45 + i.to_f64() * 0.05, z - 0.004), v3(-0.64 + (if i % 4 == 0 { 0.05 } else { 0.025 }), -0.45 + i.to_f64() * 0.05, z - 0.004)) }
+    // The slotted guides the boards slide into.
+    hall_pen(mut f, 0.8, EMBER, 0.55)
+    for s in [-1.0f64, 1.0] {
+        for y in [0.33f64, -0.3] { for w in [-1.0f64, 1.0] { f.crate(v3(s * 1.18, y, w * 0.6), v3(0.5, 0.012, 0.018)) } }
+        hall_rect(mut f, s * 0.645, s * 0.66, -z, z, 0.38)
+    }
+    // Two leaves of glass, folded up at the back.
+    for s in [-1.0f64, 1.0] {
+        let rest = put(s * 0.9, top + 0.02, s * (z + 0.06)).hold(yaw(TAU * 0.25)).hold(roll(s * 1.75))
+        f.begin(Part { rest, burst: v3(0.0, 0.01, 0.0), twist: -s * 1.75, clear: true, fill: 0.25, ..hall_part(55.4, 1.0) })
+        let n = f.parts.len() - 1
+        f.parts[n].snap = 57.4 + s * 0.12
+        hall_pen(mut f, 1.0, BONE, 0.7)
+        hall_slab(mut f, 0.0, s * 1.46, -0.86, 0.86, 0.0)
+        for y in [0.0f64, 0.02] { hall_rect(mut f, 0.0, s * 1.46, -0.86, 0.86, y) }
+        hall_pen(mut f, 0.8, EMBER, 0.6)
+        hall_rect(mut f, s * 0.08, s * 1.38, -0.78, 0.78, 0.02)
+        hall_pen(mut f, 1.0, AMBER, 0.8)
+        f.run([v3(s * 1.4, 0.02, -0.2), v3(s * 1.4, 0.07, -0.17), v3(s * 1.4, 0.07, 0.17), v3(s * 1.4, 0.02, 0.2)], false)
+    }
+    hall_plumbing(mut f)
+    for i in 0u64..32 { hall_blade(mut f, i) }
+}
+
+/// Warm liquid out at the top, cool liquid back in at the bottom, and the exchanger between them.
+priv fn hall_plumbing(mut f: Forge) {
+    f.begin(Part { sweep: v3(1.0, 0.0, 0.0), fill: 0.6, ..hall_part(55.6, 1.4) })
+    for i in 0u64..2 {
+        let y = if i == 0 { 0.2 } else { -0.42 }
+        let z = if i == 0 { 0.34 } else { -0.34 }
+        hall_pen(mut f, 0.9, if i == 0 { AMBER } else { BONE }, 0.6)
+        hall_pipe(mut f, [v3(1.8, y, z), v3(2.0, y, z), v3(2.1, y - 0.02, z), v3(2.14, y - 0.08, z), v3(2.14, -0.46, z)], 0.05, 12)
+        for x in [1.84f64, 1.88] { hall_wheel(mut f, v3(x, y, z), 0.085, 16) }
+        hall_pipe(mut f, [v3(2.14, -0.46, z), v3(2.18, -0.52, z), v3(2.3, -0.54, z), v3(2.62, -0.54, z)], 0.05, 12)
+    }
+    hall_pen(mut f, 1.0, BONE, 0.7)
+    hall_box(mut f, v3(2.95, HALL_FLOOR, 0.0), 0.66, 1.5, 1.2)
+    hall_pen(mut f, 0.8, EMBER, 0.6)
+    for i in 0u64..15 { f.line(v3(2.61, -0.3 + i.to_f64() * 0.05, -0.5), v3(2.61, -0.3 + i.to_f64() * 0.05, 0.1)) }
+    for i in 0u64..3 { hall_can(mut f, v3(2.95, 0.88, -0.36 + i.to_f64() * 0.36), 0.12, 0.05, 16, 4) }
+    hall_pen(mut f, 0.9, AMBER, 0.8)
+    f.run([v3(2.61, 0.55, 0.2), v3(2.61, 0.55, 0.5), v3(2.61, 0.75, 0.5), v3(2.61, 0.75, 0.2)], true)
+    for i in 0u64..2 { hall_pipe(mut f, [v3(3.1, 0.88, -0.2 + i.to_f64() * 0.4), v3(3.1, 2.4, -0.2 + i.to_f64() * 0.4), v3(3.1, 6.2, -0.2 + i.to_f64() * 0.4)], 0.045, 8) }
+    // The tanks to either side, shut.
+    for k in 1u64..4 {
+        for s in [-1.0f64, 1.0] {
+            let x = s * k.to_f64() * 5.2
+            f.begin(Part { rest: put(x, 0.0, 0.0), sweep: v3(0.0, 1.0, 0.0), fill: 0.55, ..hall_part(HALL_FROM + 1.6, 1.2) })
+            hall_pen(mut f, 0.9, BONE, 0.5)
+            hall_box(mut f, v3(0.0, HALL_FLOOR + 0.06, 0.0), 3.5, 0.98, 1.44)
+            hall_rect(mut f, -1.85, 1.85, -0.8, 0.8, 0.43)
+            hall_pen(mut f, 0.8, EMBER, 0.45)
+            for w in [-0.87f64, 0.87] { hall_rect(mut f, w - 0.8, w + 0.8, -0.68, 0.68, 0.44) }
+            for i in 0u64..12 { for w in [-1.0f64, 1.0] { f.line(v3(-1.6 + i.to_f64() * 0.29, -0.5, w * 0.73), v3(-1.6 + i.to_f64() * 0.29, 0.36, w * 0.73)) } }
+            hall_pen(mut f, 0.7, BONE, 0.3)
+            for i in 0u64..16 { f.line(v3(-1.58 + i.to_f64() * 0.21, 0.3, -0.56), v3(-1.58 + i.to_f64() * 0.21, 0.3, 0.56)) }
+            hall_pen(mut f, 0.9, AMBER, 0.6)
+            for w in [-0.87f64, 0.87] { f.line(v3(w - 0.2, 0.46, -0.6), v3(w + 0.2, 0.46, -0.6)) }
+            hall_pen(mut f, 0.9, BONE, 0.5)
+            hall_box(mut f, v3(s * 2.25, HALL_FLOOR, 0.0), 0.4, 1.3, 0.9)
+        }
+    }
+}
+
+/// A flange facing along x.
+priv fn hall_wheel(mut f: Forge, c: V3, r: f64, n: u64) {
+    f.run([c.add(v3(0.0, r * std.f64.cos(i.to_f64() / n.to_f64() * TAU), r * std.f64.sin(i.to_f64() / n.to_f64() * TAU))) for i in 0..n], true)
+}
+
+/// One of the boards standing in the tank, sixteen to either side of the open bay.
+priv fn hall_blade(mut f: Forge, i: u64) {
+    let s = if i % 2 == 0 { -1.0 } else { 1.0 }
+    let x = s * (0.72 + (i / 2).to_f64() * 0.062)
+    f.begin(Part { rest: put(x, 0.0, 0.0), burst: v3(0.0, 1.1, 0.0), sweep: v3(0.0, -1.0, 0.0), fill: 0.6, ..hall_part(56.2 + (i / 2).to_f64() * 0.03, 0.7) })
+    let last = f.parts.len() - 1
+    f.parts[last].snap = 57.0 + (i / 2).to_f64() * 0.06
+    let (lo, up) = (-0.46f64, 0.27f64)
+    hall_pen(mut f, 0.9, BONE, 0.32)
+    f.run([v3(0.0, lo, -0.55), v3(0.0, up, -0.55), v3(0.0, up, 0.55), v3(0.0, lo, 0.55)], true)
+    f.quad(v3(0.0, lo, -0.55), v3(0.0, up, -0.55), v3(0.0, up, 0.55), v3(0.0, lo, 0.55))
+    // The stiff bar along the top with its two levers and the sockets for cables.
+    hall_pen(mut f, 0.8, BONE, 0.36)
+    hall_rect(mut f, -0.004, 0.012, -0.55, 0.55, up + 0.016)
+    hall_slab(mut f, -0.004, 0.012, -0.55, 0.55, up + 0.016)
+    hall_pen(mut f, 0.9, AMBER, 0.6)
+    for w in [-1.0f64, 1.0] { f.run([v3(0.004, up + 0.016, w * 0.5), v3(0.004, up + 0.045, w * 0.47), v3(0.004, up + 0.045, w * 0.36), v3(0.004, up + 0.016, w * 0.33)], false) }
+    hall_pen(mut f, 0.7, EMBER, 0.5)
+    for k in 0u64..6 { hall_rect(mut f, -0.002, 0.01, -0.25 + k.to_f64() * 0.09, -0.19 + k.to_f64() * 0.09, up + 0.017) }
+    for k in 0u64..4 {
+        let z = -0.4 + k.to_f64() * 0.265
+        for y in [0.08f64, -0.24] {
+            hall_pen(mut f, 0.8, BONE, 0.45)
+            hall_front_box(mut f, s * -0.012, z - 0.06, z + 0.06, y - 0.06, y + 0.06)
+            hall_pen(mut f, 0.6, EMBER, 0.45)
+            hall_front_box(mut f, s * -0.012, z - 0.04, z + 0.04, y - 0.04, y + 0.04)
+        }
+        hall_pen(mut f, 0.7, EMBER, 0.45)
+        for m in 0u64..5 { f.line(v3(s * -0.012, 0.18 + 0.008 * m.to_f64(), z - 0.08), v3(s * -0.012, 0.18 + 0.008 * m.to_f64(), z + 0.08)) }
+    }
+}
+
+// The board
+
+/// A small part soldered at both ends.
+priv fn hall_grain(mut f: Forge, x: f64, y: f64, z: f64, hx: f64, hz: f64) {
+    let up = y + hx.min(hz) * 0.9
+    hall_slab(mut f, x - hx, x + hx, z - hz, z + hz, up)
+    hall_pen(mut f, 0.7, BONE, 0.45)
+    hall_rect(mut f, x - hx, x + hx, z - hz, z + hz, up)
+    hall_pen(mut f, 0.8, AMBER, 0.6)
+    if hx > hz {
+        for s in [-0.6f64, 0.6] { f.line(v3(x + s * hx, up, z - hz), v3(x + s * hx, up, z + hz)) }
+    } else {
+        for s in [-0.6f64, 0.6] { f.line(v3(x - hx, up, z + s * hz), v3(x + hx, up, z + s * hz)) }
+    }
+}
+
+/// A packaged chip with legs on two or four sides.
+priv fn hall_legs(mut f: Forge, x: f64, z: f64, hx: f64, hz: f64, high: f64, legs: u64, four: bool) {
+    let y = HALL_BOARD
+    hall_pen(mut f, 0.9, BONE, 0.7)
+    hall_box(mut f, v3(x, y + 0.0002, z), hx * 2.0, high, hz * 2.0)
+    hall_pen(mut f, 0.7, EMBER, 0.6)
+    hall_rect(mut f, x - hx * 0.86, x + hx * 0.86, z - hz * 0.86, z + hz * 0.86, y + high + 0.0002)
+    hall_ring(mut f, v3(x + hx * 0.62, y + high + 0.0003, z - hz * 0.62), hx * 0.09, 6)
+    hall_pen(mut f, 0.7, AMBER, 0.6)
+    for i in 0..legs {
+        let u = -0.88 + 1.76 * i.to_f64() / (legs - 1).to_f64()
+        for s in [-1.0f64, 1.0] {
+            f.line(v3(x + s * hx, y + high * 0.5, z + u * hz), v3(x + s * (hx + 0.0012), y, z + u * hz))
+            if four { f.line(v3(x + u * hx, y + high * 0.5, z + s * hz), v3(x + u * hx, y, z + s * (hz + 0.0012))) }
+        }
+    }
+}
+
+priv fn hall_card(mut f: Forge) {
+    let (y, x, z0, z1) = (HALL_BOARD - 0.00005, 0.15f64, -0.2f64, 0.262f64)
+    f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.55, ..hall_part(56.6, 1.4) })
+    let c = 0.006
+    let rim: Vec<V3> = [v3(-x + c, y, z0), v3(x - c, y, z0), v3(x, y, z0 + c), v3(x, y, z1 - c), v3(x - c, y, z1), v3(-x + c, y, z1), v3(-x, y, z1 - c), v3(-x, y, z0 + c)]
+    hall_pen(mut f, 1.2, BONE, 1.0)
+    f.run(rim, true)
+    hall_pen(mut f, 1.0, EMBER, 0.7)
+    f.run([p.add(v3(0.0, -0.0024, 0.0)) for p in rim], true)
+    hall_slab(mut f, -x, x, z0 + c, z1 - c, y)
+    for w in [z0, z1 - c] { hall_slab(mut f, -x + c, x - c, w, w + c, y) }
+    for s in [-1.0f64, 1.0] { f.quad(v3(s * x, y, z0), v3(s * x, y - 0.0024, z0), v3(s * x, y - 0.0024, z1), v3(s * x, y, z1)) }
+    for w in [z0, z1] { f.quad(v3(-x, y, w), v3(-x, y - 0.0024, w), v3(x, y - 0.0024, w), v3(x, y, w)) }
+    // Screws, each in its ring of copper.
+    for sx in [-0.142f64, 0.142] {
+        for w in [-0.19f64, 0.02, 0.252] {
+            hall_pen(mut f, 0.9, AMBER, 0.8)
+            hall_ring(mut f, v3(sx, y + 0.0002, w), 0.0042, 16)
+            hall_pen(mut f, 0.8, BONE, 0.7)
+            hall_ring(mut f, v3(sx, y + 0.001, w), 0.0028, 6)
+        }
+    }
+    // Two rails hold it level in the bay.
+    hall_pen(mut f, 0.9, BONE, 0.4)
+    for w in [-0.17f64, 0.232] { f.crate(v3(0.0, y - 0.012, w), v3(0.64, 0.006, 0.006)) }
+    // Contacts along the near edge, and a via for each.
+    hall_pen(mut f, 1.0, AMBER, 0.75)
+    for i in 0u64..88 {
+        let w = -0.061 + i.to_f64() * 0.0014
+        f.line(v3(w, y + 0.0001, z0 + 0.0006), v3(w, y + 0.0001, z0 + 0.0065))
+    }
+    // Stitches of copper round the rim.
+    hall_pen(mut f, 1.2, AMBER, 0.45)
+    for i in 0u64..74 { for s in [-1.0f64, 1.0] { hall_via(mut f, s * 0.1475, z0 + 0.012 + i.to_f64() * 0.0058) } }
+    for i in 0u64..46 { hall_via(mut f, -0.135 + i.to_f64() * 0.006, 0.2595) }
+    hall_copper(mut f)
+    hall_backroads(mut f)
+    hall_words(mut f)
+}
+
+priv fn hall_via(mut f: Forge, x: f64, z: f64) { f.line(v3(x, HALL_BOARD, z), v3(x, HALL_BOARD, z)) }
+
+priv fn hall_copper(mut f: Forge) {
+    let buses = hall_buses()
+    for b in 0..buses.len() {
+        f.begin(Part { sweep: v3(if b < 8 { 0.0 } else if b < 12 { -1.0 } else { 1.0 }, 0.0, if b >= 8 { 0.0 } else if b < 4 { 1.0 } else { -1.0 }), fill: 0.0, ..hall_part(57.6, 1.6) })
+        let bus = buses[b]
+        for k in 0..bus.n {
+            let track = hall_shift(bus.way, (k.to_f64() - (bus.n - 1).to_f64() * 0.5) * bus.pitch)
+            hall_pen(mut f, 0.9, if k % 4 == 1 { AMBER } else if k % 4 == 3 { BONE } else { EMBER }, if k % 4 == 3 { 0.3 } else { 0.48 })
+            f.run(track, false)
+            hall_pen(mut f, 1.7, AMBER, 0.7)
+            f.line(track[0], track[0])
+            f.line(track[track.len() - 1], track[track.len() - 1])
+        }
+    }
+    // Pours of copper that carry the current from the power stages.
+    f.begin(Part { sweep: v3(-1.0, 0.0, 0.0), fill: 0.0, ..hall_part(57.8, 1.4) })
+    for s in [-1.0f64, 1.0] {
+        let x1 = if s > 0.0 { 0.082 } else { 0.108 }
+        hall_pen(mut f, 0.9, EMBER, 0.6)
+        hall_rect(mut f, s * 0.0685, s * x1, -0.074, 0.056, HALL_BOARD)
+        hall_pen(mut f, 0.7, BLOOD, 0.5)
+        for i in 0u64..32 {
+            let a = -0.074 + i.to_f64() * 0.004
+            let run = (x1 - 0.0685).min(0.056 - a)
+            f.line(v3(s * 0.0685, HALL_BOARD, a), v3(s * (0.0685 + run), HALL_BOARD, a + run))
+        }
+    }
+}
+
+priv fn hall_words(mut f: Forge) {
+    f.begin(Part { sweep: v3(-1.0, 0.0, 0.0), fill: 0.0, ..hall_part(58.4, 1.2) })
+    let y = HALL_BOARD + 0.0001
+    hall_pen(mut f, 0.8, BONE, 0.6)
+    hall_flat(mut f, "THERE IS NO CLOUD.", 0.139, y, -0.1035, 0.0032)
+    hall_flat(mut f, "JUST THIS ROOM.", 0.139, y, -0.1085, 0.0032)
+    hall_pen(mut f, 0.7, BONE, 0.42)
+    for i in 0u64..8 { hall_flat(mut f, "M$i", (if i < 4 { 0.0735 } else { -0.0675 }), y, -0.0375 + (i % 4).to_f64() * 0.024, 0.0024) }
+    hall_flat(mut f, "U1", 0.0275, y, 0.0315, 0.0026)
+    hall_flat(mut f, "LIGHT OUT", 0.0115, y, 0.1935, 0.002)
+    hall_flat(mut f, "J1", 0.0335, y, 0.1935, 0.002)
+    hall_flat(mut f, "J3", -0.026, y, 0.1935, 0.002)
+    hall_flat(mut f, "48 V", 0.136, y, -0.142, 0.0028)
+    hall_flat(mut f, "BMC", -0.085, y, 0.1465, 0.0024)
+    hall_flat(mut f, "3 V", -0.108, y, 0.2065, 0.0024)
+    // A box round each group of parts.
+    hall_pen(mut f, 0.7, BONE, 0.25)
+    for s in [-1.0f64, 1.0] {
+        hall_rect(mut f, s * 0.03 - 0.0115, s * 0.03 + 0.0115, -0.186, -0.096, y)
+        hall_rect(mut f, s * 0.0505, s * 0.0665, -0.044, 0.044, y)
+    }
+    hall_ring(mut f, v3(-0.118, y, 0.196), 0.0125, 24)
+}
+
+/// Everything soldered on, dropping into place.
+priv fn hall_parts(mut f: Forge) {
+    let y = HALL_BOARD
+    let drop = Part { sweep: v3(0.0, 1.0, 0.0), fill: 0.7, ..hall_part(57.6, 0.8) }
+    for i in 0u64..8 {
+        let s = if i < 4 { 1.0 } else { -1.0 }
+        f.begin(Part { rest: put(s * 0.0585, y, -0.036 + (i % 4).to_f64() * 0.024), burst: v3(s * 0.03, 0.09, 0.0), snap: 58.7 + i.to_f64() * 0.07, ..drop })
+        hall_pen(mut f, 0.9, BONE, 0.8)
+        hall_box(mut f, v3(0.0, 0.0004, 0.0), 0.0132, 0.0011, 0.0108)
+        hall_pen(mut f, 0.7, EMBER, 0.6)
+        hall_rect(mut f, -0.006, 0.006, -0.0047, 0.0047, 0.00152)
+        hall_ring(mut f, v3(0.005, 0.00154, -0.0038), 0.0005, 6)
+        hall_pen(mut f, 0.7, BONE, 0.45)
+        for k in 0u64..3 { f.line(v3(0.0035 - k.to_f64() * 0.0002, 0.00154, 0.0026 - k.to_f64() * 0.0013), v3(-0.0032 + k.to_f64() * 0.0012, 0.00154, 0.0026 - k.to_f64() * 0.0013)) }
+        hall_pen(mut f, 1.1, AMBER, 0.6)
+        for k in 0u64..12 { for w in [-1.0f64, 1.0] { f.line(v3(-0.0055 + k.to_f64() * 0.001, 0.0002, w * 0.0052), v3(-0.0055 + k.to_f64() * 0.001, 0.0002, w * 0.0052)) } }
+    }
+    // Power stages: a coil, a switch and three capacitors each.
+    for i in 0u64..16 {
+        let s = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let at = if s > 0.0 { 0.0905 } else { 0.1165 }
+        f.begin(Part { rest: put(s * at, y, -0.0665 + (i / 2).to_f64() * 0.0165), burst: v3(s * 0.05, 0.06, 0.0), snap: 58.9 + (i / 2).to_f64() * 0.05, ..drop })
+        hall_pen(mut f, 0.9, BONE, 0.7)
+        hall_box(mut f, v3(0.0, 0.0002, 0.0), 0.011, 0.0068, 0.0112)
+        hall_pen(mut f, 0.7, EMBER, 0.6)
+        for r in [0.0042f64, 0.0028] { hall_ring(mut f, v3(0.0, 0.0071, 0.0), r, 14) }
+        hall_pen(mut f, 0.9, AMBER, 0.7)
+        for w in [-1.0f64, 1.0] { f.run([v3(w * 0.0056, 0.0, -0.003), v3(w * 0.0056, 0.005, -0.003), v3(w * 0.0056, 0.005, 0.003), v3(w * 0.0056, 0.0, 0.003)], false) }
+        hall_pen(mut f, 0.8, BONE, 0.6)
+        hall_box(mut f, v3(s * 0.0098, 0.0, 0.001), 0.0056, 0.0009, 0.0064)
+        hall_pen(mut f, 0.7, EMBER, 0.6)
+        hall_rect(mut f, s * 0.0098 - 0.0018, s * 0.0098 + 0.0018, -0.001, 0.003, 0.00094)
+        for k in 0u64..3 { hall_grain(mut f, s * (0.0082 + k.to_f64() * 0.0021), 0.0, -0.0056, 0.0007, 0.0013) }
+        if s > 0.0 {
+            hall_pen(mut f, 0.8, BONE, 0.65)
+            hall_can(mut f, v3(0.0205, 0.0, 0.0), 0.0042, 0.0088, 14, 2)
+            hall_pen(mut f, 0.7, EMBER, 0.6)
+            f.line(v3(0.0176, 0.0089, 0.0), v3(0.0234, 0.0089, 0.0))
+            f.line(v3(0.0205, 0.0089, -0.0029), v3(0.0205, 0.0089, 0.0029))
+        }
+    }
+    f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.7, ..hall_part(58.2, 1.3) })
+    hall_legs(mut f, -0.092, 0.134, 0.0085, 0.0085, 0.0014, 16, true)
+    hall_legs(mut f, -0.118, 0.1, 0.003, 0.004, 0.0016, 4, false)
+    hall_legs(mut f, -0.118, 0.115, 0.003, 0.004, 0.0016, 4, false)
+    hall_legs(mut f, 0.094, 0.126, 0.006, 0.006, 0.0012, 10, true)
+    hall_legs(mut f, 0.094, 0.151, 0.006, 0.006, 0.0012, 10, true)
+    hall_legs(mut f, 0.121, 0.176, 0.005, 0.0062, 0.0016, 8, false)
+    // A coin cell, a crystal, and where the current comes in.
+    hall_pen(mut f, 1.0, BONE, 0.7)
+    hall_can(mut f, v3(-0.118, y, 0.196), 0.01, 0.0032, 32, 4)
+    hall_pen(mut f, 0.8, AMBER, 0.8)
+    f.line(v3(-0.121, y + 0.0033, 0.196), v3(-0.115, y + 0.0033, 0.196))
+    f.line(v3(-0.118, y + 0.0033, 0.193), v3(-0.118, y + 0.0033, 0.199))
+    hall_pen(mut f, 0.8, BONE, 0.7)
+    hall_box(mut f, v3(-0.112, y, 0.158), 0.0032, 0.0012, 0.0025)
+    hall_box(mut f, v3(0.118, y, -0.164), 0.044, 0.011, 0.012)
+    hall_pen(mut f, 0.8, AMBER, 0.7)
+    for i in 0u64..14 { hall_rect(mut f, 0.0985 + (i % 7).to_f64() * 0.006, 0.1015 + (i % 7).to_f64() * 0.006, -0.169 + (i / 7).to_f64() * 0.006, -0.165 + (i / 7).to_f64() * 0.006, y + 0.0111) }
+    for i in 0u64..6 {
+        hall_pen(mut f, 0.8, BONE, 0.6)
+        hall_can(mut f, v3(0.086 + (i % 3).to_f64() * 0.0105, y, -0.118 - (i / 3).to_f64() * 0.0105), 0.0042, 0.0088, 14, 2)
+    }
+    // The small parts between.
+    f.begin(Part { sweep: v3(0.0, 0.0, -1.0), fill: 0.7, ..hall_part(58.4, 1.3) })
+    for s in [-1.0f64, 1.0] {
+        for i in 0u64..45 {
+            if chance(i.to_f64() * 3.1 + s) < 0.12 { continue }
+            hall_grain(mut f, s * 0.03 - 0.0085 + (i % 5).to_f64() * 0.0042, y, -0.158 + (i / 5).to_f64() * 0.0068, if i % 10 < 5 { 0.0011 } else { 0.0007 }, if i % 10 < 5 { 0.0006 } else { 0.0013 })
+        }
+        hall_legs(mut f, s * 0.03, -0.172, 0.0065, 0.0065, 0.0014, 12, true)
+        for i in 0u64..3 { for k in 0u64..5 { hall_grain(mut f, s * (0.0535 + k.to_f64() * 0.0025), y, -0.024 + i.to_f64() * 0.024, 0.0006, 0.0003) } }
+        for i in 0u64..12 { hall_grain(mut f, s * 0.123 - 0.0165 + i.to_f64() * 0.003, y, 0.072, 0.0007, 0.0014) }
+    }
+    // One in line with each lane, close to the light.
+    for x in [0.0f64, 0.038, -0.038] { for k in 0u64..9 { if k != 4 || x != 0.0 { hall_grain(mut f, x + (k.to_f64() - 4.0) * 0.00105, y, if k % 2 == 0 { 0.182 } else { 0.1855 }, 0.0003, 0.0008) } } }
+    for i in 0u64..18 { hall_grain(mut f, 0.069 + (i % 6).to_f64() * 0.004, y, 0.178 + (i / 6).to_f64() * 0.005, 0.0011, 0.0006) }
+    for i in 0u64..10 { hall_grain(mut f, 0.082 + i.to_f64() * 0.0026, y, 0.11, 0.0005, 0.001) }
+}
+
+/// Runs of copper through the quieter corners: control lines, and pairs folded to match in length.
+priv fn hall_backroads(mut f: Forge) {
+    let y = HALL_BOARD
+    f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.0, ..hall_part(57.4, 1.6) })
+    let roads = [
+        hall_bus([(0.064, 0.05), (0.064, 0.1), (0.076, 0.112), (0.076, 0.17), (0.09, 0.184), (0.09, 0.207)], 4, 0.0012, 0.0)
+        hall_bus([(0.101, 0.126), (0.112, 0.126), (0.121, 0.135), (0.121, 0.168)], 5, 0.0011, 0.0)
+        hall_bus([(0.0585, -0.196), (0.0585, -0.15), (0.074, -0.1345), (0.074, -0.09), (0.134, -0.09), (0.141, -0.083), (0.141, 0.16), (0.133, 0.168)], 3, 0.0013, 0.0)
+        hall_bus([(-0.062, 0.05), (-0.062, 0.07), (-0.054, 0.078), (-0.054, 0.17), (-0.072, 0.188), (-0.108, 0.188)], 3, 0.0012, 0.0)
+        hall_bus([(-0.101, 0.134), (-0.112, 0.134), (-0.13, 0.116), (-0.13, -0.09), (-0.112, -0.108), (-0.112, -0.196)], 4, 0.0012, 0.0)
+        hall_bus([(-0.083, 0.13), (-0.066, 0.147), (-0.066, 0.21), (-0.08, 0.224), (-0.13, 0.224)], 4, 0.0012, 0.0)
+        hall_bus([(0.0205, 0.075), (0.028, 0.0825), (0.028, 0.142), (0.022, 0.148), (0.022, 0.178)], 3, 0.0011, 0.0)
+        hall_bus([(-0.017, 0.07), (-0.017, 0.12), (-0.022, 0.125), (-0.022, 0.178)], 4, 0.0011, 0.0)
+        hall_bus([(-0.0135, -0.056), (-0.03, -0.0725), (-0.03, -0.094)], 4, 0.0012, 0.0)
+        hall_bus([(0.0135, -0.056), (0.03, -0.0725), (0.03, -0.094)], 4, 0.0012, 0.0)
+    ]
+    for b in 0..roads.len() {
+        for k in 0..roads[b].n {
+            let track = hall_shift(roads[b].way, (k.to_f64() - (roads[b].n - 1).to_f64() * 0.5) * roads[b].pitch)
+            hall_pen(mut f, 0.7, if (k + b) % 3 == 0 { AMBER } else { EMBER }, 0.36)
+            f.run(track, false)
+            hall_pen(mut f, 1.5, AMBER, 0.5)
+            for p in [track[0], track[track.len() - 1]] { f.line(p, p) }
+        }
+    }
+    // Folded pairs.
+    for i in 0u64..4 {
+        let x = 0.0532 + (i / 2).to_f64() * 0.0046 + (i % 2).to_f64() * 0.0011
+        let way: Vec<V3> = [v3(x, y, 0.07)]
+        for k in 0u64..9 {
+            let z = 0.078 + k.to_f64() * 0.0062
+            for p in [v3(x, y, z), v3(x + 0.0017, y, z + 0.0016), v3(x + 0.0017, y, z + 0.0031), v3(x, y, z + 0.0047)] { way.push(p) }
+        }
+        way.push(v3(x, y, 0.145))
+        hall_pen(mut f, 0.7, if i % 2 == 0 { AMBER } else { EMBER }, 0.45)
+        f.run(way, false)
+    }
+    // Vias scattered where a line dives to another layer, and ground around them.
+    hall_pen(mut f, 1.3, AMBER, 0.42)
+    for i in 0u64..260 {
+        let n = i.to_f64()
+        let (x, z) = (mix(-0.145, 0.145, chance(n + 11.0)), mix(-0.192, 0.255, chance(n + 611.0)))
+        if x.abs() < 0.0335 && z.abs() < 0.0335 || x.abs() < 0.05 && z > 0.198 { continue }
+        hall_via(mut f, std.f64.floor(x * 500.0) / 500.0, std.f64.floor(z * 500.0) / 500.0)
+    }
+    // A drive the size of a stick of gum, and two bricks that turn 48 volts into 12.
+    f.begin(Part { rest: put(0.105, y, 0.225), burst: v3(0.06, 0.05, 0.0), sweep: v3(1.0, 0.0, 0.0), snap: 59.0, fill: 0.7, ..hall_part(57.8, 0.8) })
+    hall_pen(mut f, 1.0, BONE, 0.7)
+    f.crate(v3(0.0, 0.003, 0.0), v3(0.032, 0.0004, 0.011))
+    hall_pen(mut f, 0.8, BONE, 0.55)
+    for i in 0u64..3 {
+        f.crate(v3(-0.019 + i.to_f64() * 0.0175, 0.0039, 0.0), v3(0.0065, 0.0005, 0.0075))
+        hall_ring(mut f, v3(-0.0235 + i.to_f64() * 0.0175, 0.00445, -0.0055), 0.0006, 6)
+    }
+    hall_pen(mut f, 0.8, AMBER, 0.6)
+    for i in 0u64..16 { f.line(v3(0.0292, 0.0035, -0.0095 + i.to_f64() * 0.00127), v3(0.0318, 0.0035, -0.0095 + i.to_f64() * 0.00127)) }
+    for i in 0u64..2 {
+        f.begin(Part { rest: put(-0.128, y, -0.128 - i.to_f64() * 0.036), burst: v3(-0.05, 0.07, 0.0), sweep: v3(0.0, 1.0, 0.0), snap: 59.1 + i.to_f64() * 0.1, fill: 0.7, ..hall_part(57.8, 0.8) })
+        hall_pen(mut f, 1.0, BONE, 0.7)
+        hall_box(mut f, v3(0.0, 0.0008, 0.0), 0.022, 0.008, 0.03)
+        hall_pen(mut f, 0.7, EMBER, 0.5)
+        for k in 0u64..9 { f.line(v3(-0.009, 0.0089, -0.012 + k.to_f64() * 0.003), v3(0.009, 0.0089, -0.012 + k.to_f64() * 0.003)) }
+        hall_pen(mut f, 0.8, AMBER, 0.7)
+        for sx in [-0.0085f64, 0.0085] { for sz in [-0.0125f64, 0.0125] { hall_ring(mut f, v3(sx, 0.0089, sz), 0.0013, 8) } }
+    }
+}
+
+// The chip
+
+/// The package under the die: a small board of its own, with memory stacked at both sides.
+priv fn hall_package(mut f: Forge) {
+    let y = HALL_SUB - 0.00004
+    f.begin(Part { sweep: v3(0.0, 1.0, 0.2), fill: 0.8, ..hall_part(57.8, 1.2) })
+    hall_pen(mut f, 1.1, BONE, 1.0)
+    f.crate(v3(0.0, y - 0.0008, 0.0), v3(0.028, 0.0008, 0.028))
+    hall_pen(mut f, 1.2, AMBER, 0.7)
+    for i in 0u64..46 {
+        let u = -0.027 + i.to_f64() * 0.0012
+        for s in [-1.0f64, 1.0] {
+            f.line(v3(u, y - 0.0019, s * 0.0276), v3(u, y - 0.0019, s * 0.0276))
+            f.line(v3(s * 0.0276, y - 0.0019, u), v3(s * 0.0276, y - 0.0019, u))
+        }
+    }
+    // Copper from the die to the edge. The one at 4 is the request's.
+    f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.0, ..hall_part(58.4, 1.4) })
+    for i in 0u64..17 {
+        let x = (i.to_f64() - 8.0) * 0.0009
+        let turn = 0.0216 - x.abs()
+        for s in [-1.0f64, 1.0] {
+            hall_pen(mut f, 0.9, if i % 4 == 0 { AMBER } else { EMBER }, 0.65)
+            f.run([v3(x, HALL_SUB, s * 0.0138), v3(x, HALL_SUB, s * turn), v3(2.0 * x, HALL_SUB, s * 0.0216), v3(2.0 * x, HALL_SUB, s * 0.0272)], false)
+            hall_pen(mut f, 1.8, AMBER, 0.7)
+            f.line(v3(2.0 * x, HALL_SUB, s * 0.0272), v3(2.0 * x, HALL_SUB, s * 0.0272))
+            if i < 16 {
+                hall_pen(mut f, 0.7, EMBER, 0.42)
+                f.run([v3(x * 1.12 + 0.0005, HALL_SUB, s * 0.0142), v3(x * 1.12 + 0.0005, HALL_SUB, s * (turn - 0.0006).max(0.0145)), v3(2.0 * x + 0.0009, HALL_SUB, s * 0.0211), v3(2.0 * x + 0.0009, HALL_SUB, s * 0.026)], false)
+            }
+        }
+    }
+    for i in 0u64..52 {
+        let z = -0.0204 + i.to_f64() * 0.0008
+        for s in [-1.0f64, 1.0] {
+            hall_pen(mut f, 0.7, if i % 5 == 0 { AMBER } else { EMBER }, 0.5)
+            let reach = 0.0008 + (i % 3).to_f64() * 0.0006
+            f.run([v3(s * 0.0238, HALL_SUB, z * 0.64), v3(s * (0.0238 + reach), HALL_SUB, z * 0.64), v3(s * 0.0268, HALL_SUB, z * 0.64 + z * 0.09), v3(s * 0.0273, HALL_SUB, z * 0.73)], false)
+        }
+    }
+    f.begin(Part { sweep: v3(1.0, 0.0, 0.0), fill: 0.8, ..hall_part(58.8, 1.0) })
+    for i in 0u64..9 {
+        for s in [-1.0f64, 1.0] {
+            for w in [-1.0f64, 1.0] { hall_grain(mut f, s * (0.0165 + (i % 3).to_f64() * 0.0022), y, w * (0.0178 + (i / 3).to_f64() * 0.0024), 0.0007, 0.0004) }
+        }
+    }
+    hall_pen(mut f, 0.9, AMBER, 0.9)
+    f.run([v3(0.0268, HALL_SUB, -0.0268), v3(0.0248, HALL_SUB, -0.0268), v3(0.0268, HALL_SUB, -0.0248)], true)
+    // The silicon the die and the memory share, with the wires between them.
+    hall_pen(mut f, 1.0, BONE, 0.8)
+    f.crate(v3(0.0, y + 0.0001, 0.0), v3(0.0236, 0.0001, 0.0137))
+    hall_pen(mut f, 0.7, AMBER, 0.5)
+    for i in 0u64..66 {
+        let z = -0.0127 + i.to_f64() * 0.00039
+        for s in [-1.0f64, 1.0] { f.line(v3(s * 0.0126, y + 0.0002, z), v3(s * 0.0142, y + 0.0002, z)) }
+    }
+    for i in 0u64..6 {
+        let s = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let z = -0.0091 + (i / 2).to_f64() * 0.0091
+        f.begin(Part { rest: put(s * 0.0188, 0.0, z), burst: v3(s * 0.012, 0.03, 0.0), snap: 59.6 + i.to_f64() * 0.08, sweep: v3(0.0, 1.0, 0.0), fill: 0.9, ..hall_part(58.6, 0.8) })
+        hall_pen(mut f, 1.0, BONE, 0.85)
+        f.crate(v3(0.0, -0.00048, 0.0), v3(0.0044, 0.00048, 0.0042))
+        hall_pen(mut f, 0.6, EMBER, 0.36)
+        for k in 1u64..8 { hall_rect(mut f, -0.0044, 0.0044, -0.0042, 0.0042, -0.00096 + k.to_f64() * 0.00012) }
+        hall_pen(mut f, 0.6, EMBER, 0.24)
+        for a in 0u64..4 {
+            for b in 0u64..4 {
+                let (p, q) = (-0.0032 + a.to_f64() * 0.00213, -0.00305 + b.to_f64() * 0.00203)
+                hall_rect(mut f, p - 0.0009, p + 0.0009, q - 0.00085, q + 0.00085, 0.00002)
+                for m in 1u64..4 { f.line(v3(p - 0.0009, 0.00002, q - 0.00085 + m.to_f64() * 0.000425), v3(p + 0.0009, 0.00002, q - 0.00085 + m.to_f64() * 0.000425)) }
+            }
+        }
+        hall_pen(mut f, 0.9, AMBER, 0.55)
+        for k in 0u64..20 { f.line(v3(-0.0001, 0.00003, -0.0038 + k.to_f64() * 0.0004), v3(0.0001, 0.00003, -0.0038 + k.to_f64() * 0.0004)) }
+    }
+}
+
+/// The metal lid, which lifts off to the side before the camera is close.
+priv fn hall_lid(mut f: Forge) {
+    let rest = put(-0.075, 0.03, 0.012).hold(roll(0.9))
+    f.begin(Part { rest, burst: v3(0.075, -0.0287, -0.012), twist: -0.9, sweep: v3(0.0, 0.0, 1.0), fill: 1.3, ..hall_part(58.4, 0.8) })
+    let n = f.parts.len() - 1
+    f.parts[n].snap = 60.7
+    f.parts[n].until = 62.6
+    hall_pen(mut f, 1.2, BONE, 1.0)
+    hall_box(mut f, v3(0.0, -0.001, 0.0), 0.0515, 0.001, 0.0515)
+    hall_box(mut f, v3(0.0, 0.0, 0.0), 0.043, 0.0012, 0.043)
+    // Small fins that help the liquid boil.
+    hall_pen(mut f, 0.7, EMBER, 0.5)
+    for i in 0u64..40 { f.line(v3(-0.0195 + i.to_f64() * 0.001, 0.0013, -0.0195), v3(-0.0195 + i.to_f64() * 0.001, 0.0013, 0.0195)) }
+    hall_pen(mut f, 0.8, AMBER, 0.6)
+    hall_rect(mut f, -0.0205, 0.0205, -0.0205, 0.0205, 0.0013)
+}
+
+/// The middle of core `i` on the die: six across and four deep.
+priv fn hall_core(i: u64) -> V3 { v3(-0.009 + (i % 6).to_f64() * 0.0036, 0.00002, -0.0081 + (i / 6).to_f64() * 0.0054) }
+
+/// These two hold the maker's mark instead of a core.
+priv fn hall_marked(i: u64) -> bool { i == 4 || i == 5 }
+
+priv fn hall_die(mut f: Forge) {
+    let y = 0.00002
+    f.begin(Part { sweep: v3(0.0, 1.0, 0.0), fill: 1.0, ..hall_part(58.8, 1.0) })
+    hall_pen(mut f, 1.3, BONE, 1.2)
+    f.crate(v3(0.0, -0.00048, 0.0), v3(0.0125, 0.00048, 0.0125))
+    hall_pen(mut f, 0.8, EMBER, 0.7)
+    hall_rect(mut f, -0.0123, 0.0123, -0.0123, 0.0123, y)
+    // Around the edge, what talks to the outside: links at two sides, memory at the others.
+    f.begin(Part { sweep: v3(0.7, 0.0, 0.7), fill: 0.0, ..hall_part(59.2, 1.6) })
+    for i in 0u64..14 {
+        let u = -0.01105 + i.to_f64() * 0.0017
+        for s in [-1.0f64, 1.0] {
+            hall_pen(mut f, 0.8, BONE, 0.55)
+            hall_rect(mut f, u - 0.00072, u + 0.00072, s * 0.0112, s * 0.0121, y)
+            hall_rect(mut f, s * 0.0112, s * 0.0121, u - 0.00072, u + 0.00072, y)
+            hall_pen(mut f, 0.6, AMBER, 0.45)
+            for k in 1u64..6 {
+                let w = u - 0.00072 + k.to_f64() * 0.00024
+                f.line(v3(w, y, s * 0.01165), v3(w, y, s * 0.0121))
+                f.line(v3(s * 0.01165, y, w), v3(s * 0.0121, y, w))
+            }
+            hall_pen(mut f, 0.6, EMBER, 0.6)
+            f.line(v3(u - 0.00072, y, s * 0.01165), v3(u + 0.00072, y, s * 0.01165))
+            f.line(v3(s * 0.01165, y, u - 0.00072), v3(s * 0.01165, y, u + 0.00072))
+        }
+    }
+    // The streets between the cores.
+    for i in 0u64..7 {
+        let x = -0.0108 + i.to_f64() * 0.0036
+        hall_pen(mut f, 0.6, BONE, 0.17)
+        for o in [-0.00012f64, -0.00004, 0.00004, 0.00012] { f.line(v3(x + o, y, if i == 5 { -0.0054 } else { -0.0109 }), v3(x + o, y, 0.0109)) }
+    }
+    for i in 0u64..5 {
+        let z = -0.0108 + i.to_f64() * 0.0054
+        hall_pen(mut f, 0.6, BONE, 0.17)
+        for o in [-0.00018f64, -0.00006, 0.00006, 0.00018] { f.line(v3(-0.0109, y, z + o), v3(0.0109, y, z + o)) }
+        hall_pen(mut f, 0.8, AMBER, 0.6)
+        for k in 0u64..7 { hall_rect(mut f, -0.01105 + k.to_f64() * 0.0036, -0.01055 + k.to_f64() * 0.0036, z - 0.00026, z + 0.00026, y * 2.0) }
+    }
+    for i in 0u64..24 {
+        if hall_marked(i) { continue }
+        let c = hall_core(i)
+        f.begin(Part { rest: Pose { at: c }, sweep: v3(0.6, 0.0, 1.0), fill: 0.0, ..hall_part(59.3 + chance(i.to_f64()) * 0.7, 0.9) })
+        if i == 13 { hall_rom(mut f) } else { hall_unit(mut f, i) }
+    }
+    f.begin(Part { rest: put(0.0072, y, -0.0081), sweep: v3(-1.0, 0.0, 0.0), fill: 0.0, ..hall_part(60.4, 1.0) })
+    hall_pen(mut f, 0.8, EMBER, 0.6)
+    hall_rect(mut f, -0.0033, 0.0033, -0.0022, 0.0022, 0.0)
+    hall_pen(mut f, 1.0, BONE, 0.9)
+    hall_flat(mut f, "WRITTEN", 0.0028, 0.0, 0.0006, 0.00062)
+    hall_flat(mut f, "IN BLOOD", 0.0028, 0.0, -0.0006, 0.00062)
+    hall_pen(mut f, 0.7, BONE, 0.45)
+    hall_flat(mut f, "SO WAS THE COMPILER", 0.0028, 0.0, -0.0014, 0.00029)
+    hall_pen(mut f, 1.1, BLOOD, 2.2)
+    f.run(hall_drop(v3(-0.0025, 0.0, -0.0002), 0.00052), true)
+}
+
+/// A drop of radius `r` lying flat, its point towards +z.
+priv fn hall_drop(c: V3, r: f64) -> Vec<V3> {
+    let out: Vec<V3> = [c.add(v3(0.0, 0.0, r * 2.3))]
+    for i in 0u64..15 {
+        let a = 0.42 + i.to_f64() / 14.0 * (TAU - 0.84)
+        out.push(c.add(v3(r * std.f64.sin(a), 0.0, r * std.f64.cos(a))))
+    }
+    out
+}
+
+/// The insides of core `i`: caches, a grid of multipliers, registers, and wires at two levels.
+priv fn hall_unit(mut f: Forge, i: u64) {
+    let (w, h) = (0.0016f64, 0.00235f64)
+    let flip = if i % 2 == 0 { 1.0 } else { -1.0 }
+    hall_pen(mut f, 0.8, BONE, 0.42)
+    hall_rect(mut f, -w, w, -h, h, 0.0)
+    hall_pen(mut f, 0.7, EMBER, 0.6)
+    // Caches.
+    for k in 0u64..4 {
+        let x = -0.00118 + k.to_f64() * 0.00078
+        hall_rect(mut f, x - 0.00034, x + 0.00034, flip * 0.00135, flip * 0.00218, 0.0)
+    }
+    hall_pen(mut f, 0.6, BLOOD, 0.75)
+    for k in 0u64..4 {
+        let x = -0.00118 + k.to_f64() * 0.00078
+        for m in 1u64..7 { f.line(v3(x - 0.00034, 0.0, flip * (0.00135 + m.to_f64() * 0.000119)), v3(x + 0.00034, 0.0, flip * (0.00135 + m.to_f64() * 0.000119))) }
+    }
+    // Multipliers.
+    hall_pen(mut f, 0.6, EMBER, 0.42)
+    for k in 0u64..9 { f.line(v3(-0.00145 + k.to_f64() * 0.00025, 0.0, flip * -0.00095), v3(-0.00145 + k.to_f64() * 0.00025, 0.0, flip * 0.0011)) }
+    for k in 0u64..9 { f.line(v3(-0.00145, 0.0, flip * (-0.00095 + k.to_f64() * 0.000256)), v3(0.00055, 0.0, flip * (-0.00095 + k.to_f64() * 0.000256))) }
+    // Registers beside them, and control below.
+    hall_pen(mut f, 0.7, BONE, 0.4)
+    hall_rect(mut f, 0.0007, 0.00148, flip * 0.0001, flip * 0.0011, 0.0)
+    hall_rect(mut f, 0.0007, 0.00148, flip * -0.00095, flip * -0.00005, 0.0)
+    hall_rect(mut f, -0.00148, -0.0002, flip * -0.0021, flip * -0.0011, 0.0)
+    hall_rect(mut f, 0.0, 0.00148, flip * -0.0021, flip * -0.0011, 0.0)
+    hall_pen(mut f, 0.6, AMBER, 0.42)
+    for k in 1u64..8 { f.line(v3(0.0007 + k.to_f64() * 0.0000975, 0.0, flip * 0.0001), v3(0.0007 + k.to_f64() * 0.0000975, 0.0, flip * 0.0011)) }
+    for k in 1u64..6 { f.line(v3(0.0007, 0.0, flip * (-0.00095 + k.to_f64() * 0.00015)), v3(0.00148, 0.0, flip * (-0.00095 + k.to_f64() * 0.00015))) }
+    // Loose logic: short wires that only turn square.
+    for k in 0u64..16 {
+        let n = i.to_f64() * 37.0 + k.to_f64()
+        let (x, z) = (mix(-0.0014, 0.0011, chance(n)), flip * mix(-0.00205, -0.00125, chance(n + 400.0)))
+        let (p, q) = (0.0001 + 0.0003 * chance(n + 800.0), (chance(n + 1200.0) - 0.5) * 0.0002)
+        hall_pen(mut f, 0.6, if k % 5 == 0 { AMBER } else { EMBER }, 0.5)
+        f.run([v3(x, 0.0, z), v3(x + p, 0.0, z), v3(x + p, 0.0, z + q)], false)
+    }
+    // The power grid on top.
+    hall_pen(mut f, 0.6, BONE, 0.2)
+    for k in 0u64..5 { f.line(v3(-0.00128 + k.to_f64() * 0.00064, 0.00004, -h), v3(-0.00128 + k.to_f64() * 0.00064, 0.00004, h)) }
+}
+
+/// A read-only memory with the request in it, one letter to a column, the high bit at the far end.
+priv fn hall_rom(mut f: Forge) {
+    let step = 0.00021
+    hall_pen(mut f, 0.9, BONE, 0.65)
+    hall_rect(mut f, -0.0016, 0.0016, -0.00235, 0.00235, 0.0)
+    let text = "GET / HTTP/1.1"
+    for row in 0u64..2 {
+        let z = if row == 0 { -0.0019 } else { 0.0004 }
+        hall_pen(mut f, 0.6, EMBER, 0.5)
+        hall_rect(mut f, -0.0015, 0.0015, z - 0.00012, z + 0.0016, 0.0)
+        for i in 0..text.len() {
+            // The second bank is the first one inverted, as a check.
+            let c = if row == 0 { text.byte(i) } else { ~text.byte(i) }
+            for bit in 0u64..8 {
+                let on = (c >> bit.to_u8()) & 1 == 1
+                hall_pen(mut f, if on { 2.4 } else { 0.9 }, if on { AMBER } else { BLOOD }, if on { 1.0 } else { 0.8 })
+                let p = v3(0.001365 - i.to_f64() * step, 0.0, z + bit.to_f64() * step)
+                f.line(p, p)
+            }
+        }
+    }
+}
+
+// The light
+
+/// The three transceivers. The middle one is open, because the request goes through it.
+priv fn hall_optics(mut f: Forge) {
+    let (y, z0, z1, w) = (HALL_BOARD, 0.2f64, 0.272f64, 0.0092f64)
+    for x in [-0.038f64, 0.038] {
+        f.begin(Part { rest: put(x, y, 0.236), burst: v3(0.0, 0.0, 0.16), sweep: v3(0.0, 0.0, 1.0), snap: 59.0, fill: 0.8, ..hall_part(58.0, 0.8) })
+        hall_pen(mut f, 1.0, BONE, 0.8)
+        hall_box(mut f, v3(0.0, 0.0002, 0.0), w * 2.0, 0.0086, z1 - z0)
+        hall_pen(mut f, 0.7, EMBER, 0.42)
+        for k in 0u64..8 { f.crate(v3(-0.0077 + k.to_f64() * 0.0022, 0.0106, -0.006), v3(0.0002, 0.0018, 0.022)) }
+        hall_pen(mut f, 0.7, BONE, 0.4)
+        for k in 0u64..9 { hall_ring(mut f, v3(-0.0072 + k.to_f64() * 0.0018, 0.0089, 0.025), 0.0005, 6) }
+        hall_socket(mut f)
+        hall_pen(mut f, 0.7, AMBER, 0.32)
+        hall_pipe(mut f, hall_soft([v3(0.0, 0.0046, 0.056), v3(0.0, 0.0046, 0.15), v3(-x * 0.1, 0.02, 0.2), v3(-x * 0.2, 0.1, 0.255), v3(-x * 0.4, 0.5, 0.33), v3(-x * 0.5, 0.56, 0.4), v3(-x * 0.6, 0.583, 0.5), v3(-x * 0.7, 0.583, 0.75)]), 0.0011, 6)
+    }
+    f.begin(Part { rest: put(0.0, y, 0.236), burst: v3(0.0, 0.0, 0.2), sweep: v3(0.0, 0.0, 1.0), snap: 59.2, fill: 0.7, ..hall_part(58.0, 0.8) })
+    hall_pen(mut f, 1.1, BONE, 0.9)
+    for s in [-1.0f64, 1.0] { f.crate(v3(s * w, 0.0032, 0.0), v3(0.0003, 0.003, 0.036)) }
+    hall_slab(mut f, -w, w, -0.036, 0.036, 0.0004)
+    hall_rect(mut f, -w, w, -0.036, 0.036, 0.0004)
+    hall_socket(mut f)
+    // The board inside, its driver, four lasers and their lenses.
+    hall_pen(mut f, 0.9, EMBER, 0.8)
+    f.crate(v3(0.0, 0.0019, -0.007), v3(0.0082, 0.0004, 0.026))
+    hall_pen(mut f, 0.8, AMBER, 0.7)
+    for k in 0u64..19 { f.line(v3(-0.0074 + k.to_f64() * 0.00082, 0.0024, -0.0325), v3(-0.0074 + k.to_f64() * 0.00082, 0.0024, -0.0295)) }
+    hall_pen(mut f, 0.7, EMBER, 0.7)
+    for k in 0u64..8 {
+        let x = (k.to_f64() - 3.5) * 0.0018
+        f.run([v3(x, 0.00235, -0.029), v3(x, 0.00235, -0.022 + x.abs() * 0.5), v3(x * 0.55, 0.00235, -0.022 + x.abs() * 0.95), v3(x * 0.55, 0.00235, -0.0135)], false)
+        f.line(v3(x * 0.55, 0.00235, -0.0055), v3(x * 0.55, 0.00235, 0.0088))
+    }
+    hall_pen(mut f, 0.9, BONE, 0.8)
+    f.crate(v3(0.0045, 0.0028, -0.0095), v3(0.0025, 0.0005, 0.0035))
+    f.crate(v3(-0.0045, 0.0028, -0.0095), v3(0.0025, 0.0005, 0.0035))
+    for k in 0u64..4 {
+        let x = (k.to_f64() - 1.5) * 0.0036
+        hall_pen(mut f, 0.8, AMBER, 0.9)
+        f.crate(v3(x, 0.0028, 0.0105), v3(0.0006, 0.0005, 0.001))
+        hall_pen(mut f, 0.8, BONE, 0.7)
+        hall_hoop(mut f, v3(x, 0.0042, 0.0165), 0.0009, 12)
+        hall_hoop(mut f, v3(x, 0.0042, 0.0175), 0.0009, 12)
+        hall_pen(mut f, 0.7, COLD, 0.5)
+        f.line(v3(x, 0.0042, 0.0115), v3(x, 0.0042, 0.0195))
+        f.line(v3(x, 0.0042, 0.0195), v3(0.0, 0.0046, 0.031))
+    }
+    hall_pen(mut f, 1.0, BONE, 0.9)
+    f.lathe([(0.0008, 0.03), (0.0021, 0.03), (0.0021, 0.04), (0.0008, 0.04)], 0.0, TAU, 16, 4)
+    // Its cover goes up and out of the way.
+    f.begin(Part { rest: put(0.028, y + 0.03, 0.236).hold(roll(-0.8)), burst: v3(-0.028, -0.0236, 0.0), twist: 0.8, sweep: v3(0.0, 0.0, 1.0), fill: 0.8, ..hall_part(58.6, 0.8) })
+    let n = f.parts.len() - 1
+    f.parts[n].snap = 62.2
+    f.parts[n].until = 65.0
+    hall_pen(mut f, 1.0, BONE, 0.7)
+    f.crate(v3(0.0, 0.0, 0.0), v3(w, 0.0004, 0.036))
+    hall_pen(mut f, 0.7, EMBER, 0.6)
+    for k in 0u64..12 { f.line(v3(-0.0077 + k.to_f64() * 0.0014, 0.0005, -0.03), v3(-0.0077 + k.to_f64() * 0.0014, 0.0005, 0.016)) }
+}
+
+/// The plug at the outer end of a transceiver, with the sleeve that keeps the fibre from bending.
+priv fn hall_socket(mut f: Forge) {
+    let y = 0.0046
+    hall_pen(mut f, 0.9, BONE, 0.7)
+    f.crate(v3(0.0, y, 0.043), v3(0.0062, 0.0032, 0.007))
+    hall_pen(mut f, 0.8, EMBER, 0.7)
+    f.crate(v3(0.0, y + 0.0036, 0.042), v3(0.0022, 0.0004, 0.0055))
+    let rows: Vec<Vec<V3>> = []
+    for k in 0u64..7 {
+        let r = 0.0030 - k.to_f64() * 0.00026
+        rows.push([v3(r * std.f64.cos(i.to_f64() / 12.0 * TAU), y + r * std.f64.sin(i.to_f64() / 12.0 * TAU), 0.05 + k.to_f64() * 0.0035) for i in 0u64..12])
+    }
+    f.loft(rows, true, 6)
+}
+
+/// The fibre the request takes, laid exactly along its way.
+priv fn hall_fibre(mut f: Forge) {
+    let (from, bend, end) = (hall_mark(16), hall_mark(19), hall_mark(HALL_WAY.len() - 1))
+    f.begin(Part { sweep: v3(0.0, 0.3, 1.0), fill: 0.0, ..hall_part(58.6, 1.6) })
+    hall_pen(mut f, 1.4, BONE, 1.0)
+    f.run(hall_points(from + 0.0002, bend), false)
+    hall_pen(mut f, 0.7, AMBER, 0.32)
+    hall_pipe(mut f, hall_points(from + 0.02, bend), 0.0012, 8)
+    f.begin(Part { sweep: v3(0.0, 0.0, 1.0), fill: 0.0, ..hall_part(58.0, 1.6) })
+    hall_pen(mut f, 1.4, BONE, 0.8)
+    f.run(hall_points(bend, end), false)
+    // A ladder that carries it up from the tank to the tray.
+    f.begin(Part { sweep: v3(0.0, 0.3, 1.0), fill: 0.0, ..hall_part(54.4, 1.4) })
+    let (low, high) = (hall_mark(19) - 0.12, hall_mark(20) + 0.7)
+    hall_pen(mut f, 0.9, BONE, 0.55)
+    for s in [-1.0f64, 1.0] { for h in [-0.05f64, 0.03] { f.run([p.add(v3(s * 0.16, h, 0.0)) for p in hall_points(low, high)], false) } }
+    hall_pen(mut f, 0.8, EMBER, 0.6)
+    for i in 0u64..46 {
+        let p = hall_at(mix(low, high, i.to_f64() / 45.0))
+        f.line(p.add(v3(-0.16, -0.05, 0.0)), p.add(v3(0.16, -0.05, 0.0)))
+        if i % 9 == 4 { f.run([p.add(v3(-0.16, -0.05, 0.0)), p.add(v3(-0.16, 0.09, 0.0)), p.add(v3(0.16, 0.09, 0.0)), p.add(v3(0.16, -0.05, 0.0))], false) }
+    }
+    hall_pen(mut f, 0.7, AMBER, 0.26)
+    for i in 0u64..HALL_LANES { f.run([p.add(v3(hall_lane(i) * 0.7, -0.02, 0.0)) for p in hall_points(hall_mark(19) + 0.3, high)], false) }
+    // A saddle on the rim.
+    f.begin(Part { rest: put(0.0, 0.5, 0.74), sweep: v3(0.0, 1.0, 0.0), fill: 0.4, ..hall_part(57.0, 1.0) })
+    hall_pen(mut f, 1.0, BONE, 0.7)
+    for s in [-1.0f64, 1.0] {
+        f.run([v3(s * 0.07, -0.08, -0.06), v3(s * 0.07, 0.03, -0.05), v3(s * 0.07, 0.065, -0.02), v3(s * 0.07, 0.065, 0.06), v3(s * 0.07, 0.03, 0.09), v3(s * 0.07, -0.08, 0.1)], false)
+        for p in [(0.03f64, -0.05f64), (0.065, -0.02), (0.065, 0.06), (0.03, 0.09)] { if s > 0.0 { f.line(v3(-0.07, p.0, p.1), v3(0.07, p.0, p.1)) } }
+    }
+}
+
+pub fn Forge.server(mut f: Forge) {
+    hall_ground(mut f)
+    hall_yard(mut f)
+    hall_frame(mut f)
+    hall_roof(mut f)
+    hall_petals(mut f)
+    hall_rows(mut f)
+    hall_trays(mut f)
+    hall_exit(mut f)
+    hall_teapot(mut f)
+    hall_tank(mut f)
+    hall_card(mut f)
+    hall_parts(mut f)
+    hall_package(mut f)
+    hall_die(mut f)
+    hall_lid(mut f)
+    hall_optics(mut f)
+    hall_fibre(mut f)
+}
+
+// What moves
+
+pub fn Film.server_effects(mut f: Film) {
+    if f.t < HALL_FROM || f.t > HALL_END { return }
+    hall_fans(mut f)
+    hall_lights(mut f)
+    hall_signals(mut f)
+    hall_thought(mut f)
+    hall_others(mut f)
+    hall_request(mut f)
+}
+
+priv fn hall_dot(mut f: Film, p: V3, width: f64, glow: f64, color: f64) {
+    let w = f.hall.point(p)
+    f.spark(w, w, width, glow, color)
+}
+
+priv fn hall_ray(mut f: Film, a: V3, b: V3, width: f64, glow: f64, color: f64) { f.spark(f.hall.point(a), f.hall.point(b), width, glow, color) }
+
+/// The fans on the roof, for as long as they are more than specks.
+priv fn hall_fans(mut f: Film) {
+    let on = during(54.0, 58.8, 1.2, f.t) * 0.7
+    if on <= 0.0 { return }
+    for at in hall_coolers() {
+        if at.z.abs() > 45.0 { continue }
+        for i in 0u64..8 {
+            let c = at.add(hall_fan(i))
+            let a = f.t * (5.0 + chance(at.x + at.z + i.to_f64()) * 2.0) + i.to_f64()
+            for k in 0u64..2 {
+                let d = v3(std.f64.cos(a + k.to_f64() * TAU * 0.25), 0.0, std.f64.sin(a + k.to_f64() * TAU * 0.25))
+                hall_ray(mut f, c.sub(d), c.add(d), 0.9, on, BONE)
+            }
+        }
+    }
+}
+
+/// Lamps on the machines. Each has its own rhythm.
+priv fn hall_lights(mut f: Film) {
+    let wide = during(54.8, 62.0, 1.0, f.t)
+    let tick = std.f64.floor(f.t * 9.0)
+    if wide > 0.0 {
+        for i in 0u64..620 {
+            let n = i.to_f64()
+            let row = (chance(n) * 6.0).to_u64()
+            let s = if chance(n + 31.0) < 0.5 { -1.0 } else { 1.0 }
+            let z = hall_block((chance(n + 77.0) * 20.0).to_u64()) + chance(n + 55.0) * 7.2
+            if chance(n * 3.0 + std.f64.floor(f.t * (3.0 + chance(n) * 6.0))) < 0.45 { continue }
+            hall_dot(mut f, v3(s * (hall_row(row) + 0.5), HALL_RACK + 0.02, z), 1.6, wide * 1.1, if i % 5 == 0 { AMBER } else { COLD })
+        }
+    }
+    let near = during(57.0, HALL_END, 1.0, f.t)
+    if near <= 0.0 { return }
+    // Along the middle aisle the lamps follow the camera, so only what is seen is lit.
+    let from = if f.t < 65.6 { 0.0 } else { hall_path((f.t - HALL_GO) / (HALL_OUT - HALL_GO)).z - 3.0 }
+    let count: u64 = 0
+    for i in 0u64..144 {
+        let z = hall_block(14 + i / 24) + (i % 24 / 2).to_f64() * 0.6
+        if z < from || z > from + 16.0 { continue }
+        let s = if i % 2 == 0 { -1.0 } else { 1.0 }
+        for k in 0u64..9 {
+            let n = i.to_f64() * 9.0 + k.to_f64()
+            if chance(n + tick * 0.37) < 0.4 { continue }
+            hall_dot(mut f, v3(s * 0.772, HALL_FLOOR + 0.2 + chance(n) * 1.8, z + 0.5), 1.8, near * 1.5, if k % 4 == 0 { AMBER } else { COLD })
+            count += 1
+        }
+    }
+}
+
+/// Lights the line of points from `a` to `b` metres, brightest at `b`.
+priv fn hall_glow(mut f: Film, way: Vec<V3>, a: f64, b: f64, width: f64, glow: f64, color: f64) {
+    let start = 0.0
+    for i in 1..way.len() {
+        let long = way[i].sub(way[i - 1]).size()
+        let (p, q) = ((a - start).max(0.0), (b - start).min(long))
+        if q > p { hall_ray(mut f, way[i - 1].toward(way[i], p / long), way[i - 1].toward(way[i], q / long), width, glow * (0.25 + 0.75 * unit((start + q - a) / (b - a))), color) }
+        start += long
+    }
+}
+
+/// Electricity in the board's copper.
+priv fn hall_signals(mut f: Film) {
+    let on = during(58.6, 67.0, 1.2, f.t)
+    if on <= 0.0 { return }
+    let buses = hall_buses()
+    for b in 0..buses.len() {
+        let bus = buses[b]
+        let long = 0.0
+        for i in 1..bus.way.len() { long += bus.way[i].sub(bus.way[i - 1]).size() }
+        for k in 0..bus.n {
+            // The request's own trace waits for it.
+            if b == 0 && k == 4 { continue }
+            let n = b.to_f64() * 40.0 + k.to_f64()
+            let track = hall_shift(bus.way, (k.to_f64() - (bus.n - 1).to_f64() * 0.5) * bus.pitch)
+            for m in 0u64..2 {
+                let life = f.t * (0.35 + bus.beat * 0.3 + chance(n) * 0.3) + chance(n + 9.0) + m.to_f64() * 0.5
+                if chance(std.f64.floor(life) * 3.0 + n + m.to_f64()) < 0.35 { continue }
+                let u = fract(life) * 1.25
+                let head = (if k % 2 == 0 { u } else { 1.25 - u }) * long
+                let tail = if k % 2 == 0 { head - 0.012 } else { head + 0.012 }
+                hall_glow(mut f, track, tail.min(head).max(0.0), tail.max(head).min(long), 1.3, on * 1.5, COLD)
+            }
+        }
+    }
+}
+
+/// Work on the die: cores that light up, and words crossing the streets between them.
+priv fn hall_thought(mut f: Film) {
+    let on = during(60.2, 66.0, 1.0, f.t)
+    if on <= 0.0 { return }
+    // Everything hushes a little as the request leaves.
+    let hush = 1.0 - 0.6 * during(63.6, 65.4, 0.4, f.t)
+    let y = 0.00008
+    for i in 0u64..24 {
+        if hall_marked(i) || i == 13 { continue }
+        let c = hall_core(i)
+        let flip = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let beat = f.t * (1.6 + chance(i.to_f64()) * 1.2) + chance(i.to_f64() + 60.0)
+        // A wave of sums runs down the grid of multipliers.
+        for k in 0u64..3 {
+            let u = fract(beat + k.to_f64() * 0.14)
+            let z = c.z + flip * mix(-0.00095, 0.0011, u)
+            hall_ray(mut f, v3(c.x - 0.00145, y, z), v3(c.x + 0.00055, y, z), 1.0, on * hush * 1.1 * (1.0 - k.to_f64() * 0.3) * during(0.0, 1.0, 0.2, u), COLD)
+        }
+        for k in 0u64..4 {
+            if chance(std.f64.floor(beat * 2.0) + i.to_f64() * 7.0 + k.to_f64() * 3.0) < 0.6 { continue }
+            let (x, z) = (c.x - 0.00118 + k.to_f64() * 0.00078, c.z + flip * 0.00176)
+            hall_ray(mut f, v3(x - 0.0003, y, z), v3(x + 0.0003, y, z), 2.0, on * hush * 0.9, AMBER)
+        }
+    }
+    for i in 0u64..150 {
+        let n = i.to_f64()
+        let life = f.t * (0.9 + chance(n) * 0.8) + chance(n + 200.0)
+        let seed = n + std.f64.floor(life) * 17.0
+        let u = fract(life)
+        let along = if chance(seed) < 0.5 { 1.0 } else { -1.0 }
+        let p = along * mix(-0.0109, 0.0095, u)
+        let q = p + along * 0.0011
+        let glow = on * hush * 1.4 * during(0.0, 1.0, 0.15, u)
+        if i % 2 == 0 {
+            let x = -0.0108 + (chance(seed + 3.0) * 7.0).to_u64().to_f64() * 0.0036 + 0.00008
+            // The street through the maker's mark is closed.
+            if x > 0.0071 && x < 0.0074 && p.min(q) < -0.0054 { continue }
+            hall_ray(mut f, v3(x, y, p), v3(x, y, q), 1.1, glow, COLD)
+        } else {
+            let z = -0.0108 + (chance(seed + 3.0) * 5.0).to_u64().to_f64() * 0.0054 + 0.00012
+            hall_ray(mut f, v3(p, y, z), v3(q, y, z), 1.1, glow, COLD)
+        }
+    }
+    // To and from the memory at the sides.
+    for i in 0u64..66 {
+        let n = i.to_f64()
+        for s in [-1.0f64, 1.0] {
+            if chance(n * 2.0 + s + std.f64.floor(f.t * 12.0)) < 0.6 { continue }
+            let z = -0.0127 + n * 0.00039
+            hall_ray(mut f, v3(s * 0.0126, HALL_SUB + 0.0002, z), v3(s * 0.0142, HALL_SUB + 0.0002, z), 1.0, on * hush, COLD)
+        }
+    }
+    // The package's copper.
+    for i in 0u64..34 {
+        let s = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let x = ((i / 2).to_f64() - 8.0) * 0.0009
+        if i == 24 { continue }
+        let way: Vec<V3> = [v3(x, HALL_SUB, s * 0.0138), v3(x, HALL_SUB, s * (0.0216 - x.abs())), v3(2.0 * x, HALL_SUB, s * 0.0216), v3(2.0 * x, HALL_SUB, s * 0.0272)]
+        let u = fract(f.t * (0.9 + chance(i.to_f64()) * 0.5) + chance(i.to_f64() + 5.0)) * 1.3 * 0.0165
+        hall_glow(mut f, way, (u - 0.003).max(0.0), u.min(0.0165), 1.2, on * hush * 1.3, COLD)
+    }
+}
+
+/// Other people's light, in the fibres beside the request's.
+priv fn hall_others(mut f: Film) {
+    let on = during(64.6, HALL_END, 0.9, f.t)
+    if on <= 0.0 { return }
+    for i in 0..HALL_LANES {
+        for k in 0u64..12 {
+            let n = i.to_f64() * 12.0 + k.to_f64()
+            let u = fract(f.t * (0.35 + chance(n) * 0.25) + chance(n + 40.0))
+            let z = if i % 3 == 0 { mix(59.0, 3.8, u) } else { mix(3.8, 59.0, u) }
+            hall_ray(mut f, v3(hall_lane(i), 2.281, z), v3(hall_lane(i), 2.281, (z + 0.8).min(HALL_WALL)), 1.2, on * 0.9, COLD)
+        }
+    }
+}
+
+/// The request: gathered on the die, sent through copper, turned into light, and gone.
+priv fn hall_request(mut f: Film) {
+    let t = f.t
+    // The cores bring it together.
+    let draw = during(63.0, 64.25, 0.35, t)
+    if draw > 0.0 {
+        for i in 0u64..64 {
+            let a = (i.to_f64() + 0.5) / 64.0 * TAU
+            let u = fract((t - 63.0) * 1.1 + chance(i.to_f64()))
+            let r = 0.0085 * (1.0 - u) * (1.0 - u)
+            let far = r + 0.0009 * (1.0 - u) + 0.0001
+            hall_ray(mut f, v3(r * std.f64.cos(a), 0.0001, r * std.f64.sin(a)), v3(far * std.f64.cos(a), 0.0001, far * std.f64.sin(a)), 1.1, draw * u * 1.8, if i % 3 == 0 { WHITE } else { AMBER })
+        }
+        for r in [0.0004f64, 0.0007] {
+            for k in 0u64..20 {
+                let (a, b) = (k.to_f64() / 20.0 * TAU, (k + 1).to_f64() / 20.0 * TAU)
+                hall_ray(mut f, v3(r * std.f64.cos(a), 0.0001, r * std.f64.sin(a)), v3(r * std.f64.cos(b), 0.0001, r * std.f64.sin(b)), 1.2, draw * 1.6, WHITE)
+            }
+        }
+        hall_dot(mut f, v3(0.0, 0.0001, 0.0), 7.0, draw * 3.0, WHITE)
+    }
+    if t < HALL_GO { return }
+    let u = (t - HALL_GO) / (HALL_OUT - HALL_GO)
+    let gone = 1.0 - ease(1.0, 1.2, u)
+    if gone <= 0.0 { return }
+    let (head, copper) = (hall_far(unit(u)), hall_mark(16))
+    // The tail is as long as the last third of a second.
+    let back = hall_far(unit(u - 0.11))
+    for k in 0u64..60 {
+        let (a, b) = (k.to_f64() / 60.0, (k + 1).to_f64() / 60.0)
+        let (p, q) = (hall_at(mix(back, head, a)), hall_at(mix(back, head, b)))
+        hall_ray(mut f, p, q, 1.6 + b * 2.6, gone * (0.25 + b * b * 3.4), if b > 0.72 { WHITE } else { AMBER })
+        // In glass the light fills the fibre.
+        if head > copper && b > 0.3 { hall_ray(mut f, p, q, 7.0, gone * b * b * 0.22, COLD) }
+    }
+    // What it has passed stays warm for a while.
+    let warm = hall_far(unit(u - 0.4))
+    hall_glow(mut f, hall_points(warm, back.max(warm + 0.0001)), 0.0, back - warm, 1.3, gone * 0.7, AMBER)
+    hall_dot(mut f, hall_at(head), 8.0, gone * 3.0, WHITE)
+    // It leaves a ring where it becomes light, and another where it leaves the building.
+    hall_ripple(mut f, hall_corner(16), 0.011, (t - HALL_LIGHT) / 0.7)
+    hall_ripple(mut f, hall_corner(HALL_WAY.len() - 1).add(v3(0.0, 0.0, -0.12)), 0.6, (t - HALL_OUT) / 0.7)
+}
+
+priv fn hall_ripple(mut f: Film, c: V3, r: f64, u: f64) {
+    if u <= 0.0 || u >= 1.0 { return }
+    let big = r * (1.0 - (1.0 - u) * (1.0 - u))
+    for k in 0u64..40 {
+        let (a, b) = (k.to_f64() / 40.0 * TAU, (k + 1).to_f64() / 40.0 * TAU)
+        hall_ray(mut f, c.add(polar(big, a, 0.0)), c.add(polar(big, b, 0.0)), 1.4, (1.0 - u) * 2.2, COLD)
+        if k % 2 == 0 { hall_ray(mut f, c.add(polar(big * 0.5, a, 0.0)), c.add(polar(big * 0.86, a, 0.0)), 1.0, (1.0 - u) * 1.4, WHITE) }
+    }
+}

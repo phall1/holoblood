@@ -1,6 +1,6 @@
 // Hands what shot.wasm computed to WebGL. The film, its camera and its shaders are all Blood.
 const canvas = document.querySelector('#shot'), pause = document.querySelector('#pause'), root = document.documentElement
-const LINE = 40, CORNER = 32, DRAW = 112, SCENE = 144, LEVELS = 6
+const LINE = 40, CORNER = 32, DRAW = 128, SCENE = 184, LEVELS = 6
 
 async function start() {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' })
@@ -39,7 +39,7 @@ async function start() {
     for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const { name } = gl.getActiveUniform(p, i); at[name] = gl.getUniformLocation(p, name) }
     return { p, at }
   }
-  const line = program(0, 1), face = program(2, 3), shrink = program(4, 5), spread = program(4, 6), finish = program(4, 7)
+  const line = program(0, 1), face = program(2, 3), shrink = program(4, 5), spread = program(4, 6), finish = program(4, 7), rays = program(4, 8)
 
   // Lines are instances, so a part's lines are found by where the attributes begin.
   const buffer = (bytes) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (bytes) gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW); return b }
@@ -73,21 +73,23 @@ async function start() {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, picture, 0)
     let store = null
     if (depth) {
-      store = gl.createRenderbuffer()
-      gl.bindRenderbuffer(gl.RENDERBUFFER, store)
-      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, w, h)
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, store)
+      store = gl.createTexture()
+      gl.bindTexture(gl.TEXTURE_2D, store)
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT32F, w, h)
+      for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, store, 0)
     }
     return { picture, frame, store, w, h }
   }
-  let main, halos = [], px = 1, detail = 1, slow = 0
+  let main, shafts, halos = [], px = 1, detail = 1, slow = 0
   function resize() {
-    px = Math.min(devicePixelRatio || 1, 2) * detail
+    px = Math.min(Math.max(devicePixelRatio || 1, 1.5), 2.5) * detail
     const w = Math.max(Math.round(canvas.clientWidth * px), 1), h = Math.max(Math.round(canvas.clientHeight * px), 1)
     if (main?.w === w && main.h === h) return
-    for (const t of [main, ...halos]) if (t) { gl.deleteTexture(t.picture); gl.deleteFramebuffer(t.frame); gl.deleteRenderbuffer(t.store) }
+    for (const t of [main, shafts, ...halos]) if (t) { gl.deleteTexture(t.picture); gl.deleteFramebuffer(t.frame); gl.deleteTexture(t.store) }
     canvas.width = w; canvas.height = h
     main = target(w, h, true)
+    shafts = target(Math.max(w >> 1, 1), Math.max(h >> 1, 1))
     halos = Array.from({ length: LEVELS }, (_, i) => target(Math.max(w >> (i + 1), 1), Math.max(h >> (i + 1), 1)))
   }
 
@@ -97,11 +99,12 @@ async function start() {
     const sceneAt = need('scene', SCENE)
     e.shot_step(film, t, passed, wide, high, sceneAt, 1)
     const scene = new Float32Array(e.memory.buffer.slice(sceneAt, sceneAt + SCENE)), [draws, inSpace, onGlass] = new Uint32Array(scene.buffer, 132, 3)
-    const near = scene[32]
+    const near = scene[32], sunlight = scene.subarray(42, 46)
+    const everywhere = (p) => { gl.uniform4fv(p.at.boost, scene, 36, 4); gl.uniform2fv(p.at.lens, scene, 40, 2) }
     const drawsAt = need('draws', Math.max(draws, 1) * DRAW), sparksAt = need('sparks', Math.max(inSpace + onGlass, 1) * LINE)
     e.shot_draws(film, drawsAt, draws)
     e.shot_sparks(film, sparksAt, inSpace + onGlass)
-    const f = new Float32Array(e.memory.buffer, drawsAt, draws * 28), u = new Uint32Array(e.memory.buffer, drawsAt, draws * 28)
+    const f = new Float32Array(e.memory.buffer, drawsAt, draws * 32), u = new Uint32Array(e.memory.buffer, drawsAt, draws * 32)
     gl.bindBuffer(gl.ARRAY_BUFFER, sparks)
     gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(e.memory.buffer, sparksAt, (inSpace + onGlass) * LINE), gl.STREAM_DRAW)
 
@@ -112,36 +115,36 @@ async function start() {
 
     // Faces twice: first only how far, then the light on whichever is nearest.
     gl.useProgram(face.p); gl.bindVertexArray(faceArray)
-    gl.uniform1f(face.at.near, near)
+    gl.uniform1f(face.at.near, near); everywhere(face)
     for (const color of [false, true]) {
       gl.colorMask(color, color, color, color); gl.depthMask(!color); gl.depthFunc(gl.LEQUAL)
-      for (let i = 0, o = 0; i < draws; i++, o += 28) {
+      for (let i = 0, o = 0; i < draws; i++, o += 32) {
         if (!u[o + 27] || (!color && (f[o + 21] <= 0 || f[o + 20] < 0.25))) continue
         gl.uniformMatrix4fv(face.at.view, false, f, o, 16)
         gl.uniform3fv(face.at.eye, f, o + 16, 3)
-        gl.uniform1f(face.at.grow, f[o + 19]); gl.uniform1f(face.at.gain, f[o + 20]); gl.uniform1f(face.at.fill, f[o + 21]); gl.uniform1f(face.at.flash, f[o + 23])
+        gl.uniform1f(face.at.grow, f[o + 19]); gl.uniform1f(face.at.gain, f[o + 20]); gl.uniform1f(face.at.fill, f[o + 21]); gl.uniform1f(face.at.flash, f[o + 23]); gl.uniform3fv(face.at.sun, f, o + 28, 3); gl.uniform1f(face.at.ground, f[o + 31])
         gl.drawArrays(gl.TRIANGLES, u[o + 26], u[o + 27])
       }
     }
     // Lines twice: those in the open, then those behind something, faintly.
     gl.useProgram(line.p); gl.bindVertexArray(lineArray)
-    gl.uniform2f(line.at.screen, main.w, main.h); gl.uniform1f(line.at.px, px); gl.uniform1f(line.at.near, near)
+    gl.uniform2f(line.at.screen, main.w, main.h); gl.uniform1f(line.at.px, px); gl.uniform1f(line.at.near, near); everywhere(line)
     for (const [test, veil] of [[gl.LEQUAL, 1], [gl.GREATER, 0.1]]) {
       gl.depthFunc(test); gl.uniform1f(line.at.veil, veil)
       gl.bindBuffer(gl.ARRAY_BUFFER, lines)
-      for (let i = 0, o = 0; i < draws; i++, o += 28) {
+      for (let i = 0, o = 0; i < draws; i++, o += 32) {
         if (!u[o + 25]) continue
         gl.uniformMatrix4fv(line.at.view, false, f, o, 16)
-        gl.uniform1f(line.at.grow, f[o + 19]); gl.uniform1f(line.at.gain, f[o + 20]); gl.uniform1f(line.at.wave, f[o + 22]); gl.uniform1f(line.at.flash, f[o + 23])
+        gl.uniform1f(line.at.grow, f[o + 19]); gl.uniform1f(line.at.gain, f[o + 20]); gl.uniform1f(line.at.wave, f[o + 22]); gl.uniform1f(line.at.flash, f[o + 23]); gl.uniform3fv(line.at.sun, f, o + 28, 3); gl.uniform1f(line.at.ground, f[o + 31])
         drawLines(u[o + 24], u[o + 25])
       }
-      gl.uniform1f(line.at.grow, 2); gl.uniform1f(line.at.gain, 1); gl.uniform1f(line.at.wave, -1); gl.uniform1f(line.at.flash, 0)
+      gl.uniform1f(line.at.grow, 2); gl.uniform1f(line.at.gain, 1); gl.uniform1f(line.at.wave, -1); gl.uniform1f(line.at.flash, 0); gl.uniform1f(line.at.ground, 0)
       gl.bindBuffer(gl.ARRAY_BUFFER, sparks)
       gl.uniformMatrix4fv(line.at.view, false, scene, 0, 16)
       if (inSpace) drawLines(0, inSpace)
     }
     gl.disable(gl.DEPTH_TEST)
-    gl.uniform1f(line.at.veil, 1); gl.uniform1f(line.at.near, 0.001)
+    gl.uniform1f(line.at.veil, 1); gl.uniform1f(line.at.near, 0.001); gl.uniform4f(line.at.boost, 0, 0, 1, 0)
     gl.uniformMatrix4fv(line.at.view, false, scene, 16, 16)
     if (onGlass) drawLines(inSpace, onGlass)
 
@@ -158,7 +161,15 @@ async function start() {
     }
     for (let i = 0; i < LEVELS; i++) { pass(shrink, i ? halos[i - 1] : main, halos[i]); gl.drawArrays(gl.TRIANGLES, 0, 3) }
     for (let i = LEVELS - 1; i > 0; i--) { pass(spread, halos[i], halos[i - 1], true); gl.drawArrays(gl.TRIANGLES, 0, 3) }
+    gl.disable(gl.BLEND); gl.useProgram(rays.p)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shafts.frame); gl.viewport(0, 0, shafts.w, shafts.h)
+    if (sunlight[2] > 0) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, main.store)
+      gl.uniform1i(rays.at.depth, 0); gl.uniform4fv(rays.at.sunlight, sunlight); gl.uniform2f(rays.at.screen, main.w, main.h)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+    } else gl.clear(gl.COLOR_BUFFER_BIT)
     pass(finish, main, null)
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, shafts.picture); gl.uniform1i(finish.at.rays, 2)
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, halos[0].picture)
     gl.uniform1i(finish.at.halo, 1); gl.uniform1f(finish.at.time, t)
     if (finish.at.screen) gl.uniform2f(finish.at.screen, main.w, main.h)

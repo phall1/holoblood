@@ -21,9 +21,12 @@ pub fn Film.said(f: Film) -> Vec<Note> {
         note(23.8, 28.2, .Ship, v3(0.0, 44.0, -88.0), 1.0, "FACTORY SHIP", "340 M")
         note(30.4, 34.0, .Jet, v3(-4.35, 0.1, -6.2), -1.0, "VERTICAL LIFT", "NO RUNWAY")
         note(36.8, 42.6, .Jet, v3(0.0, 0.1, 13.0), 1.0, "MACH ${(speed / 300.0).to_u64()}", "UP ${length_text(f.jet.at.y)}")
-        note(50.0, 54.4, .Craft, v3(-1.03, 9.0, -0.8), 1.0, "SOLAR WING", "12 PANELS")
-        note(50.6, 54.6, .Craft, v3(-0.9, 0.3, 2.8), 1.0, "LASER LINK", "TO THE NEXT PLANE")
-        note(59.0, 62.0, .Earth, v3(0.0, 0.94, 0.54), 1.0, "${PLANES * PER_PLANE} SATELLITES", "550 KM UP")
+        note(66.0, 67.6, .Hall, V3 {}, 1.0, "REQUEST", "TO SPAIN")
+        note(81.6, 86.4, .Earth, place(BEACH), -1.0, "VIRGINIA BEACH", "OUT BY GLASS")
+        note(82.2, 86.8, .Earth, place(SPAIN), 1.0, "SOPELANA", "${ms(CABLE * GLASS / LIGHT)} MS IN 6605 KM OF CABLE")
+        note(100.2, 103.4, .Craft, v3(-1.03, 9.0, -0.8), 1.0, "BACK BY LASER", "${ms(trip(f.way) / LIGHT)} MS IN ${length_text(trip(f.way))}")
+        note(104.4, 107.6, .Earth, v3(0.0, 0.94, 0.54), 1.0, "${fleet()} SATELLITES", "AT TRUE HEIGHTS")
+        note(107.8, 110.6, .Earth, v3(0.0, 0.0, 6.6).mul(0.7), 1.0, "STILL IN THE SKY", "35786 KM UP")
     ]
 }
 
@@ -31,12 +34,32 @@ priv fn Film.stroke(mut f: Film, a: V3, b: V3, width: f64, glow: f64, color: f64
     f.glass.push(Line { a: a.narrow(), b: b.narrow(), width: width.to_f32(), glow: glow.to_f32(), late: 0.0, mark: color.to_f32() })
 }
 
+/// Milliseconds with one decimal.
+priv fn ms(seconds: f64) -> str {
+    let n = (seconds * 10_000.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}"
+}
+
+/// While the camera is fast: how fast, and what that does to its clock.
+priv fn Film.speed(mut f: Film) {
+    if f.beta < 0.01 { return }
+    let share = (f.beta * 1000.0).to_u64()
+    let gamma = 1.0 / std.f64.sqrt(1.0 - f.beta * f.beta)
+    let digits = if share % 10 == 0 { "0.${share / 100}${share / 10 % 10}" } else { "0.${share / 100}${share / 10 % 10}${share % 10}" }
+    let (x, y) = (-f.wide * 0.5 + 22.0, -f.high * 0.5 + 92.0)
+    let on = unit((f.beta - 0.01) * 12.0)
+    write(mut f.glass, "$digits OF LIGHT SPEED", 99, x, y + 22.0, 14.0, 1.25, on * 1.5, WHITE)
+    write(mut f.glass, "YOUR CLOCK RUNS ${ms(gamma / 1000.0)} TIMES SLOW", 99, x, y, 10.0, 1.05, on * 1.1, AMBER)
+}
+
 pub fn Film.notes(mut f: Film) {
+    f.speed()
     let small = f.wide < 700.0
     let tall = if small { 9.5 } else { 14.0 }
     for n in f.said() {
         if f.t < n.from || f.t > n.to { continue }
-        let host = match n.host { .Jet => f.jet, .Ship => Pose {}, .Craft => f.craft, .Earth => Pose { at: CORE, size: EARTH }, _ => f.engine }
+        let host = match n.host { .Jet => f.jet, .Ship => Pose {},
+            .Craft => f.craft, .Hall => f.hall.hold(Pose { at: hall_path(hall_when(f.t)) }), .Earth => Pose { at: CORE, size: EARTH }, _ => f.engine }
         let .Some(p) = f.project(host.point(n.at)) else { continue }
         let age = f.t - n.from
         let on = 1.0 - ease(n.to - 0.4, n.to, f.t)

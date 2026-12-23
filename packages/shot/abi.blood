@@ -4,7 +4,7 @@ namespace shot
 /// What a frame needs besides its parts.
 @derive(Copy)
 @repr(C)
-pub struct Scene { space: [f32; 16], glass: [f32; 16], near: f32, draws: u32, sparks: u32, letters: u32 }
+pub struct Scene { space: [f32; 16], glass: [f32; 16], near: f32, draws: u32, sparks: u32, letters: u32, boost: [f32; 4], lens: [f32; 2], sunlight: [f32; 4] }
 
 @export("shot_open")
 pub fn shot_open() -> u64 { cells.hold<Film>(Film.new()) }
@@ -44,6 +44,9 @@ pub fn shot_step(film: u64, t: f64, passed: f64, wide: f64, high: f64, mut out: 
             draws: f.draws.len().to_u32()
             sparks: f.sparks.len().to_u32()
             letters: f.glass.len().to_u32()
+            boost: f.boost()
+            lens: [(f.focal * f.high / f.wide).to_f32(), f.focal.to_f32()]
+            sunlight: f.sunlight()
         }
     }
 }
@@ -67,7 +70,7 @@ pub fn shot_turn(film: u64, dx: f64, dy: f64, held: u32) { cells.lend<Film, ()>(
 /// Copies out shader number `which` and answers its length.
 @export("shot_shader")
 pub fn shot_shader(which: u32, mut out: [u8]) -> u32 {
-    let text: str = match which { 0 => LINE_VERTEX, 1 => LINE_PIXEL, 2 => FACE_VERTEX, 3 => FACE_PIXEL, 4 => SCREEN_VERTEX, 5 => SHRINK, 6 => SPREAD, _ => FINISH }
+    let text: str = match which { 0 => LINE_VERTEX, 1 => LINE_PIXEL, 2 => FACE_VERTEX, 3 => FACE_PIXEL, 4 => SCREEN_VERTEX, 5 => SHRINK, 6 => SPREAD, 7 => FINISH, _ => RAYS }
     let bytes: [u8] = text
     let _ = std.slice.copy_from(mut out[..bytes.len()], bytes)
     bytes.len().to_u32()

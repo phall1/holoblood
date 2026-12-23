@@ -1,0 +1,226 @@
+/// Real places, real orbits, the shortest way through them by laser, and what near light speed looks like.
+namespace shot
+
+/// Metres a second, and the same in glass with the index of telecom fibre.
+pub const LIGHT: f64 = 299_792_458.0
+pub const GLASS: f64 = 1.468
+/// The Earth's pull, in cubic metres a second squared.
+priv const PULL: f64 = 3.986004418e14
+/// The MAREA cable from Virginia Beach to Sopelana.
+pub const CABLE: f64 = 6_605_000.0
+
+priv const DEGREE: f64 = 0.017453292519943295
+pub const BEACH: (f64, f64) = (36.85, -75.98)
+pub const SPAIN: (f64, f64) = (43.38, -2.98)
+priv const ASHBURN: (f64, f64) = (39.04, -77.49)
+priv const SLOPE: (f64, f64) = (36.9, -74.6)
+
+pub fn place(p: (f64, f64)) -> V3 { globe(p.0 * DEGREE, p.1 * DEGREE) }
+
+/// Upright on the ground at `p`, lifted by `up` metres, with z toward `to`.
+priv fn standing(p: (f64, f64), up: f64, to: V3) -> Pose {
+    let n = place(p)
+    aim(v3(0.0, -EARTH, 0.0).add(n.mul(EARTH + up)), to.sub(n.mul(to.dot(n))), n)
+}
+pub fn hall_pose() -> Pose { standing(ASHBURN, 30.0, place(BEACH)) }
+pub fn seabed_at() -> Pose { standing(SLOPE, -250.0, place(SPAIN)) }
+
+// Orbits
+
+/// One shell: how high in metres, how steep in degrees, how many planes, how many in each, and how
+/// many places the whole pattern has slipped by the time it has gone round once.
+@derive(Copy)
+pub struct Shell { high: f64, lean: f64, planes: u64, per: u64, slip: u64 }
+
+/// The first generation of Starlink as the FCC authorised it in 2021: 4,408 satellites. How the planes
+/// are phased against each other is ours.
+pub const SHELLS: [Shell; 5] = [
+    Shell { high: 550_000.0, lean: 53.05, planes: 72, per: 22, slip: 17 }
+    Shell { high: 540_000.0, lean: 53.22, planes: 72, per: 22, slip: 31 }
+    Shell { high: 570_000.0, lean: 70.0, planes: 36, per: 20, slip: 11 }
+    Shell { high: 560_000.0, lean: 97.6, planes: 6, per: 58, slip: 1 }
+    Shell { high: 560_000.0, lean: 97.6, planes: 4, per: 43, slip: 1 }
+]
+/// The navigation satellites, and the ring that keeps pace with the ground.
+pub const GPS: Shell = Shell { high: 20_180_000.0, lean: 55.0, planes: 6, per: 4, slip: 1 }
+pub const STILL: Shell = Shell { high: 35_786_000.0, lean: 0.0, planes: 1, per: 60, slip: 0 }
+
+pub fn fleet() -> u64 {
+    let n: u64 = 0
+    for s in SHELLS { n += s.planes * s.per }
+    n
+}
+
+/// Radians a second at that height.
+pub fn Shell.pace(s: Shell) -> f64 {
+    let r = EARTH + s.high
+    std.f64.sqrt(PULL / (r * r * r))
+}
+
+/// The plane numbered `i`, as a pose inside the Earth's: its circle is the unit circle round z.
+pub fn Shell.plane(s: Shell, i: u64) -> Pose {
+    // Sun-synchronous planes sit side by side over half a turn; the others go all the way round.
+    let a = i.to_f64() / s.planes.to_f64() * (if s.lean > 90.0 { TAU / 2.0 } else { TAU })
+    let (lean, tilt) = (std.f64.sin(s.lean * DEGREE), std.f64.cos(s.lean * DEGREE))
+    let n = turned(v3(lean * std.f64.sin(a), -lean * std.f64.cos(a), tilt))
+    let node = turned(v3(std.f64.cos(a), std.f64.sin(a), 0.0))
+    Pose { x: node, y: n.cross(node), z: n, size: (EARTH + s.high) / EARTH }
+}
+
+/// How far round its circle satellite `k` of plane `i` starts.
+pub fn Shell.phase(s: Shell, i: u64, k: u64) -> f64 {
+    (k.to_f64() + i.to_f64() * s.slip.to_f64() / s.planes.to_f64()) / s.per.to_f64() * TAU
+}
+
+/// Everyone in a shell after `clock` real seconds, plane by plane, in metres.
+pub fn Shell.crew(s: Shell, clock: f64) -> Vec<V3> {
+    let earth = Pose { at: v3(0.0, -EARTH, 0.0), size: EARTH }
+    let out: Vec<V3> = Vec.with_capacity(s.planes * s.per)
+    for i in 0..s.planes {
+        let p = earth.hold(s.plane(i))
+        for k in 0..s.per { out.push(p.point(polar(1.0, s.phase(i, k) + s.pace() * clock, 0.0))) }
+    }
+    out
+}
+
+/// Who `at` has a laser on: ahead, behind, and the same place in the planes on either side.
+pub fn Shell.beside(s: Shell, at: u64) -> [u64; 4] {
+    let (i, k) = (at / s.per, at % s.per)
+    let right = if i + 1 < s.planes { (i + 1) * s.per + k } else { (k + s.slip) % s.per }
+    let left = if i > 0 { (i - 1) * s.per + k } else { (s.planes - 1) * s.per + (k + s.per - s.slip % s.per) % s.per }
+    [i * s.per + (k + 1) % s.per, i * s.per + (k + s.per - 1) % s.per, right, left]
+}
+
+/// How much of the ramp from `a` to `b` has gone by, in seconds at full speed.
+priv fn ramped(a: f64, b: f64, t: f64) -> f64 {
+    let u = unit((t - a) / (b - a))
+    (b - a) * (u * u * u - u * u * u * u * 0.5) + (t - b).max(0.0)
+}
+
+/// Real seconds gone by in orbit. Eighteen a second at first, none while the light is in flight, then
+/// six hundred.
+pub fn orbit_clock(t: f64) -> f64 { 18.0 * (t - ramped(83.0, 86.0, t)) + 600.0 * ramped(102.0, 108.0, t) }
+pub const FLIGHT: f64 = 90.0
+
+// The way through
+
+/// How low in the sky a dish will follow a satellite: 25 degrees up.
+priv const LOWEST: f64 = 0.4226
+
+/// How far a satellite is from someone on the ground, or none when it is too low for them.
+priv fn in_view(ground: V3, up: V3, sat: V3) -> Option<f64> {
+    let d = sat.sub(ground)
+    if d.dot(up) < LOWEST * d.size() { .None } else { .Some(d.size()) }
+}
+
+/// The shortest way by laser from one place on the ground to another, as the satellites it goes
+/// through. Any satellite in view will do at either end: the highest one is often flying the other
+/// way, and the lasers only join those two groups the long way round the world.
+pub fn way(from: V3, to: V3, clock: f64) -> Vec<V3> {
+    let s = SHELLS[0]
+    let crew = s.crew(clock)
+    let core = v3(0.0, -EARTH, 0.0)
+    let (start, end) = (core.add(from.mul(EARTH)), core.add(to.mul(EARTH)))
+    let cost: Vec<f64> = [in_view(start, from, p) ?? 1.0e30 for p in crew]
+    let back: Vec<u64> = [i for i in 0..crew.len()]
+    let done: Vec<bool> = [false for _ in 0..crew.len()]
+    let last: u64 = crew.len()
+    let best: f64 = 1.0e30
+    for _ in 0..crew.len() {
+        let near: u64 = crew.len()
+        for i in 0..crew.len() { if !done[i] && (near == crew.len() || cost[i] < cost[near]) { near = i } }
+        if cost[near] >= best { break }
+        done[near] = true
+        if in_view(end, to, crew[near]) is .Some(d) {
+            if cost[near] + d < best {
+                best = cost[near] + d
+                last = near
+            }
+        }
+        for n in s.beside(near) {
+            let c = cost[near] + crew[n].sub(crew[near]).size()
+            if c < cost[n] {
+                cost[n] = c
+                back[n] = near
+            }
+        }
+    }
+    let path: Vec<V3> = [crew[last]]
+    let at = last
+    while back[at] != at {
+        at = back[at]
+        path.push(crew[at])
+    }
+    path.reverse()
+    path
+}
+
+/// The whole trip in metres: up, through the satellites, and down.
+pub fn trip(path: Vec<V3>) -> f64 {
+    let core = v3(0.0, -EARTH, 0.0)
+    long(path) + path[0].sub(core.add(place(SPAIN).mul(EARTH))).size() + path[path.len() - 1].sub(core.add(place(BEACH).mul(EARTH))).size()
+}
+
+pub fn long(path: Vec<V3>) -> f64 {
+    let n: f64 = 0.0
+    for i in 1..path.len() { n += path[i].sub(path[i - 1]).size() }
+    n
+}
+
+/// The point `s` metres along.
+pub fn along_way(path: Vec<V3>, s: f64) -> V3 {
+    let left = s.max(0.0)
+    for i in 1..path.len() {
+        let n = path[i].sub(path[i - 1]).size()
+        if left <= n { return path[i - 1].toward(path[i], left / n) }
+        left -= n
+    }
+    path[path.len() - 1]
+}
+
+// Near light speed
+
+/// Speed as a share of light's while the camera flies beside the reply.
+pub fn beta(t: f64) -> f64 { 0.99 * ease(89.6, 94.2, t) * (1.0 - ease(97.0, 99.6, t)) }
+
+/// Where something that lies in direction `d` appears to someone moving along `way` at `b`: Einstein's
+/// aberration, exact for a scene at rest. With it comes the Doppler factor of its light.
+pub fn aberrate(d: V3, way: V3, b: f64) -> (V3, f64) {
+    let c = d.dot(way)
+    let gamma = 1.0 / std.f64.sqrt(1.0 - b * b)
+    let seen = (c + b) / (1.0 + b * c)
+    let side = d.sub(way.mul(c)).mul(1.0 / (gamma * (1.0 + b * c)))
+    (way.mul(seen).add(side), gamma * (1.0 + b * c))
+}
+
+// The lap
+
+priv const LAP_HIGH: f64 = 420_000.0
+/// Once round and on to the server, from above the ship.
+pub fn lap_at(t: f64) -> Pose {
+    let up = v3(0.0, 1.0, 0.0)
+    let goal = place(ASHBURN)
+    let side = goal.sub(up.mul(goal.dot(up))).unit()
+    let short = turn_between(up, goal)
+    let a = (TAU + short) * mix(unit((t - 46.6) / 7.6), ease(46.6, 54.2, t), 0.75)
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    let n = up.mul(c).add(side.mul(s))
+    aim(v3(0.0, -EARTH, 0.0).add(n.mul(EARTH + LAP_HIGH)), side.mul(c).sub(up.mul(s)), n)
+}
+
+/// The angle from `a` to `b`, by halving: near enough to a millionth of a radian.
+priv fn turn_between(a: V3, b: V3) -> f64 {
+    let (low, high): (f64, f64) = (0.0, TAU / 2.0)
+    for _ in 0u64..32 {
+        let m = (low + high) * 0.5
+        if std.f64.cos(m) > a.dot(b) { low = m } else { high = m }
+    }
+    low
+}
+
+/// The way to the sun: a night over the Atlantic, with dawn on the far side.
+pub fn sunward() -> V3 {
+    let goal = place(ASHBURN)
+    let side = goal.sub(v3(0.0, goal.y, 0.0)).unit()
+    v3(0.06, 0.0, 0.0).add(v3(0.0, std.f64.cos(3.5), 0.0)).add(side.mul(std.f64.sin(3.5))).unit()
+}

@@ -1,0 +1,85 @@
+/// What the sea floor promises: its budget, its paths, and numbers the GPU can draw.
+namespace shot
+
+test "the sea floor stays inside its budget" {
+    let f = Forge {}
+    f.deep()
+    f.finish()
+    assert f.lines.len() <= 45_000
+    assert f.faces.len() / 3 <= 25_000
+    for p in f.parts {
+        assert p.host == .Seabed
+        assert p.from >= 66.5 && p.until <= 82.5 && p.snap + 1.1 < p.until
+        assert p.lines[1] > p.lines[0]
+    }
+    let bad: u64 = 0
+    for l in f.lines { if !(l.a[0].abs() + l.a[1].abs() + l.a[2].abs() + l.b[0].abs() + l.b[1].abs() + l.b[2].abs() < 1.0e4) || !(l.glow >= 0.0) { bad += 1 } }
+    for c in f.faces { if !(c.at[0].abs() + c.at[1].abs() + c.at[2].abs() < 1.0e4) || !(c.normal[0].abs() <= 1.001) { bad += 1 } }
+    assert bad == 0
+}
+
+test "the cable runs through the origin and the fibre stays inside it" {
+    assert deep_path(0.0).size() == 0.0
+    assert (deep_ground(0.0, 0.0) + 0.05).abs() < 0.002
+    for i in 0u64..1200 {
+        let z = -60.0 + i.to_f64() * 0.1
+        let c = deep_path(z)
+        assert c.z == z
+        assert deep_fibre(z).sub(c).size() < DEEP_BORE
+        for k in 0..DEEP_FIBRES { assert deep_strand(k, z).sub(c).size() + DEEP_COAT < DEEP_BORE }
+    }
+}
+
+test "no two fibres touch" {
+    for z in [-0.1f64, 0.0, 0.012, 0.022, 0.03, 0.1, 9.0] {
+        for i in 0..DEEP_FIBRES { for k in 0..i { assert deep_strand(i, z).sub(deep_strand(k, z)).size() > 2.0 * DEEP_COAT } }
+    }
+}
+
+test "the request only goes forward, and the light in the glass is held there" {
+    let last = deep_request(68.0)
+    for i in 1u64..1400 {
+        let z = deep_request(68.0 + i.to_f64() * 0.01)
+        assert z > last
+        last = z
+    }
+    // The ray is flatter to the wall than the critical angle asks: cos(slant) > 1.444 / 1.4475.
+    assert std.f64.cos(DEEP_SLANT) > 1.444 / 1.4475
+}
+
+test "the submarine is over the cable at about 70 s and clear of the floor" {
+    let boat = deep_submarine(70.2)
+    assert boat.at.sub(v3(-5.0, 60.0, -12.0)).size() < 0.01
+    assert boat.y.y > 0.999
+    assert deep_submarine(71.2).at.sub(boat.at).unit().dot(boat.z) > 0.99
+}
+
+/// The camera as the take has it, near enough: how far it stands from where it looks.
+priv fn deep_view(mut f: Film, t: f64, turn: f64) {
+    let stops: [(f64, f64); 9] = [(66.0, 420.0), (68.2, 230.0), (70.1, 125.0), (72.0, 5.4), (74.5, 0.125), (76.5, 0.1), (78.0, 0.0011), (79.4, 0.00016), (84.0, 0.00016)]
+    let i: u64 = 0
+    while i + 2 < stops.len() && t >= stops[i + 1].0 { i += 1 }
+    let (a, b) = (stops[i], stops[i + 1])
+    let far = std.f64.exp(mix(std.f64.ln(a.1), std.f64.ln(b.1), unit((t - a.0) / (b.0 - a.0))))
+    let at = if t < 68.2 { v3(0.0, DEEP_TOP, 0.0) } else if t < 71.0 { deep_submarine(t).at } else if t < 76.5 { V3 {} } else { deep_fibre(deep_request(t)) }
+    let out = v3(0.95 * std.f64.sin(turn), 0.3, 0.95 * std.f64.cos(turn)).unit()
+    f.t = t
+    f.far = far
+    f.eye = f.seabed.point(at.add(out.mul(far)))
+    f.lens = aim(f.eye, out.mul(-1.0), v3(0.0, 1.0, 0.0))
+}
+
+test "each frame's own lines are finite and few, whichever way the camera is turned" {
+    let f = Film {}
+    for tick in 0u64..340 {
+        for turn in [0.3f64, 1.0, 2.6] {
+            f.sparks.clear()
+            deep_view(mut f, 66.0 + tick.to_f64() * 0.05, turn)
+            f.deep_effects()
+            assert f.sparks.len() <= 3000
+            let bad: u64 = 0
+            for l in f.sparks { if !(l.a[0].abs() + l.a[1].abs() + l.a[2].abs() + l.b[0].abs() + l.b[1].abs() + l.b[2].abs() < 1.0e5) || !(l.glow < 20.0) { bad += 1 } }
+            assert bad == 0
+        }
+    }
+}

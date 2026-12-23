@@ -1,7 +1,7 @@
 /// What has no body: arcs, sparks, wind, exhaust and light between satellites.
 namespace shot
 
-priv fn Film.spark(mut f: Film, a: V3, b: V3, width: f64, glow: f64, color: f64) {
+pub fn Film.spark(mut f: Film, a: V3, b: V3, width: f64, glow: f64, color: f64) {
     if glow < 0.004 { return }
     f.sparks.push(Line { a: a.sub(f.eye).narrow(), b: b.sub(f.eye).narrow(), width: width.to_f32(), glow: glow.to_f32(), late: 0.0, mark: color.to_f32() })
 }
@@ -15,7 +15,9 @@ pub fn Film.effects(mut f: Film, twin: Pose) {
     if t > 28.0 && t < 36.5 { f.downwash() }
     if t > 32.5 && t < 46.0 { for e in [engine, twin] { f.exhaust(e) } }
     if t > 35.0 && t < 45.0 { f.wind() }
-    if t > 46.5 && t < 62.8 { f.links() }
+    if t > 44.6 && t < 117.0 && (t < 56.0 || t > 81.5) { f.links() }
+    if t > 80.4 && t < 87.4 { f.crossing() }
+    if t > 84.0 && t < 104.0 { f.reply() }
 }
 
 /// Lightning inside the furnace, new twenty-four times a second.
@@ -126,27 +128,51 @@ priv fn Film.wind(mut f: Film) {
     }
 }
 
-/// Laser links between neighbouring planes, with something moving along each.
+/// Every laser in the two busiest shells, with something moving along some of them.
 priv fn Film.links(mut f: Film) {
-    let on = during(46.5, 62.8, 1.6, f.t)
-    let earth = Pose { at: CORE, size: EARTH }
-    let planes: Vec<Pose> = []
-    for p in f.forge.parts { if p.host == .Earth && p.spin > 0.0 { planes.push(earth.hold(p.rest).hold(roll(ORBIT * f.t))) } }
-    let far = ease(200.0, 200_000.0, f.far)
-    for i in 1..planes.len() {
-        for k in 0..PER_PLANE {
-            let a = planes[i - 1].point(polar(1.0, (k.to_f64() + (i - 1).to_f64() * 0.39) / PER_PLANE.to_f64() * TAU, 0.0))
-            let b = planes[i].point(polar(1.0, (k.to_f64() + i.to_f64() * 0.39) / PER_PLANE.to_f64() * TAU, 0.0))
-            f.spark(a, b, 0.8, on * far * 0.16, COLD)
-            let u = fract(f.t * 0.7 + chance(i.to_f64() * 23.0 + k.to_f64()))
-            if (i + k) % 3 == 0 { f.spark(a.toward(b, u), a.toward(b, (u + 0.14).min(1.0)), 1.4, on * far * 1.3, COLD) }
+    let on = during(44.6, 117.0, 1.6, f.t) * f.outside()
+    let far = ease(2_000.0, 900_000.0, f.far).max(if f.beta > 0.0 || during(87.0, 101.0, 1.0, f.t) > 0.0 { 1.0 } else { 0.0 })
+    if far <= 0.0 { return }
+    let thin = 1.0 - 0.6 * ease(1.0e7, 6.0e7, f.far)
+    for n in [0u64, 2u64] {
+        let s = SHELLS[n]
+        let crew = s.crew(f.clock)
+        for i in 0..crew.len() {
+            let to = s.beside(i)
+            f.spark(crew[i], crew[to[2]], 0.6, on * far * thin * 0.13, COLD)
+            if i % 5 == 0 {
+                let u = fract(f.t * 0.6 + chance(i.to_f64()))
+                let b = crew[to[(i / 5) % 3 * 2 % 3]]
+                f.spark(crew[i].toward(b, u), crew[i].toward(b, (u + 0.12).min(1.0)), 1.1, on * far * thin * 0.9, COLD)
+            }
         }
     }
-    let near = on * (1.0 - far) * ease(49.4, 50.2, f.t)
-    for s in [-1.0f64, 1.0] {
-        let from = f.craft.point(v3(s * 0.9, 0.3, 2.8))
-        let to = f.craft.point(v3(s * 300_000.0, 20_000.0, 900_000.0))
-        f.spark(from, to, 2.2, near * 1.5, COLD)
-        f.spark(from, from, 6.0, near * 3.0, WHITE)
+}
+
+/// The reply, on its way through the satellites, and the request before it, in the glass.
+priv fn Film.reply(mut f: Film) {
+    let on = during(84.0, 104.0, 1.0, f.t)
+    for i in 1..f.way.len() { f.spark(f.way[i - 1], f.way[i], 1.6, on * 0.9, COLD) }
+    let (s, all) = (f.ridden(f.t), long(f.way))
+    if f.t > 87.6 && s < all {
+        for i in 0u64..12 {
+            let k = i.to_f64()
+            f.spark(along_way(f.way, s + 18.0 - k * 7.0), along_way(f.way, s + 14.0 - k * 7.0), 3.4 - k * 0.2, on * 3.6 * (1.0 - k / 12.0), if k < 3.0 { WHITE } else { AMBER })
+        }
+    }
+    // From the ground at one end, down to the ground at the other.
+    let core = v3(0.0, -EARTH, 0.0)
+    f.spark(core.add(place(SPAIN).mul(EARTH)), f.way[0], 1.4, on * 0.8, COLD)
+    f.spark(f.way[f.way.len() - 1], core.add(place(BEACH).mul(EARTH)), 1.4, on * 0.8 * ease(98.0, 100.0, f.t), COLD)
+}
+
+/// The request seen from above, crossing under the sea.
+priv fn Film.crossing(mut f: Film) {
+    let u = unit((f.t - 80.4) / 5.2)
+    let (a, b, core) = (place(BEACH), place(SPAIN), v3(0.0, -EARTH, 0.0))
+    for i in 0u64..26 {
+        let k = i.to_f64() * 0.006
+        let (p, q) = (unit(u - k), unit(u - k - 0.006))
+        f.spark(core.add(a.toward(b, p).unit().mul(EARTH * 1.0006)), core.add(a.toward(b, q).unit().mul(EARTH * 1.0006)), 3.2, 4.0 * (1.0 - i.to_f64() / 26.0) * during(80.4, 87.4, 0.8, f.t) * f.outside(), if i < 5 { WHITE } else { AMBER })
     }
 }
