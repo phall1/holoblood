@@ -1,0 +1,43 @@
+/// The command line: every subcommand, option and default of `holo`.
+namespace holo
+
+@derive(cli.Command)
+@cli.Command(name: "holo", about: "HoloRune • programmable visual computing engine", version: "holorune 0.1.0")
+pub struct Args {
+    root: str = ".holorune"
+    @cli.Command(short: "s")
+    session: str = "default"
+    command: Cmd
+}
+
+@derive(cli.Command)
+pub enum Cmd {
+    @cli.Command(help: "Package a registered image pair and its analysis into an offline review")
+    Compare {
+        @cli.Command(positional: true) directory: str
+        @cli.Command(short: "o") out: str
+        title: str = "Image comparison"
+        before: Option<str> = .None
+        after: Option<str> = .None
+        credit: Option<str> = .None
+    }
+    @cli.Command(help: "Execute a native analysis and editing plan atomically. See `holo describe run`")
+    Run {
+        @cli.Command(positional: true, help: "JSON plan or - for standard input", default: "-") file: Option<str>
+        @cli.Command(help: "Refresh from four local snapshots before the plan's steps") maritime: Option<str> = .None
+        @cli.Command(help: "Read one atomic plan per line from stdin. Stops on the first error") stream: bool
+    }
+    @cli.Command(help: "Create an empty session or resume it without resetting")
+    Open
+    List
+    Export
+    @cli.Command(help: "Run Psychoscript from a file or stdin (-)")
+    Script {
+        @cli.Command(positional: true) file: str = "-"
+        dry_run: bool
+    }
+    Timeline {
+        @cli.Command(allow_hyphen_values: true) time: Option<f64> = .None
+        @cli.Command(allow_hyphen_values: true) speed: Option<f64> = .None
+    }
+}

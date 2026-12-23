@@ -1,0 +1,14 @@
+/// `holo`: the command line. `blood build holo.main -o build/holo`.
+Package {
+    name: "holo"
+    entry: "holo.main"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "script", caps: [.Clock], allow_ffi: true }
+        Dep { name: "store", caps: [.Fs] }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    ffi: Ffi {}
+}

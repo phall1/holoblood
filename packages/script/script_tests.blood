@@ -1,0 +1,62 @@
+namespace script
+
+priv fn result_of(code: str) -> str needs { std.sys.Clock, real.Libm } {
+    try {
+        let (_, v) = execute(world.World {}, code)?
+        v.encode()
+    } catch { val.Fail { message } => message }
+}
+
+test "staged edits and a JSON result" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let (w, v) = execute(world.World {}, """
+            world.globe("a", {size: 2});
+            for (let i = 0; i < 3; i++) {
+                world.graph("n" + i, {links: ["a"], position: [i, 0, 0]});
+            }
+            world.patch("n1", {label: "updated"});
+            world.get("n1").label = "detached";
+            world.select("a");
+            world.camera({yaw: 1});
+            world.timeline({time: 8, speed: 2});
+            world.timeline({time: 9});
+            world.view("graph");
+            return [world.inspect().selected, world.entities().n1.label, world.get("missing")];
+            """)?
+        assert v.encode() == "[\"a\",\"updated\",null]"
+        assert w.entities.items[0].kind == "globe" && w.entities.items[2].kind == "node"
+        assert w.camera.yaw == 1.0 && w.camera.distance == 4.0 && w.time == 9.0 && w.speed == 2.0 && w.view == "graph"
+        let (next, _) = execute(w, "world.remove('a');")?
+        assert next.selected.is_none() && next.entities.items[1].links.is_empty() && w.entities.len() == 4
+    }
+}
+
+test "failures are located and isolated" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let said = result_of("world.put('a', {kind:'node'});\nworld.patch('a', {siz: 2});")
+        assert said.starts_with("PsychoScript ExecutionFailure at 2:1: TypeError: world.patch: invalid patch for \"a\": unknown field `siz`")
+        assert result_of("throw Error(\"stop\")") == "PsychoScript ExecutionFailure at 1:7: Error: stop\n    at <program>:1:7"
+        assert result_of("world.nope()") == "PsychoScript ExecutionFailure at 1:1: TypeError: world.nope is not a function.\n    at <program>:1:1"
+        assert result_of("world.timeline({revision: 1});").contains("unknown field `revision`")
+        assert result_of("world.patch('absent', {});").contains("no entity \"absent\"")
+    }
+}
+
+test "a caught error leaves staged fields and the revision alone" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let (w, v) = execute(world.World { revision: std.u64.MAX, ..world.World {} }, """
+            world.put("n", {kind: "node", label: "original"});
+            try { world.patch("n", {label: "partial", position: [1]}); }
+            catch (e) { return world.get("n").label; }
+            """)?
+        assert v.encode() == "\"original\"" && w.revision == std.u64.MAX
+    }
+}
+
+test "programs are confined and bounded" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        for code in ["fetch('https://example.invalid')", "require('fs')", "while (true) {}", "return new Array(500001);", "return 'x'.repeat(4 * 1024 * 1024);"] {
+            assert result_of(code).starts_with("PsychoScript ")
+        }
+    }
+}

@@ -3,7 +3,10 @@ Package {
     name: "script"
     deps: [
         Dep { name: "psychoscript" }
+        Dep { name: "real", allow_ffi: true }
         Dep { name: "val" }
         Dep { name: "world" }
     ]
+    caps: [.Clock]
+    ffi: Ffi {}
 }
