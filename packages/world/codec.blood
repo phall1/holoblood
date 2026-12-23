@@ -59,6 +59,7 @@ priv fn contains(names: [str], want: str) -> bool {
 
 /// serde's wording for a member it does not know.
 pub fn unknown_field(key: str, names: [str]) -> val.Fail {
+    if names.is_empty() { return val.Fail { message: "unknown field `$key`, there are no fields" } }
     let list: str = ""
     for i in 0..names.len() {
         if i > 0 { list.push(if names.len() == 2 { " or " } else { ", " }) }

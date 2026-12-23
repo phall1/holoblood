@@ -30,6 +30,8 @@ priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.L
     let s = store.Store.new(args.root)
     let name = args.session.clone()
     match args.command {
+        .Run { file, maritime, stream } => run_plans(s, name, file, maritime, stream)?
+        .Mcp => mcp.serve(s, name)?
         .Stream => stream(s, name)?
         .Watch { once } => watch(s, name, once)?
         _ => emit(report(s, name, args.command)?)?
@@ -82,16 +84,13 @@ priv fn frame_world(s: store.Store, name: str, f: Frame) -> world.World needs { 
 priv fn edit(s: store.Store, name: str, command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
     let w = s.load(name)?
     match command {
-        .Script { file, dry_run } => return api.apply(s, name, input(file)?, dry_run)?
-        .Ingest { file } => return ingest(s, name, val.parse(input(file)?)?)?
+        .Script { file, dry_run } => return api.apply(s, name, input.read(file)?, dry_run)?
+        .Ingest { file } => return ingest(s, name, val.parse(input.read(file)?)?)?
         .Timeline { time, speed } => {
             w.time = time ?? w.time
             w.speed = speed ?? w.speed
         }
-        .Layout { planar, steps } => {
-            if planar { analysis.planar(mut w, steps)? } else { analysis.layout(mut w, steps)? }
-            w.view = "graph"
-        }
+        .Layout { planar, steps } => { let _ = operations.arrange(mut w, steps, planar)? }
         .Slice { axis, min, max } => { let _ = instruments.slice(mut w, axis, min, max)? }
         .Explode { factor } => { let _ = instruments.explode(mut w, factor)? }
         _ => fail val.Fail { message: "not available yet" }

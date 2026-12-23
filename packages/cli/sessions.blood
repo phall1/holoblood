@@ -26,7 +26,7 @@ priv fn branch(s: store.Store, name: str, dest: str, from: Option<str>) -> val.V
 }
 
 priv fn import(s: store.Store, name: str, file: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
-    let data = val.parse(input(file)?)?
+    let data = val.parse(input.read(file)?)?
     val.ensure((data.str_of("format") ?? "") == api.FORMAT, "unsupported world format")?
     s.create(name, world.World.from_value(data.get("world") ?? val.Value.Null)?)?
     summary(name, s.load(name)?)
@@ -42,12 +42,12 @@ priv fn ingest(s: store.Store, name: str, batch: val.Value) -> val.Value needs {
 const BATCH_LIMIT: u64 = 8_388_608
 
 priv fn stream(s: store.Store, name: str) needs { std.sys.Fs, std.sys.Stdio, real.Libm } fails { val.Fail } {
-    let lines = Lines.new()
-    provide { FromStdin } {
+    let lines = input.Lines.new()
+    provide { input.FromStdin } {
         loop {
             let line = lines.next(BATCH_LIMIT + 1)?
             if line.is_empty() { return }
-            let batch = utf8(line)?
+            let batch = input.utf8(line)?
             val.ensure(line.len() <= BATCH_LIMIT, "batch exceeds 8 MiB")?
             emit(ingest(s, name, val.parse(batch)?)?)?
         }

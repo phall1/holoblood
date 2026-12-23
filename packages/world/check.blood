@@ -152,7 +152,7 @@ pub fn World.validate(w: World) fails { val.Fail } {
     for i in 0..w.entities.len() {
         let id = w.entities.ids[i]
         let e = w.entities.items[i]
-        elements += (try { validate_entity(w, id, e)? } catch { val.Fail { message } => fail val.Fail { message: "entity $id: $message" } }) + e.links.len()
+        elements += (try { validate_entity(w, id, e)? } catch { e => fail e.within("entity $id") }) + e.links.len()
         val.ensure(elements <= MAX_ELEMENTS, "geometry and link limit exceeded")?
         // Entity records dominate the document, so measure them one at a time.
         let out = std.bytes.Bytes.new()

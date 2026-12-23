@@ -15,26 +15,26 @@ priv fn load_density(s: store.Store, name: str, file: str, source: str, status: 
 }
 
 priv fn counts_of(file: str, binary: bool) -> Vec<u32> needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
-    if file == "-" { return provide { FromStdin } { counted(binary)? } }
+    if file == "-" { return provide { input.FromStdin } { counted(binary)? } }
     let fd = try { std.sys.Fs.open(file, .Read)? } catch { e => fail store.io_fail(e) }
     defer std.sys.Fs.close_quiet(move fd)
-    provide { FromFile(fd) } { counted(binary)? }
+    provide { input.FromFile(fd) } { counted(binary)? }
 }
 
-priv fn counted(binary: bool) -> Vec<u32> needs { Feed } fails { val.Fail } {
+priv fn counted(binary: bool) -> Vec<u32> needs { input.Feed } fails { val.Fail } {
     let counts = world.empty_counts()
     if binary { count_packed(mut counts)? } else { count_csv(mut counts)? }
     counts
 }
 
-priv fn count_csv(mut counts: Vec<u32>) needs { Feed } fails { val.Fail } {
-    let lines = Lines.new()
+priv fn count_csv(mut counts: Vec<u32>) needs { input.Feed } fails { val.Fail } {
+    let lines = input.Lines.new()
     let line: u64 = 0
     loop {
         line += 1
         let raw = lines.next(LINE_LIMIT + 1)?
         if raw.is_empty() { return }
-        let row = utf8(raw)?
+        let row = input.utf8(raw)?
         val.ensure(raw.len() <= LINE_LIMIT, "line $line too long")?
         let pair = try { row.trim().split_once(",")? } catch { _ => fail val.Fail { message: "expected lon,lat at line $line" } }
         let (lon, lat) = (degrees(pair.before.trim())?, degrees(pair.after.trim())?)
@@ -47,9 +47,9 @@ priv fn degrees(text: str) -> f64 fails { val.Fail } {
     try { std.num.parse_f64(text)? } catch { _ => fail val.Fail { message: "invalid float literal" } }
 }
 
-priv fn count_packed(mut counts: Vec<u32>) needs { Feed } fails { val.Fail } {
+priv fn count_packed(mut counts: Vec<u32>) needs { input.Feed } fails { val.Fail } {
     let held = std.bytes.Bytes.new()
-    while Feed.more(mut held, BLOCK)? > 0 {
+    while input.Feed.more(mut held, input.BLOCK)? > 0 {
         let whole = held.len() / RECORD * RECORD
         for i in 0..whole / RECORD { world.count_record(mut counts, held.view_range(i * RECORD, (i + 1) * RECORD))? }
         let rest = std.slice.to_vec(held.view_range(whole, held.len()))
