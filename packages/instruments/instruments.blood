@@ -1,0 +1,186 @@
+/// Spatial instruments in atlas coordinates, independent of camera and graph layout.
+namespace instruments
+
+const EARTH_KM: f64 = 6371.0088
+
+priv fn points(e: world.Entity) -> Vec<real.Vec3> fails { val.Fail } {
+    let .Some(rows) = e.data.list_of("points") else { fail val.Fail { message: "expected points" } }
+    val.ensure(!rows.is_empty(), "empty geometry")?
+    let out: Vec<real.Vec3> = Vec.with_capacity(rows.len())
+    for row in rows.view_of() {
+        let p = world.f64s_from(row, 3)?
+        out.push(real.vec3(p[0], p[1], p[2]))
+    }
+    out
+}
+
+priv fn mean(points: Vec<real.Vec3>) -> real.Vec3 {
+    let sum = real.Vec3 {}
+    for p in points { sum = sum.add(p) }
+    sum.over(points.len().to_f64())
+}
+
+/// Local vertices can be offset from an object's origin, or share one origin across an assembly.
+/// Every part weighs the same, however finely it is tessellated.
+priv fn center(e: world.Entity) -> real.Vec3 fails { val.Fail } {
+    let origin = real.widen(e.position)
+    if e.kind != "mesh" && e.kind != "path" { return origin }
+    origin.add(mean(points(e)?))
+}
+
+priv fn locate(w: world.World, id: str) -> real.Vec3 fails { val.Fail } {
+    let .Some(e) = w.entities.get(id) else { fail val.Fail { message: "unknown entity $id" } }
+    let .Some(p) = scene.observed_position(w, e) else { fail val.Fail { message: "no physical position for $id at ${plain(w.time)}" } }
+    if e.kind == "track" { real.widen(p) } else { center(e)? }
+}
+
+/// Rust's `{}` for a time: no exponent, and no `.0` on a whole number.
+priv fn plain(x: f64) -> str {
+    let text = val.num(x).encode()
+    if text.ends_with(".0") { return text[..text.len() - 2].clone() }
+    let at = text.find("e-") ?? 0
+    if at == 0 { return text }
+    let zeros = std.num.parse_i64(text[at + 2..]) ?? 1
+    let out = if x < 0.0 { "-0." } else { "0." }
+    for _ in 1..zeros { out.push("0") }
+    out.push(text[..at].replace("-", "").replace(".", ""))
+    out
+}
+
+priv fn angles(angle: Option<f64>) -> [val.Value; 3] {
+    match angle {
+        .Some(r) => [val.num(r), val.num(real.degrees(r)), val.num(r * EARTH_KM)]
+        .None => [.Null, .Null, .Null]
+    }
+}
+
+/// Distance between two entities. Great circles project both centers onto a unit sphere around the
+/// origin, which itself has no direction, so its angles are null.
+pub fn measure(w: world.World, a: str, b: str) -> val.Value needs { real.Libm } fails { val.Fail } {
+    if w.is_animated() { return between(w.sample(), a, b)? }
+    between(w, a, b)?
+}
+
+priv fn between(w: world.World, a: str, b: str) -> val.Value needs { real.Libm } fails { val.Fail } {
+    let from = locate(w, a)?
+    let to = locate(w, b)?
+    let origin = real.Vec3 {}
+    let arc: Option<f64> = if from == origin || to == origin { .None } else { .Some(real.atan2(from.cross(to).length(), from.dot(to))) }
+    let angle = angles(arc)
+    val.object([
+        ("a", val.str(a)), ("b", val.str(b)), ("from", val.nums(from.array())), ("to", val.nums(to.array())),
+        ("delta", val.nums(to.sub(from).array())), ("distance", val.num(from.distance(to))),
+        ("great_circle_radians", angle[0].clone()), ("great_circle_degrees", angle[1].clone()), ("great_circle_km", angle[2].clone()),
+    ])
+}
+
+/// Clips a convex polygon against one half-space, keeping its winding. Strict crossings never emit
+/// an endpoint on the plane twice.
+priv fn clip(input: Vec<real.Vec3>, axis: u64, plane: f64, sign: f64) -> Vec<real.Vec3> {
+    let out: Vec<real.Vec3> = []
+    if input.is_empty() { return out }
+    let previous = input[input.len() - 1]
+    for next in input {
+        let a = previous.axis(axis) - plane
+        let b = next.axis(axis) - plane
+        if a * b < 0.0 {
+            let hit = previous.lerp(next, a / (a - b))
+            hit.set_axis(axis, plane)
+            out.push(hit)
+        }
+        if sign * b >= 0.0 { out.push(next) }
+        previous = next
+    }
+    out
+}
+
+@derive(Copy)
+struct Slab { axis: u64, low: f32, high: f32 }
+
+/// Clips one mesh. False when it already lies inside.
+priv fn slice_mesh(mut e: world.Entity, s: Slab) -> bool fails { val.Fail } {
+    let vertices = points(e)?
+    val.ensure(vertices.len() % 3 == 0, "expected triangles")?
+    let offset = e.position[s.axis]
+    let min = s.low.to_f64() - offset.to_f64()
+    let max = s.high.to_f64() - offset.to_f64()
+    let inside = true
+    // Match the renderer's f32 addition on the boundary, keeping f64 for intersections.
+    for i in 0..vertices.len() {
+        let at = offset + vertices[i].axis(s.axis).to_f32()
+        if at == s.low || at == s.high { vertices[i].set_axis(s.axis, at.to_f64() - offset.to_f64()) }
+        let v = vertices[i].axis(s.axis)
+        if !(v >= min && v <= max) { inside = false }
+    }
+    if inside { return false }
+    let kept: Vec<val.Value> = []
+    let at: u64 = 0
+    while at < vertices.len() {
+        let first = clip([vertices[at], vertices[at + 1], vertices[at + 2]], s.axis, min, 1.0)
+        let polygon = clip(first, s.axis, max, -1.0)
+        for i in 2..polygon.len() {
+            for p in [polygon[0], polygon[i - 1], polygon[i]] { kept.push(val.nums(p.array())) }
+        }
+        at += 3
+    }
+    // Empty geometry is invalid. Keep it on hidden objects, including their links.
+    if kept.is_empty() { e.hidden = true } else { e.data.set("points", .List(move kept)) }
+    true
+}
+
+priv fn axis_index(name: str) -> u64 fails { val.Fail } {
+    if name == "x" || name == "X" { return 0 }
+    if name == "y" || name == "Y" { return 1 }
+    if name == "z" || name == "Z" { return 2 }
+    fail val.Fail { message: "expected axis x, y or z" }
+}
+
+/// Clips visible meshes and hides nodes outside an inclusive slab. Returns changed entities.
+pub fn slice(mut w: world.World, axis: str, min: f32, max: f32) -> u64 fails { val.Fail } {
+    let slab = Slab { axis: axis_index(axis)?, low: min, high: max }
+    val.ensure(min.is_finite() && max.is_finite() && min <= max, "invalid slice bounds")?
+    let next = w.clone()
+    let count: u64 = 0
+    for i in 0..next.entities.len() {
+        if next.entities.items[i].hidden { continue }
+        if next.entities.items[i].kind == "mesh" {
+            if slice_mesh(mut next.entities.items[i], slab)? { count += 1 }
+        } else if next.entities.items[i].kind == "node" {
+            let v = next.entities.items[i].position[slab.axis]
+            if !(v >= min && v <= max) {
+                next.entities.items[i].hidden = true
+                count += 1
+            }
+        }
+    }
+    next.validate()?
+    w = move next
+    count
+}
+
+/// Scales the separation of visible part centers, keeping local geometry. One is the identity.
+/// Returns the number of moved parts.
+pub fn explode(mut w: world.World, factor: f32) -> u64 fails { val.Fail } {
+    val.ensure(factor.is_finite() && factor >= 0.0, "expected a finite nonnegative factor")?
+    let (slots, centers): (Vec<u64>, Vec<real.Vec3>) = ([], [])
+    for i in 0..w.entities.len() {
+        let e = w.entities.items[i]
+        if e.hidden || (e.kind != "node" && e.kind != "mesh" && e.kind != "path") { continue }
+        slots.push(i)
+        centers.push(center(e)?)
+    }
+    if slots.is_empty() { return 0 }
+    let middle = mean(centers)
+    let next = w.clone()
+    let count: u64 = 0
+    for k in 0..slots.len() {
+        let old = w.entities.items[slots[k]].position
+        let shift = centers[k].sub(middle).scale(factor.to_f64() - 1.0)
+        let position = real.widen(old).add(shift).narrow()
+        if position != old { count += 1 }
+        next.entities.items[slots[k]].position = position
+    }
+    next.validate()?
+    w = move next
+    count
+}
