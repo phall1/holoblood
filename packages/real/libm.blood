@@ -16,6 +16,7 @@ pub extern service Libm {
     fn exp32(x: f32) -> f32 = "expf";
     fn atan2_32(y: f32, x: f32) -> f32 = "atan2f";
     fn hypot32(x: f32, y: f32) -> f32 = "hypotf";
+    fn asin32(x: f32) -> f32 = "asinf";
 }
 
 pub fn sin(x: f64) -> f64 needs { Libm } { Libm.sin(x) }
@@ -34,6 +35,7 @@ pub fn pow32(x: f32, y: f32) -> f32 needs { Libm } { Libm.pow32(x, y) }
 pub fn exp32(x: f32) -> f32 needs { Libm } { Libm.exp32(x) }
 pub fn atan2_32(y: f32, x: f32) -> f32 needs { Libm } { Libm.atan2_32(y, x) }
 pub fn hypot32(x: f32, y: f32) -> f32 needs { Libm } { Libm.hypot32(x, y) }
+pub fn asin32(x: f32) -> f32 needs { Libm } { Libm.asin32(x) }
 
 const PER_DEGREE: f64 = 3.14159265358979323846264338327950288 / 180.0
 const PER_RADIAN: f64 = 180.0 / 3.14159265358979323846264338327950288
