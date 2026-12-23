@@ -1,0 +1,233 @@
+/// A JSON value. Whole numbers and floats stay apart, and an object keeps its insertion order
+/// while comparing without regard to it.
+namespace val
+
+pub enum Value {
+    Null
+    Bool(bool)
+    Uint(u64)
+    /// Always negative; `Value.int` picks the variant.
+    Int(i64)
+    Float(f64)
+    /// Prints as the shortest `f32` text. Only stored documents use it; reports widen instead.
+    Single(f32)
+    Str(str)
+    List(Vec<Value>)
+    Object(Fields)
+}
+
+pub struct Fields { keys: Vec<str> = [], items: Vec<Value> = [] }
+
+pub fn Fields.len(f: Fields) -> u64 { f.keys.len() }
+
+pub fn Fields.find(f: Fields, key: str) -> Option<u64> {
+    for i in 0..f.keys.len() {
+        if f.keys[i] == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Fields.get(f: Fields, key: str) -> Option<view Value> {
+    for i in 0..f.keys.len() {
+        if f.keys[i] == key { return .Some(f.items[i]) }
+    }
+    .None
+}
+
+/// Inserts or replaces, keeping the first position of `key`.
+pub fn Fields.set(mut f: Fields, key: str, move v: Value) {
+    match f.find(key) {
+        .Some(i) => { f.items[i] = v }
+        .None => f.push(key, move v)
+    }
+}
+
+/// Appends without looking for `key`; the caller knows it is new.
+pub fn Fields.push(mut f: Fields, key: str, move v: Value) {
+    f.keys.push(key.clone())
+    f.items.push(move v)
+}
+
+pub fn Fields.remove(mut f: Fields, key: str) -> Option<Value> {
+    match f.find(key) {
+        .Some(i) => {
+            let _ = f.keys.remove(i) ?? ""
+            (try f.items.remove(i)).ok()
+        }
+        .None => .None
+    }
+}
+
+impl std.Eq for Fields {
+    fn eq(a: Fields, b: Fields) -> bool {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            // Equal objects nearly always share their order, so try the same slot first.
+            let same = a.keys[i] == b.keys[i] && a.items[i] == b.items[i]
+            if !same && !b.holds(a.keys[i], a.items[i]) { return false }
+        }
+        true
+    }
+}
+
+priv fn Fields.holds(f: Fields, key: str, v: Value) -> bool {
+    match f.get(key) { .Some(x) => x == v, .None => false }
+}
+
+impl std.Eq for Value {
+    fn eq(a: Value, b: Value) -> bool {
+        match a {
+            .Null => b is .Null
+            .Bool(x) => match b { .Bool(y) => x == y, _ => false }
+            .Uint(x) => match b { .Uint(y) => x == y, _ => false }
+            .Int(x) => match b { .Int(y) => x == y, _ => false }
+            .Float(x) => match b { .Float(y) => x == y, .Single(y) => x == y.to_f64(), _ => false }
+            .Single(x) => match b { .Single(y) => x == y, .Float(y) => x.to_f64() == y, _ => false }
+            .Str(x) => match b { .Str(y) => x == y, _ => false }
+            .List(x) => match b { .List(y) => list_eq(x, y), _ => false }
+            .Object(x) => match b { .Object(y) => x == y, _ => false }
+        }
+    }
+}
+
+priv fn list_eq(a: Vec<Value>, b: Vec<Value>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !(a[i] == b[i]) { return false }
+    }
+    true
+}
+
+// Construction
+
+pub fn str(s: str) -> Value { .Str(s.clone()) }
+pub fn uint(n: u64) -> Value { .Uint(n) }
+pub fn int(n: i64) -> Value { if n < 0 { .Int(n) } else { .Uint(n.to_u64()) } }
+/// A nonfinite number has no JSON form and becomes null.
+pub fn num(x: f64) -> Value { if x.is_finite() { .Float(x) } else { .Null } }
+/// An `f32` in a report, widened.
+pub fn wide(x: f32) -> Value { num(x.to_f64()) }
+pub fn bool(b: bool) -> Value { .Bool(b) }
+pub fn list() -> Value { .List([]) }
+pub fn nums(xs: [f64]) -> Value { .List([num(x) for x in xs]) }
+pub fn wides(xs: [f32]) -> Value { .List([wide(x) for x in xs]) }
+pub fn strs(xs: [str]) -> Value { .List([str(x) for x in xs]) }
+pub fn opt_num(x: Option<f64>) -> Value { match x { .Some(v) => num(v), .None => .Null } }
+pub fn opt_str(x: Option<str>) -> Value { match x { .Some(v) => str(v), .None => .Null } }
+
+/// `val.object([("a", val.uint(1)), ..])`, for keys known to be distinct.
+pub fn object(move members: Vec<(str, Value)>) -> Value {
+    let f = Fields {}
+    for m in move members {
+        let (k, v) = move m
+        f.keys.push(move k)
+        f.items.push(move v)
+    }
+    .Object(move f)
+}
+
+// Reading
+
+pub fn Value.get(v: Value, key: str) -> Option<view Value> {
+    match v {
+        .Object(f) => loop (i: u64 = 0) {
+            if i >= f.keys.len() { break .None }
+            if f.keys[i] == key { break .Some(f.items[i]) }
+            continue(i + 1)
+        }
+        _ => .None
+    }
+}
+
+pub fn Value.at(v: Value, i: u64) -> Option<view Value> {
+    match v {
+        .List(items) => if i < items.len() { .Some(items[i]) } else { .None }
+        _ => .None
+    }
+}
+
+pub fn Value.has(v: Value, key: str) -> bool { v.get(key).is_some() }
+pub fn Value.is_null(v: Value) -> bool { v is .Null }
+pub fn Value.is_object(v: Value) -> bool { v is .Object(_) }
+pub fn Value.is_list(v: Value) -> bool { v is .List(_) }
+pub fn Value.is_number(v: Value) -> bool { v is .Uint(_) | .Int(_) | .Float(_) | .Single(_) }
+
+pub fn Value.as_bool(v: Value) -> Option<bool> { match v { .Bool(b) => .Some(b), _ => .None } }
+
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v {
+        .Uint(n) => .Some(n.to_f64())
+        .Int(n) => .Some(n.to_f64())
+        .Float(n) => .Some(n)
+        .Single(n) => .Some(n.to_f64())
+        _ => .None
+    }
+}
+
+/// Whole numbers only: `1.0` is not one.
+pub fn Value.as_u64(v: Value) -> Option<u64> { match v { .Uint(n) => .Some(n), _ => .None } }
+
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    match v {
+        .Uint(n) => if n <= 9_223_372_036_854_775_807 { .Some(n.to_i64()) } else { .None }
+        .Int(n) => .Some(n)
+        _ => .None
+    }
+}
+
+pub fn Value.as_str(v: Value) -> Option<view str> { match v { .Str(s) => .Some(s), _ => .None } }
+pub fn Value.as_list(v: Value) -> Option<view Vec<Value>> { match v { .List(x) => .Some(x), _ => .None } }
+pub fn Value.as_object(v: Value) -> Option<view Fields> { match v { .Object(f) => .Some(f), _ => .None } }
+
+// One member read as a type, absent when missing or of another type.
+
+pub fn Value.f64_of(v: Value, key: str) -> Option<f64> { match v.get(key) { .Some(x) => x.as_f64(), .None => .None } }
+pub fn Value.u64_of(v: Value, key: str) -> Option<u64> { match v.get(key) { .Some(x) => x.as_u64(), .None => .None } }
+pub fn Value.bool_of(v: Value, key: str) -> Option<bool> { match v.get(key) { .Some(x) => x.as_bool(), .None => .None } }
+pub fn Value.str_of(v: Value, key: str) -> Option<view str> { match v.get(key) { .Some(x) => x.as_str(), .None => .None } }
+pub fn Value.list_of(v: Value, key: str) -> Option<view Vec<Value>> { match v.get(key) { .Some(x) => x.as_list(), .None => .None } }
+pub fn Value.object_of(v: Value, key: str) -> Option<view Fields> { match v.get(key) { .Some(x) => x.as_object(), .None => .None } }
+/// True only for a literal `true` member.
+pub fn Value.is_true(v: Value, key: str) -> bool { v.bool_of(key) is .Some(true) }
+
+// Editing
+
+/// Sets a member. A null becomes an object first; any other non-object is left alone.
+pub fn Value.set(mut v: Value, key: str, move item: Value) {
+    let f = v.take_fields()
+    if f is .Some(_) || v.is_null() {
+        let fields = f ?? Fields {}
+        fields.set(key, move item)
+        v = .Object(move fields)
+    }
+}
+
+pub fn Value.push(mut v: Value, move item: Value) {
+    if !v.is_list() { return }
+    let items = v.take_items()
+    items.push(move item)
+    v = .List(move items)
+}
+
+pub fn Value.remove(mut v: Value, key: str) -> Option<Value> {
+    match v.take_fields() {
+        .Some(f) => {
+            let old = f.remove(key)
+            v = .Object(move f)
+            old
+        }
+        .None => .None
+    }
+}
+
+/// Takes the members out to edit in place, leaving null; put them back with `.Object(move f)`.
+pub fn Value.take_fields(mut v: Value) -> Option<Fields> {
+    if !v.is_object() { return .None }
+    match move std.mem.replace(mut v, .Null) { .Object(f) => .Some(f), _ => .None }
+}
+
+/// Takes the items out to edit in place, leaving null; put them back with `.List(move items)`.
+pub fn Value.take_items(mut v: Value) -> Vec<Value> {
+    if !v.is_list() { return [] }
+    match move std.mem.replace(mut v, .Null) { .List(items) => items, _ => [] }
+}

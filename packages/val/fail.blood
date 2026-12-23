@@ -1,0 +1,19 @@
+/// One failure for the whole program: a message, outermost context first.
+namespace val
+
+@derive(Eq, Show)
+pub struct Fail { message: str }
+
+pub fn fail_with(move message: str) -> Fail { Fail { message } }
+
+/// Fails with `message` unless `ok` holds. Build costly messages behind an `if` instead.
+pub fn ensure(ok: bool, message: str) fails { Fail } {
+    if !ok { fail Fail { message: message.clone() } }
+}
+
+/// Puts `context` in front, the way nested causes read in reports.
+pub fn Fail.within(move f: Fail, context: str) -> Fail { Fail { message: "$context: ${f.message}" } }
+
+pub fn need<T>(move o: Option<T>, message: str) -> T fails { Fail } {
+    match move o { .Some(v) => v, .None => fail Fail { message: message.clone() } }
+}

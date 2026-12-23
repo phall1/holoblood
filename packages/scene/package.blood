@@ -1,0 +1,10 @@
+/// `scene`: a world projected and tessellated for one viewport. Pure CPU work.
+Package {
+    name: "scene"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    caps: []
+}

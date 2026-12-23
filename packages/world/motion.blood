@@ -1,0 +1,194 @@
+/// Keyframes, sampled at the world's time.
+namespace world
+
+const ENTITY_TRACK: [str; 4] = ["position", "size", "color", "points"]
+
+priv fn check_points(e: Entity, value: val.Value) -> u64 fails { val.Fail } {
+    val.ensure(e.kind == "mesh" || e.kind == "path", "points require a mesh or path")?
+    let base = match e.data.list_of("points") { .Some(b) => b.len(), .None => fail val.Fail { message: "missing base points" } }
+    match value {
+        .List(rows) => {
+            val.ensure(rows.len() == base, "morph must preserve vertex count")?
+            for r in rows { val.ensure(is_point(r), "invalid morph coordinates")? }
+            rows.len()
+        }
+        _ => fail val.Fail { message: "expected points array" }
+    }
+}
+
+priv fn valid_property(name: str, v: val.Value) -> bool {
+    if name == "position" || name == "target" { return is_point(v) }
+    if name == "color" { return match v { .Str(s) => hex_color(s).is_some(), _ => false } }
+    let x = match v.as_f64() { .Some(x) => x, .None => return false }
+    if name == "size" { return x >= 0.0 && x <= 1e5 }
+    if name == "distance" { return x >= 0.01 && x <= 1e7 }
+    (name == "yaw" || name == "pitch") && x.to_f32().is_finite()
+}
+
+priv fn valid_ease(v: val.Value) -> bool {
+    match v { .Str(s) => s == "linear" || s == "smooth" || s == "in" || s == "out" || s == "step", _ => false }
+}
+
+priv fn check_frame(e: Entity, frame: val.Value, allowed: [str]) -> u64 fails { val.Fail } {
+    match frame {
+        .Object(f) => {
+            let (count, points): (u64, u64) = (0, 0)
+            for i in 0..f.len() {
+                let name = f.keys[i]
+                if name == "time" { continue }
+                if name == "ease" {
+                    val.ensure(valid_ease(f.items[i]), "invalid ease")?
+                    continue
+                }
+                if !contains(allowed, name) { fail val.Fail { message: "unknown property $name" } }
+                if name == "points" { points = check_points(e, f.items[i])? }
+                else if !valid_property(name, f.items[i]) { fail val.Fail { message: "invalid $name" } }
+                count += 1
+            }
+            val.ensure(count > 0, "keyframe needs a property")?
+            points
+        }
+        _ => fail val.Fail { message: "expected keyframe object" }
+    }
+}
+
+priv fn check_track(e: Entity, track: val.Value, allowed: [str]) -> u64 fails { val.Fail } {
+    match track {
+        .List(frames) => {
+            val.ensure(!frames.is_empty(), "empty keyframe array")?
+            let previous = -std.f64.INFINITY
+            let elements = frames.len()
+            for i in 0..frames.len() {
+                let time = val.need(frames[i].f64_of("time"), "expected numeric keyframe time")?
+                if !(time.abs() <= 1e13 && time > previous) { fail val.Fail { message: "key $i: times must increase within ±1e13" } }
+                previous = time
+                elements += try { check_frame(e, frames[i], allowed)? } catch { val.Fail { message } => fail val.Fail { message: "key $i: $message" } }
+            }
+            elements
+        }
+        _ => fail val.Fail { message: "expected keyframe array" }
+    }
+}
+
+pub fn validate_motion(w: World) fails { val.Fail } {
+    let directed = false
+    let elements: u64 = 0
+    for i in 0..w.entities.len() {
+        let id = w.entities.ids[i]
+        let e = w.entities.items[i]
+        if e.data.get("keyframes") is .Some(track) {
+            elements += try { check_track(e, track, ENTITY_TRACK)? } catch { val.Fail { message } => fail val.Fail { message: "$id.keyframes: $message" } }
+        }
+        if e.data.get("camera_keyframes") is .Some(track) {
+            if e.kind != "panel" { fail val.Fail { message: "$id: camera_keyframes require a panel" } }
+            val.ensure(!directed, "only one panel can have camera_keyframes")?
+            directed = true
+            elements += try { check_track(e, track, CAMERA_KEYS)? } catch { val.Fail { message } => fail val.Fail { message: "$id.camera_keyframes: $message" } }
+        }
+        val.ensure(elements <= MAX_ELEMENTS, "keyframe and morph vertex limit exceeded")?
+    }
+}
+
+priv fn ease(mode: Option<view str>, t: f64) -> f64 {
+    match mode {
+        .Some(m) => if m == "smooth" { t * t * (3.0 - 2.0 * t) } else if m == "in" { t * t } else if m == "out" { t * (2.0 - t) } else if m == "step" { 0.0 } else { t }
+        .None => t
+    }
+}
+
+/// Two keys around a time and how far between them it is.
+@derive(Copy)
+struct Segment { from: u64, to: u64, t: f64 }
+
+/// Sparse properties have independent neighbors, even on the same track.
+priv fn segment(frames: Vec<val.Value>, time: f64, name: str) -> Option<Segment> {
+    let split: u64 = 0
+    while split < frames.len() && (frames[split].f64_of("time") ?? 0.0) <= time { split += 1 }
+    let before: Option<u64> = .None
+    for i in 0..split { if frames[split - 1 - i].has(name) { before = .Some(split - 1 - i); break } }
+    let after: Option<u64> = .None
+    for i in split..frames.len() { if frames[i].has(name) { after = .Some(i); break } }
+    let from = match before { .Some(i) => i, .None => match after { .Some(i) => i, .None => return .None } }
+    let to = after ?? from
+    let start = frames[from].f64_of("time") ?? 0.0
+    let end = frames[to].f64_of("time") ?? 0.0
+    let t = if end > start { ease(frames[from].str_of("ease"), (time - start) / (end - start)) } else { 0.0 }
+    .Some(Segment { from, to, t })
+}
+
+priv fn mix(a: f64, b: f64, t: f64) -> f64 { a * (1.0 - t) + b * t }
+
+priv fn component(v: val.Value, i: u64) -> f64 { match v.at(i) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 } }
+
+priv fn scalar(frames: Vec<val.Value>, time: f64, name: str) -> Option<f32> {
+    match segment(frames, time, name) {
+        .Some(s) => .Some(mix(frames[s.from].f64_of(name) ?? 0.0, frames[s.to].f64_of(name) ?? 0.0, s.t).to_f32())
+        .None => .None
+    }
+}
+
+priv fn blend(a: val.Value, b: val.Value, t: f64) -> [f64; 3] {
+    [mix(component(a, 0), component(b, 0), t), mix(component(a, 1), component(b, 1), t), mix(component(a, 2), component(b, 2), t)]
+}
+
+priv fn xyz(frames: Vec<val.Value>, time: f64, name: str) -> Option<[f32; 3]> {
+    let .Some(s) = segment(frames, time, name) else { return .None }
+    let .Some(a) = frames[s.from].get(name) else { return .None }
+    let .Some(b) = frames[s.to].get(name) else { return .None }
+    let p = blend(a, b, s.t)
+    .Some([p[0].to_f32(), p[1].to_f32(), p[2].to_f32()])
+}
+
+priv fn color_at(frames: Vec<val.Value>, time: f64) -> Option<str> {
+    let .Some(s) = segment(frames, time, "color") else { return .None }
+    let .Some(a) = hex_color(frames[s.from].str_of("color") ?? "") else { return .None }
+    let .Some(b) = hex_color(frames[s.to].str_of("color") ?? "") else { return .None }
+    let n: u32 = 0
+    for i in 0..3u32 {
+        let shift = 16 - i * 8
+        n = (n << 8) | mix(((a >> shift) & 255).to_f64(), ((b >> shift) & 255).to_f64(), s.t).round().to_u32()
+    }
+    .Some(hex_text(n))
+}
+
+priv fn points_at(frames: Vec<val.Value>, time: f64) -> Option<val.Value> {
+    let .Some(s) = segment(frames, time, "points") else { return .None }
+    let .Some(a) = frames[s.from].list_of("points") else { return .None }
+    let .Some(b) = frames[s.to].list_of("points") else { return .None }
+    let rows: Vec<val.Value> = []
+    for i in 0..std.num.min(a.len(), b.len()) { rows.push(val.nums(blend(a[i], b[i], s.t))) }
+    .Some(.List(move rows))
+}
+
+priv fn Camera.follow(mut c: Camera, frames: Vec<val.Value>, time: f64) {
+    if scalar(frames, time, "yaw") is .Some(x) { c.yaw = x }
+    if scalar(frames, time, "pitch") is .Some(x) { c.pitch = x }
+    if scalar(frames, time, "distance") is .Some(x) { c.distance = x }
+    if xyz(frames, time, "target") is .Some(p) { c.target = p }
+}
+
+priv fn Entity.follow(mut e: Entity, frames: Vec<val.Value>, time: f64) {
+    if xyz(frames, time, "position") is .Some(p) { e.position = p }
+    if scalar(frames, time, "size") is .Some(x) { e.size = x }
+    if color_at(frames, time) is .Some(c) { e.color = c }
+    match points_at(frames, time) { .Some(p) => e.data.set("points", move p), .None => () }
+}
+
+/// Whether any track changes this world with time.
+pub fn World.is_animated(w: World) -> bool {
+    for e in w.entities.items {
+        if e.data.list_of("keyframes").is_some() || e.data.list_of("camera_keyframes").is_some() { return true }
+    }
+    false
+}
+
+/// The world as its tracks place it at `w.time`. Check `is_animated` first to avoid the copy.
+pub fn World.sample(w: World) -> World {
+    let out = w.clone()
+    for i in 0..w.entities.len() {
+        let e = w.entities.items[i]
+        if e.data.list_of("keyframes") is .Some(frames) { out.entities.items[i].follow(frames, w.time) }
+        if e.data.list_of("camera_keyframes") is .Some(frames) { out.camera.follow(frames, w.time) }
+    }
+    out
+}

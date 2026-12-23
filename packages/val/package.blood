@@ -1,0 +1,5 @@
+/// `val`: the JSON value, failure and text helpers every HoloRune package shares.
+Package {
+    name: "val"
+    caps: []
+}

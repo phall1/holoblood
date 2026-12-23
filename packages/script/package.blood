@@ -1,0 +1,9 @@
+/// `script`: runs a sandboxed program against a copy of a world.
+Package {
+    name: "script"
+    deps: [
+        Dep { name: "psychoscript" }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}

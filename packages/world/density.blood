@@ -1,0 +1,173 @@
+/// A counted geographic layer, separate from individually editable entities. Only the finest
+/// level is persisted; coarser cells sum all four children.
+namespace world
+
+pub const WIDTH: u64 = 2048
+pub const HEIGHT: u64 = 1024
+const CELLS: u64 = 2_097_152
+const SIZE: u64 = 8_388_608
+
+pub struct Density { grid: Grid, source: str, status: str, seed: Option<u32> = .None }
+
+/// Counts per cell, finest level first, and the persisted text of that level.
+pub struct Grid { levels: Vec<Vec<u32>>, occupied: u64, total: u32, encoded: str }
+
+@derive(Copy)
+pub struct Cell { lon: f64, lat: f64, count: u32, west: f64, east: f64, north: f64, south: f64 }
+
+impl std.Eq for Density {
+    fn eq(a: Density, b: Density) -> bool {
+        a.source == b.source && a.status == b.status && a.seed == b.seed && a.grid.total == b.grid.total && a.grid.encoded == b.grid.encoded
+    }
+}
+
+pub fn cell_index(lon: f64, lat: f64) -> u64 {
+    let x = ((lon + 180.0) * (WIDTH.to_f64() / 360.0)).to_u64()
+    let y = ((90.0 - lat) * (HEIGHT.to_f64() / 180.0)).to_u64()
+    std.num.min(y, HEIGHT - 1) * WIDTH + std.num.min(x, WIDTH - 1)
+}
+
+pub fn check_degrees(lon: f64, lat: f64) fails { val.Fail } {
+    val.ensure(lon >= -180.0 && lon <= 180.0 && lat >= -90.0 && lat <= 90.0, "expected longitude [-180,180] and latitude [-90,90]")?
+}
+
+priv fn reduce(level: Vec<u32>, width: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(level.len() / 4)
+    for row in 0..level.len() / (width * 2) {
+        let base = row * width * 2
+        for half in 0..width / 2 {
+            let i = base + half * 2
+            out.push(level[i] + level[i + 1] + level[i + width] + level[i + width + 1])
+        }
+    }
+    out
+}
+
+/// Builds the layer from finest-level counts.
+pub fn Grid.new(move counts: Vec<u32>) -> Grid fails { val.Fail } {
+    val.ensure(counts.len() == CELLS, "wrong grid size")?
+    let raw: Vec<u8> = Vec.with_capacity(SIZE)
+    for n in counts {
+        raw.push(n.to_u8())
+        raw.push((n >> 8).to_u8())
+        raw.push((n >> 16).to_u8())
+        raw.push((n >> 24).to_u8())
+    }
+    let encoded = std.enc.base64_str(std.compress.deflate.deflate_zlib_level(raw, 1), .Standard)
+    Grid.pyramid(move counts, move encoded)?
+}
+
+priv fn Grid.pyramid(move counts: Vec<u32>, move encoded: str) -> Grid fails { val.Fail } {
+    let (total, occupied): (u64, u64) = (0, 0)
+    for n in counts {
+        total += n.to_u64()
+        if n != 0 { occupied += 1 }
+    }
+    val.ensure(total <= 4_294_967_295, "density exceeds u32")?
+    val.ensure(total > 0, "empty density layer")?
+    let levels: Vec<Vec<u32>> = [move counts]
+    let width = WIDTH
+    while width > 2 {
+        let next = reduce(levels[levels.len() - 1], width)
+        levels.push(move next)
+        width /= 2
+    }
+    Grid { levels: move levels, occupied, total: total.to_u32(), encoded: move encoded }
+}
+
+pub fn Grid.decode(encoded: str) -> Grid fails { val.Fail } {
+    val.ensure(encoded.len() <= SIZE * 2, "oversized density payload")?
+    let packed = std.enc.base64_decode_vec(encoded, .Standard) ?? []
+    let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: SIZE + 1, size_hint: SIZE }) ?? []
+    val.ensure(raw.len() == SIZE, "invalid density payload")?
+    let counts: Vec<u32> = Vec.with_capacity(CELLS)
+    for i in 0..CELLS {
+        let at = i * 4
+        counts.push(raw[at].to_u32() | (raw[at + 1].to_u32() << 8) | (raw[at + 2].to_u32() << 16) | (raw[at + 3].to_u32() << 24))
+    }
+    Grid.pyramid(move counts, encoded.clone())?
+}
+
+pub fn Grid.cell(g: Grid, lon: f64, lat: f64) -> Cell {
+    let i = cell_index(lon, lat)
+    let step = 360.0 / WIDTH.to_f64()
+    let west = (i % WIDTH).to_f64() * step - 180.0
+    let north = 90.0 - (i / WIDTH).to_f64() * step
+    Cell { lon, lat, count: g.levels[0][i], west, east: west + step, north, south: north - step }
+}
+
+pub fn Cell.to_value(c: Cell) -> val.Value {
+    val.object([
+        ("lon", val.num(c.lon)), ("lat", val.num(c.lat)), ("count", .Uint(c.count.to_u64())), ("west", val.num(c.west)),
+        ("east", val.num(c.east)), ("north", val.num(c.north)), ("south", val.num(c.south)),
+    ])
+}
+
+priv fn seed_value(s: Option<u32>) -> val.Value { match s { .Some(n) => .Uint(n.to_u64()), .None => .Null } }
+
+pub fn Density.to_value(d: Density) -> val.Value {
+    val.object([("grid", val.str(d.grid.encoded)), ("source", val.str(d.source)), ("status", val.str(d.status)), ("seed", seed_value(d.seed))])
+}
+
+const DENSITY_KEYS: [str; 4] = ["grid", "source", "status", "seed"]
+
+pub fn Density.from_value(v: val.Value) -> Density fails { val.Fail } {
+    let f = read_fields(v, "struct Density", DENSITY_KEYS)?
+    for key in ["grid", "source", "status"] {
+        if f.get(key).is_none() { fail val.Fail { message: "missing field `$key`" } }
+    }
+    Density {
+        grid: Grid.decode(read_str(f, "grid", "")?)?
+        source: read_str(f, "source", "")?
+        status: read_str(f, "status", "")?
+        seed: if missing(f, "seed") { .None } else { .Some(read_u64(f, "seed", 0)?.to_u32()) }
+    }
+}
+
+pub fn Density.validate(d: Density) fails { val.Fail } {
+    val.ensure(!d.source.trim().is_empty() && d.source.len() <= 2048, "invalid density source")?
+    val.ensure(d.status == "simulated" || d.status == "observed" || d.status == "predicted" || d.status == "inferred", "invalid density status")?
+    val.ensure(d.seed.is_none() || d.status == "simulated", "seed requires simulated data")?
+}
+
+pub fn Density.summary(d: Density) -> val.Value {
+    val.object([
+        ("nodes", .Uint(d.grid.total.to_u64())), ("occupied", .Uint(d.grid.occupied)), ("width", .Uint(WIDTH)), ("height", .Uint(HEIGHT)),
+        ("levels", .Uint(d.grid.levels.len())), ("source", val.str(d.source)), ("status", val.str(d.status)), ("seed", seed_value(d.seed)),
+    ])
+}
+
+/// Replays one synthetic point by ID.
+pub fn Density.locate(d: Density, id: u32) -> val.Value fails { val.Fail } {
+    let seed = val.need(d.seed, "imported layers retain counts only")?
+    val.ensure(id < d.grid.total, "node ID outside layer")?
+    let p = synthetic_point(id, seed)
+    val.object([("id", .Uint(id.to_u64())), ("cell", d.grid.cell(p[0], p[1]).to_value()), ("status", val.str(d.status))])
+}
+
+/// The exact count of the finest cell at a longitude and latitude.
+pub fn World.cell(w: World, lon: f64, lat: f64) -> val.Value fails { val.Fail } {
+    check_degrees(lon, lat)?
+    match w.density { .Some(d) => d.grid.cell(lon, lat).to_value(), .None => fail val.Fail { message: "no density layer" } }
+}
+
+// Counting an import. Callers feed whole lines or records; see `cli` for the reader.
+
+pub fn count_point(mut counts: Vec<u32>, lon: f64, lat: f64) fails { val.Fail } {
+    check_degrees(lon, lat)?
+    let i = cell_index(lon, lat)
+    val.ensure(counts[i] != 4_294_967_295, "cell overflow")?
+    counts[i] += 1
+}
+
+pub fn empty_counts() -> Vec<u32> { Vec.filled(CELLS, 0) }
+
+/// Eight bytes: little-endian `f32` longitude, then latitude.
+pub fn count_record(mut counts: Vec<u32>, b: [u8]) fails { val.Fail } {
+    count_point(mut counts, read_f32le(b, 0), read_f32le(b, 4))?
+}
+
+priv fn read_f32le(b: [u8], at: u64) -> f64 {
+    let n = b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+    std.f32.from_bits(n).to_f64()
+}

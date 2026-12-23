@@ -1,0 +1,154 @@
+/// JSON text, byte for byte as the Rust build writes it.
+namespace val
+
+pub fn encode(v: Value) -> str { v.encode() }
+
+pub fn Value.encode(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    v.write(mut out)
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+pub fn Value.write(v: Value, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Uint(n) => out.push_u64(n)
+        .Int(n) => out.push_str("$n")
+        .Float(x) => write_f64(mut out, x)
+        .Single(x) => write_f32(mut out, x)
+        .Str(s) => write_str(mut out, s)
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                items[i].write(mut out)
+            }
+            out.push_byte(']')
+        }
+        .Object(f) => {
+            out.push_byte('{')
+            for i in 0..f.keys.len() {
+                if i > 0 { out.push_byte(',') }
+                write_str(mut out, f.keys[i])
+                out.push_byte(':')
+                f.items[i].write(mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// Two-space indentation, matching `serde_json::to_string_pretty`.
+pub fn Value.pretty(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    v.write_pretty(mut out, 0)
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+priv fn newline(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("  ") }
+}
+
+priv fn Value.write_pretty(v: Value, mut out: std.bytes.Bytes, depth: u64) {
+    match v {
+        .List(items) => {
+            if items.is_empty() { return out.push_str("[]") }
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                newline(mut out, depth + 1)
+                items[i].write_pretty(mut out, depth + 1)
+            }
+            newline(mut out, depth)
+            out.push_byte(']')
+        }
+        .Object(f) => {
+            if f.keys.is_empty() { return out.push_str("{}") }
+            out.push_byte('{')
+            for i in 0..f.keys.len() {
+                if i > 0 { out.push_byte(',') }
+                newline(mut out, depth + 1)
+                write_str(mut out, f.keys[i])
+                out.push_str(": ")
+                f.items[i].write_pretty(mut out, depth + 1)
+            }
+            newline(mut out, depth)
+            out.push_byte('}')
+        }
+        _ => v.write(mut out)
+    }
+}
+
+pub fn write_str(mut out: std.bytes.Bytes, s: str) { std.json.push_str(mut out, s) }
+
+/// Plain from 1e-5 up to 1e16, otherwise `d.ddde±N` with an explicit sign.
+pub fn write_f64(mut out: std.bytes.Bytes, x: f64) {
+    if !x.is_finite() { return out.push_str("null") }
+    let text: str = ""
+    text.push_f64_shortest(x)
+    let size = x.abs()
+    if x == 0.0 || (size >= 0.001 && size < 1e15) { return out.push_str(text) }
+    write_layout(mut out, text, x < 0.0, -5, 15)
+}
+
+/// Plain from 1e-6 up to 1e13, a different range from `f64`.
+pub fn write_f32(mut out: std.bytes.Bytes, x: f32) {
+    if !x.is_finite() { return out.push_str("null") }
+    let text: str = ""
+    text.push_f32_shortest(x)
+    let size = x.abs()
+    if x == 0.0 || (size >= 0.001 && size < 1e12) { return out.push_str(text) }
+    write_layout(mut out, text, x < 0.0, -6, 12)
+}
+
+priv fn write_layout(mut out: std.bytes.Bytes, text: str, negative: bool, low: i64, high: i64) {
+    let (digits, exponent) = scientific(text)
+    if negative { out.push_byte('-') }
+    if exponent < low || exponent > high { return write_scientific(mut out, digits, exponent) }
+    if exponent < 0 {
+        out.push_str("0.")
+        for _ in 1..(-exponent).to_u64() { out.push_byte('0') }
+        return out.push_str(digits)
+    }
+    let whole = exponent.to_u64() + 1
+    for i in 0..whole { out.push_byte(if i < digits.len() { digits.byte(i) } else { '0' }) }
+    out.push_byte('.')
+    if digits.len() > whole { out.push_str(digits[whole..]) } else { out.push_byte('0') }
+}
+
+priv fn write_scientific(mut out: std.bytes.Bytes, digits: str, exponent: i64) {
+    out.push_str(digits[..1])
+    if digits.len() > 1 {
+        out.push_byte('.')
+        out.push_str(digits[1..])
+    }
+    out.push_str(if exponent < 0 { "e" } else { "e+" })
+    out.push_str("$exponent")
+}
+
+/// The significant digits of a number's text and the power of ten of the first one.
+priv fn scientific(text: str) -> (str, i64) {
+    let digits: str = ""
+    let power: i64 = 0
+    let point: i64 = -1
+    let seen: i64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '.' { point = seen }
+        else if c == 'e' {
+            power = std.num.parse_i64(text[i + 1..]) ?? 0
+            break
+        } else if c >= '0' && c <= '9' {
+            digits.push_byte(c)
+            seen += 1
+        }
+    }
+    if point < 0 { point = seen }
+    let lead: u64 = 0
+    while lead < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    let end = digits.len()
+    while end > lead + 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    (digits[lead..end].clone(), point - 1 - lead.to_i64() + power)
+}

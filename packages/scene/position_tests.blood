@@ -1,0 +1,28 @@
+namespace scene
+
+priv fn track(status: str, data: str) -> world.Entity fails { val.Fail } {
+    world.Entity { kind: "track", status: status.clone(), position: [1.0, 0.0, 0.0], data: val.parse(data)? }
+}
+
+test "tracks interpolate, hold and wait for a first fix" {
+    let w = world.World {}
+    let line = track("", "{\"samples\":[[0,0,0,0],[2,4,0,0]]}")?
+    w.time = 1.0
+    assert observed_position(w, line) == .Some([3.0, 0.0, 0.0])
+    w.time = 9.0
+    assert observed_position(w, line) == .Some([5.0, 0.0, 0.0])
+    w.time = -1.0
+    assert observed_position(w, line) == .Some([1.0, 0.0, 0.0])
+    let fixes = track("observed", "{\"samples\":[[0,0,0,0],[2,4,0,0]]}")?
+    assert observed_position(w, fixes).is_none() && position(fixes, w) == [1.0, 0.0, 0.0]
+    let step = track("", "{\"interpolation\":\"step\",\"samples\":[[0,0,0,0],[2,4,0,0]]}")?
+    w.time = 1.9
+    assert observed_position(w, step) == .Some([1.0, 0.0, 0.0])
+}
+
+test "missing data is never drawn" {
+    let gap = world.Entity { kind: "surface", data: val.parse("{\"values\":[[1,2],[3]]}")? }
+    assert !available(gap)
+    assert !available(world.Entity { kind: "node", data: val.parse("{\"properties\":{\"missing\":true}}")? })
+    assert available(world.Entity { kind: "surface" })
+}

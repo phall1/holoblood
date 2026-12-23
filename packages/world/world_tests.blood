@@ -1,0 +1,115 @@
+namespace world
+
+priv fn with_data(kind: str, data: str) -> World fails { val.Fail } {
+    let w = World {}
+    w.entities.put("item", Entity { kind: kind.clone(), data: val.parse(data)? })
+    w
+}
+
+priv fn refused(w: World) -> bool { try { w.validate()?; false } catch { val.Fail { .. } => true } }
+
+/// Written by the Rust build.
+const STORED: str = r##"{"revision":1,"entities":{"a":{"kind":"path","label":"","position":[0.0,0.0,0.0],"color":"","size":0.0,"links":[],"source":"","confidence":null,"observed_at":null,"status":"","hidden":false,"data":{"points":[[0,0,0],[1,0,0.3333333333333333]]}},"b":{"kind":"node","label":"","position":[0.1,1.0,2.5],"color":"#20ddff","size":3.0,"links":[],"source":"","confidence":null,"observed_at":null,"status":"","hidden":false,"data":{"z":1,"a":0.1,"m":1,"big":1e+21,"small":1e-7,"neg":0,"i":12345678901,"arr":[1.5,2,-0.00003]}}},"camera":{"yaw":0.0,"pitch":0.18,"distance":4.0,"target":[0.0,0.0,0.0]},"time":1.25,"speed":1.0,"selected":null,"view":""}"##
+
+test "a stored world survives byte for byte" {
+    let w = World.from_value(val.parse(STORED)?)?
+    w.validate()?
+    assert w.to_value(.Stored).encode() == STORED
+    assert World.from_value(w.to_value())? == w
+    assert Camera {}.to_value().encode() == "{\"yaw\":0.0,\"pitch\":0.18000000715255737,\"distance\":4.0,\"target\":[0.0,0.0,0.0]}"
+}
+
+test "unknown members and wrong types are refused" {
+    for text in ["{\"nope\":1}", "{\"camera\":{\"yaw\":\"x\"}}", "{\"entities\":{\"a\":{\"size\":true}}}", "{\"camera\":{\"distance\":-1}}"] {
+        let bad = try { refused(World.from_value(val.parse(text)?)?) } catch { val.Fail { .. } => true }
+        assert bad
+    }
+}
+
+test "entities stay sorted however they arrive" {
+    let e = Entities {}
+    e.put("m", Entity {})
+    e.extend(["z", "a", "m"], [Entity { size: 1.0 }, Entity { size: 2.0 }, Entity { size: 3.0 }])
+    assert e.ids == ["a", "m", "z"]
+    match e.get("m") { .Some(m) => assert m.size == 3.0, .None => assert false }
+    assert e.remove("a").is_some() && !e.has("a") && e.len() == 2
+}
+
+test "sparse keys hold and step at exact times" {
+    let w = with_data("node", """
+        {"keyframes":[
+            {"time":-1,"size":2,"color":"#FF0000","ease":"step"},
+            {"time":0,"position":[0,0,0],"ease":"in"},
+            {"time":1,"size":9,"color":"#0000ff"},
+            {"time":2,"position":[4,8,12]}]}
+        """)?
+    w.validate()?
+    let cases: Vec<(f64, f32, f32)> = [(3.0, 9.0, 4.0), (-2.0, 2.0, 0.0), (1.0, 9.0, 1.0), (0.0, 2.0, 0.0)]
+    for c in cases {
+        w.time = c.0
+        let s = w.sample()
+        let e = s.entities.items[0]
+        assert e.size == c.1
+        assert e.position == [c.2, 2.0 * c.2, 3.0 * c.2]
+        assert e.color == (if c.0 < 1.0 { "#ff0000" } else { "#0000ff" })
+    }
+}
+
+test "easing uses the departing key" {
+    let cases: Vec<(str, f32)> = [("linear", 16.0), ("smooth", 10.0), ("in", 4.0), ("out", 28.0), ("step", 0.0)]
+    for c in cases {
+        let w = with_data("panel", "{\"camera_keyframes\":[{\"time\":0,\"yaw\":0,\"ease\":\"${c.0}\"},{\"time\":4,\"yaw\":64}]}")?
+        w.validate()?
+        w.time = 1.0
+        assert w.sample().camera.yaw == c.1
+    }
+}
+
+test "bad tracks are refused" {
+    for frames in [
+        "[]", "{}", "[{\"time\":1}]", "[{\"time\":0,\"size\":2},{\"time\":0,\"size\":3}]", "[{\"time\":0,\"size\":-1}]",
+        "[{\"time\":0,\"color\":\"#+12345\"}]", "[{\"time\":0,\"position\":[1,2]}]", "[{\"time\":0,\"siz\":2}]",
+        "[{\"time\":0,\"ease\":\"bogus\",\"size\":1}]", "[{\"time\":0,\"points\":[[0,1,2]]}]",
+    ] {
+        assert refused(with_data("path", "{\"points\":[[0,0,0],[1,0,0]],\"keyframes\":$frames}")?)
+    }
+    assert refused(with_data("node", "{\"camera_keyframes\":[{\"time\":0,\"distance\":3}]}")?)
+    let w = with_data("panel", "{\"camera_keyframes\":[{\"time\":0,\"distance\":3}]}")?
+    assert !refused(w)
+    let again = w.entities.items[0].clone()
+    w.entities.put("second", move again)
+    assert refused(w)
+    assert refused(with_data("panel", "{\"camera_keyframes\":[{\"time\":0,\"distance\":0}]}")?)
+}
+
+test "a style patch keeps the palette and refuses bad changes" {
+    let w = World {}
+    assert !w.to_value().has("style")
+    let _ = w.apply_style(val.parse("{\"preset\":\"paper\",\"accent\":\"#1122ff\"}")?)?
+    let before = w.apply_style(val.parse("{\"marker_scale\":1.5}")?)?
+    assert (before.str_of("accent") ?? "") == "#1122ff"
+    assert w.style.paper
+    for bad in ["{\"preset\":\"x\"}", "{\"ink\":\"#000\"}", "{\"bloom\":2}", "{\"unknown\":1}"] {
+        let said = try { let _ = w.apply_style(val.parse(bad)?)?; false } catch { val.Fail { .. } => true }
+        assert said && w.style.to_value() == before
+    }
+    assert World.from_value(w.to_value())? == w
+    assert Style {}.to_value().encode() == "{\"paper\":false,\"background\":\"#181a1d\",\"accent\":\"#ff9955\",\"ink\":\"#b5d9c2\",\"bloom\":0.0,\"marker_scale\":1.0,\"graticule\":false,\"motion\":false}"
+}
+
+test "synthetic points repeat, stay in bounds and are counted once" {
+    let cells = land_cells()
+    for id in [0u32, 1, 999_999_999, 3_999_999_999, 4_294_967_295] {
+        assert place(id, 42, cells) == place(id, 42, cells)
+        assert place(id, 42, cells) != place(id, 43, cells)
+    }
+    let bins = count_range(0, 20_000, 7, cells)
+    for id in 0..20_000u32 {
+        let p = place(id, 7, cells)
+        assert p[0] >= -180.0 && p[0] < 180.0 && p[1] >= -90.0 && p[1] < 90.0
+        bins[cell_index(p[0], p[1])] -= 1
+    }
+    let left: u64 = 0
+    for n in bins { left += n.to_u64() }
+    assert left == 0
+}

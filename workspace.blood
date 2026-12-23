@@ -1,0 +1,4 @@
+/// HoloRune, in Blood. Run `./deps.sh` once first: it stages the pinned packages under `pkg/`.
+Workspace {
+    members: ["packages/*", "pkg/*"]
+}

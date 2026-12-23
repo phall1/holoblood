@@ -1,0 +1,69 @@
+/// A repeatable synthetic population: point `id` never depends on the others.
+namespace world
+
+/// SplitMix64 finalizer.
+@overflow(wrap)
+priv fn scramble(n: u64) -> u64 {
+    let x = (n ^ (n >> 30)) * 0xbf58476d1ce4e5b9
+    let y = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    y ^ (y >> 31)
+}
+
+/// Land cells as longitude and latitude, repeated in proportion to their area on the sphere.
+pub fn land_cells() -> Vec<[i16; 2]> {
+    let cells: Vec<[i16; 2]> = []
+    for row in LAND.lines() {
+        let fields: Vec<i64> = []
+        for word in row.split(" ") { if !word.is_empty() { fields.push(std.num.parse_i64(word) ?? 0) } }
+        if fields.is_empty() { continue }
+        let lat = fields[0]
+        let weight = (8.0 * std.f64.cos(lat.to_f64() * (std.f64.PI / 180.0))).round().max(1.0).to_u64()
+        let i: u64 = 1
+        while i + 1 < fields.len() {
+            for lon in 0..(fields[i + 1] - fields[i]).to_u64() {
+                for _ in 0..weight { cells.push([(fields[i] + lon.to_i64()).to_i16(), lat.to_i16()]) }
+            }
+            i += 2
+        }
+    }
+    cells
+}
+
+@overflow(wrap)
+priv fn place(id: u32, seed: u32, cells: [[i16; 2]]) -> [f64; 2] {
+    let key = (seed.to_u64() << 32) | id.to_u64()
+    let choice = scramble(key + 0x9e3779b97f4a7c15)
+    let jitter = scramble(key + 0x3c6ef372fe94f82a)
+    let x = (jitter & 0xffffffff).to_f64() / 4294967296.0
+    let y = (jitter >> 32).to_f64() / 4294967296.0
+    let selector = choice >> 32
+    if choice & 3 == 0 {
+        // Differences of uniforms concentrate a quarter of points near city centers.
+        let city = CITIES[(selector * CITIES.len()) >> 32]
+        let u = ((choice >> 2) & 0x7fff).to_f64() / 32768.0
+        let v = ((choice >> 17) & 0x7fff).to_f64() / 32768.0
+        return [city[0] + (x - u) * 0.4, city[1] + (y - v) * 0.4]
+    }
+    let c = cells[(selector * cells.len()) >> 32]
+    [c[0].to_f64() + x, c[1].to_f64() + y - 0.5]
+}
+
+pub fn synthetic_point(id: u32, seed: u32) -> [f64; 2] { place(id, seed, land_cells()) }
+
+/// Counts points `from..to` into a fresh grid. Split the range to spread work over threads.
+pub fn count_range(from: u32, to: u32, seed: u32, cells: [[i16; 2]]) -> Vec<u32> {
+    let bins = empty_counts()
+    for id in from..to {
+        let p = place(id, seed, cells)
+        bins[cell_index(p[0], p[1])] += 1
+    }
+    bins
+}
+
+/// The layer for already counted synthetic points.
+pub fn synthetic_density(nodes: u32, seed: u32, move counts: Vec<u32>) -> Density fails { val.Fail } {
+    val.ensure(nodes > 0, "expected a positive node count")?
+    let grid = Grid.new(move counts)?
+    val.ensure(grid.total == nodes, "node count mismatch")?
+    Density { grid: move grid, source: "HoloRune / synthetic global distribution v1", status: "simulated", seed: .Some(seed) }
+}

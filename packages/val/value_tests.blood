@@ -1,0 +1,56 @@
+namespace val
+
+test "objects keep their order and compare without it" {
+    let a = object([("z", uint(1)), ("a", num(0.5))])
+    let b = object([("a", num(0.5)), ("z", uint(1))])
+    assert a == b
+    assert a.encode() == "{\"z\":1,\"a\":0.5}"
+    a.set("z", str("new"))
+    a.set("q", .Null)
+    assert a.encode() == "{\"z\":\"new\",\"a\":0.5,\"q\":null}"
+    assert a.f64_of("a") == .Some(0.5) && a.f64_of("z").is_none()
+    assert a.remove("z").is_some() && !a.has("z")
+}
+
+test "whole numbers and floats differ" {
+    assert !(uint(1) == num(1.0))
+    assert num(1.0).as_u64().is_none() && uint(1).as_f64() == .Some(1.0)
+    assert int(-3).encode() == "-3" && int(3) == uint(3)
+}
+
+test "numbers print as the Rust build prints them" {
+    let cases: Vec<(f64, str)> = [
+        (0.0, "0.0"), (-0.0, "-0.0"), (1.0, "1.0"), (2.5, "2.5"), (1e15, "1000000000000000.0"),
+        (1e16, "1e+16"), (1e21, "1e+21"), (1.5e300, "1.5e+300"), (1e-7, "1e-7"), (-3e-5, "-0.00003"),
+        (0.18000000715255737, "0.18000000715255737"), (1.0 / 3.0, "0.3333333333333333"),
+        (123456.789, "123456.789"), (5e-324, "5e-324"), (1.234e-9, "1.234e-9"),
+    ]
+    for c in cases { assert num(c.0).encode() == c.1 }
+    assert Value.Single(0.18).encode() == "0.18" && Value.Single(1e7).encode() == "10000000.0"
+    assert Value.Single(3e-6).encode() == "0.000003" && Value.Single(1e13).encode() == "1e+13" && Value.Single(1.5e12).encode() == "1500000000000.0"
+}
+
+test "parsing round trips and reports where it stopped" {
+    let text = "{\"a\":[1,-2,3.5,1e3,\"q\\n\\u00e9\\ud83d\\ude00\",null,true,{}],\"b\":[]}"
+    let v = parse(text)?
+    assert v.encode() == "{\"a\":[1,-2,3.5,1000.0,\"q\\né😀\",null,true,{}],\"b\":[]}"
+    let bad: Vec<(str, str)> = [
+        ("{\"a\":1.0,\"b\":[1e400]}", "number out of range at line 1 column 19"),
+        ("", "EOF while parsing a value at line 1 column 0"),
+        ("[1,]", "trailing comma at line 1 column 4"),
+        ("{\"a\":1} x", "trailing characters at line 1 column 9"),
+        ("[1\n2]", "expected `,` or `]` at line 2 column 1"),
+        ("nul", "EOF while parsing a value at line 1 column 3"),
+    ]
+    for b in bad {
+        let said = try { let _ = parse(b.0)?; "accepted" } catch { Fail { message } => message }
+        assert said == b.1
+    }
+}
+
+test "deep nesting is refused rather than overflowing" {
+    let deep: str = ""
+    for _ in 0..200u64 { deep.push("[") }
+    let said = try { let _ = parse(deep)?; "accepted" } catch { Fail { message } => message }
+    assert said == "recursion limit exceeded at line 1 column 128"
+}

@@ -1,0 +1,48 @@
+/// What a renderer, a picker and a label painter read. `scene.build` fills it.
+namespace scene
+
+/// One vertex: clip-space x and y in -1..1 with y up, depth 0..1 with smaller nearer, then
+/// straight-alpha linear color. Seven floats, tightly packed; the GPU reads this layout.
+@derive(Copy) @repr(C)
+pub struct Vertex { pos: [f32; 3], color: [f32; 4] }
+
+pub struct Label { id: str, text: str, x: f32, y: f32 }
+
+/// A pickable anchor in pixels, y down.
+pub struct Point { id: str, x: f32, y: f32 }
+
+/// The textured Earth, drawn by the GPU rather than tessellated.
+@derive(Copy)
+pub struct Globe { camera: world.Camera, center: [f32; 3], radius: f32, land: bool }
+
+/// Where the density layer is seen from. The counts stay in the world.
+@derive(Copy)
+pub struct Layer { camera: world.Camera, width: u32, height: u32 }
+
+/// One particle cloud. The field order and padding match the GPU's uniform, eight 16-byte rows.
+@derive(Copy) @repr(C)
+pub struct Cloud {
+    start: u32
+    end: u32
+    seed: u32
+    mode: u32
+    center_scale: [f32; 4]
+    color_phase: [f32; 4]
+    right_focal: [f32; 4]
+    up_pixels: [f32; 4]
+    forward: [f32; 4]
+    half: [f32; 4]
+    morph: [f32; 4]
+}
+
+pub struct Scene {
+    style: world.Style = world.Style {}
+    earth: Option<Globe> = .None
+    density: Option<Layer> = .None
+    clouds: Vec<Cloud> = []
+    truncated: bool = false
+    /// A triangle list, farthest first.
+    vertices: Vec<Vertex> = []
+    labels: Vec<Label> = []
+    points: Vec<Point> = []
+}

@@ -1,0 +1,261 @@
+/// A strict JSON reader with serde's messages and positions.
+namespace val
+
+const DEPTH: u64 = 128
+
+@derive(Copy)
+struct Reader { at: u64, depth: u64 }
+
+pub fn parse(text: str) -> Value fails { Fail } { parse_bytes(text)? }
+
+pub fn parse_bytes(src: [u8]) -> Value fails { Fail } {
+    let r = Reader { at: 0, depth: DEPTH }
+    let v = r.value(src)?
+    r.space(src)
+    if r.at < src.len() { fail stopped(src, "trailing characters", r.at + 1) }
+    v
+}
+
+/// `count` is how many bytes were read when the problem appeared.
+priv fn stopped(src: [u8], what: str, count: u64) -> Fail {
+    let n = std.num.min(count, src.len())
+    let line: u64 = 1
+    let column: u64 = 0
+    for i in 0..n {
+        if src[i] == '\n' {
+            line += 1
+            column = 0
+        } else { column += 1 }
+    }
+    Fail { message: "$what at line $line column $column" }
+}
+
+priv fn Reader.space(mut r: Reader, src: [u8]) {
+    while r.at < src.len() && (src[r.at] == ' ' || src[r.at] == '\n' || src[r.at] == '\t' || src[r.at] == '\r') { r.at += 1 }
+}
+
+priv fn Reader.value(mut r: Reader, src: [u8]) -> Value fails { Fail } {
+    r.space(src)
+    if r.at >= src.len() { fail stopped(src, "EOF while parsing a value", r.at) }
+    let c = src[r.at]
+    if c == '{' { return r.object(src)? }
+    if c == '[' { return r.list(src)? }
+    if c == '"' {
+        r.at += 1
+        return .Str(r.text(src)?)
+    }
+    if c == '-' || (c >= '0' && c <= '9') { return r.number(src)? }
+    if c == 't' { return r.word(src, "true", .Bool(true))? }
+    if c == 'f' { return r.word(src, "false", .Bool(false))? }
+    if c == 'n' { return r.word(src, "null", .Null)? }
+    fail stopped(src, "expected value", r.at + 1)
+}
+
+priv fn Reader.word(mut r: Reader, src: [u8], word: str, move v: Value) -> Value fails { Fail } {
+    for i in 0..word.len() {
+        if r.at >= src.len() { fail stopped(src, "EOF while parsing a value", r.at) }
+        r.at += 1
+        if src[r.at - 1] != word.byte(i) { fail stopped(src, "expected ident", r.at) }
+    }
+    v
+}
+
+priv fn Reader.enter(mut r: Reader, src: [u8]) fails { Fail } {
+    r.depth -= 1
+    if r.depth == 0 { fail stopped(src, "recursion limit exceeded", r.at + 1) }
+    r.at += 1
+}
+
+priv fn Reader.list(mut r: Reader, src: [u8]) -> Value fails { Fail } {
+    r.enter(src)?
+    let items: Vec<Value> = []
+    loop {
+        r.space(src)
+        if r.at >= src.len() { fail stopped(src, "EOF while parsing a list", r.at) }
+        if src[r.at] == ']' { break }
+        if !items.is_empty() {
+            if src[r.at] != ',' { fail stopped(src, "expected `,` or `]`", r.at + 1) }
+            r.at += 1
+            r.space(src)
+            if r.at < src.len() && src[r.at] == ']' { fail stopped(src, "trailing comma", r.at + 1) }
+        }
+        items.push(r.value(src)?)
+    }
+    r.at += 1
+    r.depth += 1
+    .List(move items)
+}
+
+priv fn Reader.object(mut r: Reader, src: [u8]) -> Value fails { Fail } {
+    r.enter(src)?
+    let f = Fields {}
+    // Members of a very wide object are indexed so repeated keys stay cheap to find.
+    let seen: Map<str, u64> = Map.new()
+    let first = true
+    loop {
+        r.space(src)
+        if r.at >= src.len() { fail stopped(src, "EOF while parsing an object", r.at) }
+        if src[r.at] == '}' { break }
+        if !first {
+            if src[r.at] != ',' { fail stopped(src, "expected `,` or `}`", r.at + 1) }
+            r.at += 1
+            r.space(src)
+            if r.at >= src.len() { fail stopped(src, "EOF while parsing a value", r.at) }
+            if src[r.at] == '}' { fail stopped(src, "trailing comma", r.at + 1) }
+        }
+        first = false
+        if src[r.at] != '"' { fail stopped(src, "key must be a string", r.at + 1) }
+        r.at += 1
+        let key = r.text(src)?
+        r.space(src)
+        if r.at >= src.len() { fail stopped(src, "EOF while parsing an object", r.at) }
+        if src[r.at] != ':' { fail stopped(src, "expected `:`", r.at + 1) }
+        r.at += 1
+        let item = r.value(src)?
+        if f.len() < 16 { f.set(key, move item) } else { f.set_indexed(mut seen, move key, move item) }
+    }
+    r.at += 1
+    r.depth += 1
+    .Object(move f)
+}
+
+priv fn Fields.set_indexed(mut f: Fields, mut seen: Map<str, u64>, move key: str, move v: Value) {
+    if seen.len() == 0 {
+        for i in 0..f.keys.len() { seen.insert(f.keys[i].clone(), i) }
+    }
+    let at = seen.get(key) ?? f.keys.len()
+    if at < f.keys.len() {
+        f.items[at] = v
+        return
+    }
+    seen.insert(key.clone(), at)
+    f.keys.push(move key)
+    f.items.push(move v)
+}
+
+priv fn Reader.digits(mut r: Reader, src: [u8]) -> u64 {
+    let start = r.at
+    while r.at < src.len() && src[r.at] >= '0' && src[r.at] <= '9' { r.at += 1 }
+    r.at - start
+}
+
+priv fn Reader.number(mut r: Reader, src: [u8]) -> Value fails { Fail } {
+    let start = r.at
+    let negative = src[r.at] == '-'
+    if negative { r.at += 1 }
+    let zero = r.at < src.len() && src[r.at] == '0'
+    let whole = r.digits(src)
+    if whole == 0 { fail stopped(src, if r.at >= src.len() { "EOF while parsing a value" } else { "invalid number" }, r.at + 1) }
+    if zero && whole > 1 { fail stopped(src, "invalid number", start + (if negative { 1u64 } else { 0u64 }) + 2) }
+    let plain = true
+    if r.at < src.len() && src[r.at] == '.' {
+        plain = false
+        r.at += 1
+        if r.digits(src) == 0 { fail stopped(src, if r.at >= src.len() { "EOF while parsing a value" } else { "invalid number" }, r.at + 1) }
+    }
+    if r.at < src.len() && (src[r.at] == 'e' || src[r.at] == 'E') {
+        plain = false
+        r.at += 1
+        if r.at < src.len() && (src[r.at] == '+' || src[r.at] == '-') { r.at += 1 }
+        if r.digits(src) == 0 { fail stopped(src, if r.at >= src.len() { "EOF while parsing a value" } else { "invalid number" }, r.at + 1) }
+    }
+    let span = src[start..r.at]
+    if plain {
+        match whole_number(span, negative) { .Some(v) => return v, .None => () }
+    }
+    let x = std.num.parse_f64_bytes(span) ?? std.f64.INFINITY
+    if !x.is_finite() { fail stopped(src, "number out of range", r.at) }
+    .Float(x)
+}
+
+/// `-0` and anything past 64 bits stay floats.
+priv fn whole_number(span: [u8], negative: bool) -> Option<Value> {
+    let n: u64 = 0
+    for i in (if negative { 1u64 } else { 0u64 })..span.len() {
+        let d = (span[i] - '0').to_u64()
+        if n > (18_446_744_073_709_551_615 - d) / 10 { return .None }
+        n = n * 10 + d
+    }
+    if !negative { return .Some(.Uint(n)) }
+    if n == 0 || n > 9_223_372_036_854_775_808 { return .None }
+    if n == 9_223_372_036_854_775_808 { return .Some(.Int(-9_223_372_036_854_775_807 - 1)) }
+    .Some(.Int(-n.to_i64()))
+}
+
+/// Reads after the opening quote through the closing one.
+priv fn Reader.text(mut r: Reader, src: [u8]) -> str fails { Fail } {
+    let start = r.at
+    while r.at < src.len() && src[r.at] != '"' && src[r.at] != '\\' && src[r.at] >= ' ' { r.at += 1 }
+    if r.at < src.len() && src[r.at] == '"' {
+        r.at += 1
+        return utf8(src, src[start..r.at - 1], r.at)?
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(src[start..r.at])
+    loop {
+        if r.at >= src.len() { fail stopped(src, "EOF while parsing a string", r.at) }
+        let c = src[r.at]
+        r.at += 1
+        if c == '"' { break }
+        if c < ' ' { fail stopped(src, "control character (\\u0000-\\u001F) found while parsing a string", r.at) }
+        if c == '\\' { r.escape(src, mut out)? } else { out.push_byte(c) }
+    }
+    utf8(src, out.view_range(0, out.len()), r.at)?
+}
+
+priv fn utf8(src: [u8], raw: [u8], at: u64) -> str fails { Fail } {
+    if !raw.is_valid_utf8() { fail stopped(src, "invalid unicode code point", at) }
+    std.text.from_utf8_lossy(raw)
+}
+
+priv fn Reader.escape(mut r: Reader, src: [u8], mut out: std.bytes.Bytes) fails { Fail } {
+    if r.at >= src.len() { fail stopped(src, "EOF while parsing a string", r.at) }
+    let c = src[r.at]
+    r.at += 1
+    if c == '"' || c == '\\' || c == '/' { out.push_byte(c) }
+    else if c == 'b' { out.push_byte(8) }
+    else if c == 'f' { out.push_byte(12) }
+    else if c == 'n' { out.push_byte('\n') }
+    else if c == 'r' { out.push_byte('\r') }
+    else if c == 't' { out.push_byte('\t') }
+    else if c == 'u' { push_code_point(mut out, r.code_point(src)?) }
+    else { fail stopped(src, "invalid escape", r.at) }
+}
+
+priv fn Reader.hex4(mut r: Reader, src: [u8]) -> u32 fails { Fail } {
+    let n: u32 = 0
+    for _ in 0..4u64 {
+        if r.at >= src.len() { fail stopped(src, "EOF while parsing a string", r.at) }
+        let c = src[r.at]
+        r.at += 1
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+        if d == 255 { fail stopped(src, "invalid escape", r.at) }
+        n = n * 16 + d.to_u32()
+    }
+    n
+}
+
+priv fn Reader.code_point(mut r: Reader, src: [u8]) -> u32 fails { Fail } {
+    let n = r.hex4(src)?
+    if n >= 0xdc00 && n <= 0xdfff { fail stopped(src, "lone leading surrogate in hex escape", r.at) }
+    if n < 0xd800 || n > 0xdbff { return n }
+    if r.at + 1 >= src.len() || src[r.at] != '\\' || src[r.at + 1] != 'u' { fail stopped(src, "unexpected end of hex escape", r.at + 1) }
+    r.at += 2
+    let low = r.hex4(src)?
+    if low < 0xdc00 || low > 0xdfff { fail stopped(src, "lone leading surrogate in hex escape", r.at) }
+    0x10000 + (n - 0xd800) * 1024 + (low - 0xdc00)
+}
+
+priv fn push_code_point(mut out: std.bytes.Bytes, n: u32) {
+    if n < 0x80 { return out.push_byte(n.to_u8()) }
+    if n < 0x800 { out.push_byte((0xc0 | (n >> 6)).to_u8()) }
+    else {
+        if n < 0x10000 { out.push_byte((0xe0 | (n >> 12)).to_u8()) }
+        else {
+            out.push_byte((0xf0 | (n >> 18)).to_u8())
+            out.push_byte((0x80 | ((n >> 12) & 63)).to_u8())
+        }
+        out.push_byte((0x80 | ((n >> 6) & 63)).to_u8())
+    }
+    out.push_byte((0x80 | (n & 63)).to_u8())
+}

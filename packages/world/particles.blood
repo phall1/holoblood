@@ -1,0 +1,23 @@
+/// Particle clouds computed on the GPU: their rules and their persistent parameters.
+namespace world
+
+pub const MODES: [str; 5] = ["vortex", "attractor", "shell", "helix", "lattice"]
+
+pub fn is_computed(e: Entity) -> bool { e.kind == "particles" && e.data.is_true("compute") }
+
+/// The mode's number, `vortex` when unnamed or unknown.
+pub fn mode_of(v: Option<view val.Value>) -> u32 {
+    let .Some(m) = v else { return 0 }
+    let .Some(name) = m.as_str() else { return 0 }
+    for i in 0..MODES.len() { if MODES[i] == name { return i.to_u32() } }
+    0
+}
+
+pub fn validate_particles(e: Entity) fails { val.Fail } {
+    for key in ["mode", "morph_to"] {
+        if e.data.has(key) && !contains(MODES, e.data.str_of(key) ?? "") { fail val.Fail { message: "unknown particle $key" } }
+    }
+    if e.data.get("duration") is .Some(d) {
+        val.ensure((d.as_f64() ?? 0.0) >= 0.001, "duration must be at least 0.001 seconds")?
+    }
+}

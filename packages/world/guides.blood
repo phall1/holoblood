@@ -1,0 +1,42 @@
+/// Help text served by `holo guide` and `holo describe`.
+namespace world
+
+pub const STYLE_GUIDE: str = r##"Use {"op":"style","input":{"preset":"paper","accent":"#a34019","marker_scale":1.2}}
+or world.style({preset:"graphite"}). A preset resets the palette; omit it to patch.
+Colors are sRGB #rrggbb. background, accent (selection), ink (uncolored marks),
+marker_scale [0.25,4], bloom [0,1], graticule and motion (decorative flows)
+are optional. Default graphite has no bloom, stars, scan effects or pulsing points.
+Motion never changes the timeline or recorded samples. data.symbol on a node or
+track selects circle, square, diamond or triangle. Mesh data.opacity [0,1]
+and data.wireframe control surface presentation. Explicit entity colors win."##
+
+pub const MOTION_GUIDE: str = r##"Motion (seconds, sampled at world.time)
+world.put("pulse", {kind:"node", data:{keyframes:[
+  {time:0, position:[-1,0,0], size:3, color:"#20ddff", ease:"smooth"},
+  {time:2, position:[1,0,0], size:9, color:"#ff8030"}
+]}});
+world.put("shot", {kind:"panel", hidden:true, data:{camera_keyframes:[
+  {time:0, yaw:0, pitch:0.2, distance:4, target:[0,0,0]},
+  {time:2, yaw:1, distance:3}
+]}});
+world.timeline({time:0, speed:1}); // pause: speed 0; reverse: speed -1
+Use strictly increasing times. Each property holds its first and last value
+outside its own keys. Omitted properties keep their base values if never keyed.
+Outgoing ease: linear (default), smooth (smoothstep), in/out (quadratic), step.
+Colors interpolate in #rrggbb channels. Camera angles are unwrapped radians.
+Only one panel can direct the camera; hidden panels still direct it.
+Mesh/path keys can include points with the same vertex order and count as
+data.points. Remove the track field to restore the underlying values.
+"##
+
+pub const PARTICLE_GUIDE: str = r##"GPU particles in atlas view:
+world.put("swirl", {kind:"particles", size:1, color:"#54eaff",
+  data:{compute:true, mode:"vortex", count:32768, speed:1, seed:7, pixels:1.5}});
+Modes: vortex (default), attractor (looping figure eight), shell, helix, lattice.
+Set morph_to to another mode with start and duration in seconds; pingpong:true
+reverses at each endpoint. Persistent particle IDs follow the transition.
+Size is world scale;
+pixels is triangle radius (0.5..6). Speed is radians/sec (-100..100); zero freezes.
+Seek with world.timeline({time:2,speed:1}). Seed defaults to an entity ID hash.
+Up to 64 clouds and 131072 particles total, selected first then ID order; count defaults to 8192.
+Only the cloud anchor is pickable. See demo/vortex.js."##

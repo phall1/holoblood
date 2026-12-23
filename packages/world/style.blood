@@ -1,0 +1,120 @@
+/// Display choices, kept apart from observations and entity colors. Colors are linear RGB.
+namespace world
+
+@derive(Copy, Eq)
+pub struct Style {
+    paper: bool = false
+    background: [f32; 3] = GRAPHITE
+    accent: [f32; 3] = ORANGE
+    ink: [f32; 3] = SAGE
+    bloom: f32 = 0.0
+    marker_scale: f32 = 1.0
+    graticule: bool = false
+    motion: bool = false
+}
+
+const GRAPHITE: [f32; 3] = linear(0x181a1d)
+const ORANGE: [f32; 3] = linear(0xff9955)
+const SAGE: [f32; 3] = linear(0xb5d9c2)
+const KEYS: [str; 8] = ["paper", "background", "accent", "ink", "bloom", "marker_scale", "graticule", "motion"]
+
+pub fn Style.is_default(s: Style) -> bool { s == Style {} }
+
+/// sRGB `0xrrggbb` to linear channels.
+pub fn linear(hex: u32) -> [f32; 3] { [channel(hex >> 16), channel(hex >> 8), channel(hex)] }
+
+priv fn channel(v: u32) -> f32 {
+    let x: f32 = (v & 255).to_f32() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+}
+
+/// `#rrggbb` as a number. Exactly six hex digits.
+pub fn hex_color(text: str) -> Option<u32> {
+    if text.len() != 7 || text.byte(0) != '#' { return .None }
+    let n: u32 = 0
+    for i in 1..7u64 {
+        let c = text.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+        if d == 255 { return .None }
+        n = n * 16 + d.to_u32()
+    }
+    .Some(n)
+}
+
+const DIGITS: str = "0123456789abcdef"
+
+/// `0xrrggbb` as `#rrggbb`.
+pub fn hex_text(n: u32) -> str {
+    let out = "#"
+    for i in 0..6u32 { out.push_byte(DIGITS.byte(((n >> (20 - i * 4)) & 15).to_u64())) }
+    out
+}
+
+/// Linear channels as `#rrggbb`.
+pub fn srgb_text(c: [f32; 3]) -> str {
+    let n: u32 = 0
+    for i in 0..3u64 {
+        let x = c[i]
+        let v: f32 = if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 }
+        n = (n << 8) | (v * 255.0).round().to_u8().to_u32()
+    }
+    hex_text(n)
+}
+
+pub fn Style.to_value(s: Style, w: Width = .Wide) -> val.Value {
+    val.object([
+        ("paper", .Bool(s.paper)), ("background", val.str(srgb_text(s.background))), ("accent", val.str(srgb_text(s.accent))),
+        ("ink", val.str(srgb_text(s.ink))), ("bloom", single(s.bloom, w)), ("marker_scale", single(s.marker_scale, w)),
+        ("graticule", .Bool(s.graticule)), ("motion", .Bool(s.motion)),
+    ])
+}
+
+priv fn read_color(f: val.Fields, key: str, fallback: [f32; 3]) -> [f32; 3] fails { val.Fail } {
+    if f.get(key).is_none() { return fallback }
+    match hex_color(read_str(f, key, "")?) { .Some(n) => linear(n), .None => fail val.Fail { message: "expected #rrggbb" } }
+}
+
+pub fn Style.from_value(v: val.Value, base: Style = Style {}) -> Style fails { val.Fail } {
+    let f = read_fields(v, "struct Style", KEYS)?
+    Style {
+        paper: read_bool(f, "paper", base.paper)?
+        background: read_color(f, "background", base.background)?
+        accent: read_color(f, "accent", base.accent)?
+        ink: read_color(f, "ink", base.ink)?
+        bloom: read_f32(f, "bloom", base.bloom)?
+        marker_scale: read_f32(f, "marker_scale", base.marker_scale)?
+        graticule: read_bool(f, "graticule", base.graticule)?
+        motion: read_bool(f, "motion", base.motion)?
+    }
+}
+
+pub fn Style.validate(s: Style) fails { val.Fail } {
+    val.ensure(s.marker_scale >= 0.25 && s.marker_scale <= 4.0, "invalid marker_scale")?
+    val.ensure(s.bloom >= 0.0 && s.bloom <= 1.0, "invalid bloom")?
+    for c in [s.ink, s.background, s.accent] {
+        for i in 0..3u64 { val.ensure(c[i] >= 0.0 && c[i] <= 1.0, "invalid color channel")? }
+    }
+}
+
+priv fn preset(name: str) -> Style fails { val.Fail } {
+    if name == "graphite" { return Style {} }
+    if name == "paper" {
+        return Style { paper: true, background: linear(0xf6f4ee), accent: linear(0xb54416), ink: linear(0x205e51), ..Style {} }
+    }
+    fail val.Fail { message: "unknown style preset $name" }
+}
+
+/// Patches the style. A `preset` resets the palette first. Returns the new style.
+pub fn World.apply_style(mut w: World, move request: val.Value) -> val.Value fails { val.Fail } {
+    val.ensure(request.is_object(), "expected style object")?
+    let base = match request.remove("preset") {
+        .Some(p) => match p { .Str(name) => preset(name)?, _ => fail val.Fail { message: "expected style preset name" } }
+        .None => w.style
+    }
+    // Colors round trip through their text, as every stored style does.
+    let rounded = Style.from_value(base.to_value())?
+    let style = Style.from_value(request, rounded)?
+    style.validate()?
+    w.style = style
+    style.to_value()
+}

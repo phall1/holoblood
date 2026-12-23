@@ -1,0 +1,6 @@
+/// `world`: what a session holds, its rules, and how it moves. Pure: no files, no clock, no GPU.
+Package {
+    name: "world"
+    deps: [Dep { name: "val" }]
+    caps: []
+}

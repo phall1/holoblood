@@ -1,0 +1,96 @@
+/// Where an entity is at the world's time, and whether it can be shown at all.
+namespace scene
+
+/// A finite `f32` read from a JSON number.
+pub fn number(v: val.Value) -> Option<f32> {
+    match v.as_f64() {
+        .Some(x) => {
+            let n = x.to_f32()
+            if n.is_finite() { .Some(n) } else { .None }
+        }
+        .None => .None
+    }
+}
+
+/// `data[key]` as a finite `f32`.
+pub fn number_of(v: val.Value, key: str) -> Option<f32> { match v.get(key) { .Some(x) => number(x), .None => .None } }
+
+/// Three numbers of a row starting at `i`.
+pub fn xyz(row: val.Value, i: u64) -> Option<math.Vec3> {
+    let p: [f32; 3] = [0.0, 0.0, 0.0]
+    for k in 0..3u64 {
+        match row.at(i + k) {
+            .Some(v) => match number(v) { .Some(n) => { p[k] = n }, .None => return .None }
+            .None => return .None
+        }
+    }
+    .Some(math.Vec3.new(p[0], p[1], p[2]))
+}
+
+pub fn vec3(p: [f32; 3]) -> math.Vec3 { math.Vec3.new(p[0], p[1], p[2]) }
+
+/// How many leading samples start at or before `time`.
+priv fn samples_before(samples: Vec<val.Value>, time: f64) -> u64 {
+    let (low, high): (u64, u64) = (0, samples.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        let t = match samples[mid].at(0) { .Some(v) => v.as_f64() ?? std.f64.INFINITY, .None => std.f64.INFINITY }
+        if t <= time { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn sample_time(s: val.Value) -> Option<f64> { match s.at(0) { .Some(v) => v.as_f64(), .None => .None } }
+
+/// A track's local position at `time`. Observed and stepped tracks have none before their first fix.
+pub fn track_at(e: world.Entity, time: f64) -> Option<math.Vec3> {
+    let .Some(samples) = e.data.list_of("samples") else { return .None }
+    let i = samples_before(samples, time)
+    let step = (e.data.str_of("interpolation") ?? "") == "step"
+    if samples.is_empty() || (i == 0 && (e.status == "observed" || step)) { return .None }
+    let at = if i == 0 { 0u64 } else { i - 1 }
+    let .Some(t) = sample_time(samples[at]) else { return .None }
+    let .Some(start) = xyz(samples[at], 1) else { return .None }
+    if step || t == time || i >= samples.len() { return .Some(start) }
+    let .Some(next) = sample_time(samples[i]) else { return .None }
+    if next - t <= 0.0 { return .Some(start) }
+    let .Some(end) = xyz(samples[i], 1) else { return .None }
+    let part = ((time - t) / (next - t)).max(0.0).min(1.0).to_f32()
+    .Some(start.lerp(end, part))
+}
+
+/// False for observations marked missing and for surfaces without a full measured grid.
+pub fn available(e: world.Entity) -> bool {
+    if e.data.is_true("missing") { return false }
+    if e.data.get("properties") is .Some(p) { if p.is_true("missing") { return false } }
+    // Missing measurements must never become a zero or a synthetic wave.
+    e.kind != "surface" || measured_surface(e)
+}
+
+priv fn measured_surface(e: world.Entity) -> bool {
+    if !e.data.has("values") { return e.status != "observed" }
+    let .Some(rows) = e.data.list_of("values") else { return false }
+    if rows.len() < 2 { return false }
+    let cols = match rows[0].as_list() { .Some(r) => r.len(), .None => 0 }
+    if cols < 2 { return false }
+    for i in 0..rows.len() {
+        let .Some(row) = rows[i].as_list() else { return false }
+        if row.len() != cols { return false }
+        for k in 0..cols { if number(row[k]).is_none() { return false } }
+    }
+    true
+}
+
+/// Physical coordinates at the cursor, independent of camera, visibility and graph layout.
+pub fn observed_position(w: world.World, e: world.Entity) -> Option<[f32; 3]> {
+    if e.data.is_true("graph_only") || !available(e) { return .None }
+    let p = vec3(e.position)
+    if e.kind == "track" {
+        let .Some(offset) = track_at(e, w.time) else { return .None }
+        p = p.add(offset)
+    }
+    if p.is_finite() { .Some([p.x, p.y, p.z]) } else { .None }
+}
+
+/// `observed_position`, or the stored position when there is no fix.
+pub fn position(e: world.Entity, w: world.World) -> [f32; 3] { observed_position(w, e) ?? e.position }

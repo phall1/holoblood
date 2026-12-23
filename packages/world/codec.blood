@@ -1,0 +1,223 @@
+/// The world document as JSON. `stored` keeps `f32` values as short `f32` text, the way session
+/// files are written; reports widen them, the way the Rust build's `json!` values print.
+namespace world
+
+@derive(Copy, Eq)
+pub enum Width { Stored, Wide }
+
+priv fn single(x: f32, w: Width) -> val.Value {
+    if w == .Wide { val.wide(x) } else if x.is_finite() { .Single(x) } else { .Null }
+}
+
+priv fn triple(p: [f32; 3], w: Width) -> val.Value { .List([single(p[0], w), single(p[1], w), single(p[2], w)]) }
+
+pub fn Camera.to_value(c: Camera, w: Width = .Wide) -> val.Value {
+    val.object([("yaw", single(c.yaw, w)), ("pitch", single(c.pitch, w)), ("distance", single(c.distance, w)), ("target", triple(c.target, w))])
+}
+
+pub fn Entity.to_value(e: Entity, w: Width = .Wide) -> val.Value {
+    val.object([
+        ("kind", val.str(e.kind)), ("label", val.str(e.label)), ("position", triple(e.position, w)), ("color", val.str(e.color)),
+        ("size", single(e.size, w)), ("links", val.strs(e.links)), ("source", val.str(e.source)),
+        ("confidence", match e.confidence { .Some(c) => single(c, w), .None => .Null }), ("observed_at", val.opt_num(e.observed_at)),
+        ("status", val.str(e.status)), ("hidden", .Bool(e.hidden)), ("data", e.data.clone()),
+    ])
+}
+
+pub fn Entities.to_value(e: Entities, w: Width = .Wide) -> val.Value {
+    let f = val.Fields {}
+    for i in 0..e.len() { f.push(e.ids[i], e.items[i].to_value(w)) }
+    .Object(move f)
+}
+
+pub fn World.to_value(world: World, w: Width = .Wide) -> val.Value {
+    let f = val.Fields {}
+    if !world.style.is_default() { f.push("style", world.style.to_value(w)) }
+    if world.density is .Some(d) { f.push("density", d.to_value()) }
+    f.push("revision", .Uint(world.revision))
+    f.push("entities", world.entities.to_value(w))
+    f.push("camera", world.camera.to_value(w))
+    f.push("time", val.num(world.time))
+    f.push("speed", val.num(world.speed))
+    f.push("selected", val.opt_str(world.selected))
+    f.push("view", val.str(world.view))
+    .Object(move f)
+}
+
+// Decoding. Missing members take their defaults and unknown ones are refused.
+
+priv fn known(f: val.Fields, names: [str]) fails { val.Fail } {
+    for key in f.keys {
+        if !contains(names, key) { fail unknown_field(key, names) }
+    }
+}
+
+priv fn contains(names: [str], want: str) -> bool {
+    for n in names { if n == want { return true } }
+    false
+}
+
+/// serde's wording for a member it does not know.
+pub fn unknown_field(key: str, names: [str]) -> val.Fail {
+    let list: str = ""
+    for i in 0..names.len() {
+        if i > 0 { list.push(if names.len() == 2 { " or " } else { ", " }) }
+        list.push("`${names[i]}`")
+    }
+    val.Fail { message: if names.len() > 2 { "unknown field `$key`, expected one of $list" } else { "unknown field `$key`, expected $list" } }
+}
+
+/// serde's wording for a value of the wrong type.
+pub fn wrong_type(v: val.Value, expected: str) -> val.Fail {
+    let got = match v {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Uint(n) => "integer `$n`"
+        .Int(n) => "integer `$n`"
+        .Float(_) | .Single(_) => "floating point `${v.encode()}`"
+        .Str(s) => "string \"$s\""
+        .List(_) => "sequence"
+        .Object(_) => "map"
+    }
+    val.Fail { message: "invalid type: $got, expected $expected" }
+}
+
+pub fn read_fields(v: val.Value, what: str, names: [str]) -> val.Fields fails { val.Fail } {
+    match v {
+        .Object(f) => {
+            known(f, names)?
+            f.clone()
+        }
+        _ => fail wrong_type(v, what)
+    }
+}
+
+pub fn read_str(f: val.Fields, key: str, fallback: str) -> str fails { val.Fail } {
+    match f.get(key) {
+        .Some(v) => match v { .Str(s) => s.clone(), _ => fail wrong_type(v, "a string") }
+        .None => fallback.clone()
+    }
+}
+
+pub fn read_f64(f: val.Fields, key: str, fallback: f64) -> f64 fails { val.Fail } {
+    match f.get(key) {
+        .Some(v) => match v.as_f64() { .Some(x) => x, .None => fail wrong_type(v, "f64") }
+        .None => fallback
+    }
+}
+
+pub fn read_f32(f: val.Fields, key: str, fallback: f32) -> f32 fails { val.Fail } {
+    match f.get(key) {
+        .Some(v) => match v.as_f64() { .Some(x) => x.to_f32(), .None => fail wrong_type(v, "f32") }
+        .None => fallback
+    }
+}
+
+pub fn read_bool(f: val.Fields, key: str, fallback: bool) -> bool fails { val.Fail } {
+    match f.get(key) {
+        .Some(v) => match v.as_bool() { .Some(b) => b, .None => fail wrong_type(v, "a boolean") }
+        .None => fallback
+    }
+}
+
+pub fn read_u64(f: val.Fields, key: str, fallback: u64) -> u64 fails { val.Fail } {
+    match f.get(key) {
+        .Some(v) => match v.as_u64() { .Some(n) => n, .None => fail wrong_type(v, "u64") }
+        .None => fallback
+    }
+}
+
+/// Exactly three numbers.
+pub fn triple_of(v: val.Value) -> [f32; 3] fails { val.Fail } {
+    match v {
+        .List(items) => {
+            if items.len() != 3 { fail val.Fail { message: "invalid length ${items.len()}, expected an array of length 3" } }
+            let out: [f32; 3] = [0.0, 0.0, 0.0]
+            for i in 0..3u64 {
+                match items[i].as_f64() { .Some(x) => { out[i] = x.to_f32() }, .None => fail wrong_type(items[i], "f32") }
+            }
+            out
+        }
+        _ => fail wrong_type(v, "an array of length 3")
+    }
+}
+
+pub fn read_triple(f: val.Fields, key: str, fallback: [f32; 3]) -> [f32; 3] fails { val.Fail } {
+    match f.get(key) { .Some(v) => triple_of(v)?, .None => fallback }
+}
+
+pub fn read_strs(f: val.Fields, key: str) -> Vec<str> fails { val.Fail } {
+    match f.get(key) {
+        .Some(v) => match v {
+            .List(items) => {
+                let out: Vec<str> = []
+                for x in items { match x { .Str(s) => out.push(s.clone()), _ => fail wrong_type(x, "a string") } }
+                out
+            }
+            _ => fail wrong_type(v, "a sequence")
+        }
+        .None => []
+    }
+}
+
+const CAMERA_KEYS: [str; 4] = ["yaw", "pitch", "distance", "target"]
+const ENTITY_KEYS: [str; 12] = ["kind", "label", "position", "color", "size", "links", "source", "confidence", "observed_at", "status", "hidden", "data"]
+const WORLD_KEYS: [str; 9] = ["style", "density", "revision", "entities", "camera", "time", "speed", "selected", "view"]
+
+/// `base` supplies members `v` leaves out, so a patch reads the same way as a document.
+pub fn Camera.from_value(v: val.Value, base: Camera = Camera {}) -> Camera fails { val.Fail } {
+    let f = read_fields(v, "struct Camera", CAMERA_KEYS)?
+    Camera {
+        yaw: read_f32(f, "yaw", base.yaw)?
+        pitch: read_f32(f, "pitch", base.pitch)?
+        distance: read_f32(f, "distance", base.distance)?
+        target: read_triple(f, "target", base.target)?
+    }
+}
+
+pub fn Entity.from_value(v: val.Value) -> Entity fails { val.Fail } {
+    let f = read_fields(v, "struct Entity", ENTITY_KEYS)?
+    Entity {
+        kind: read_str(f, "kind", "")?
+        label: read_str(f, "label", "")?
+        position: read_triple(f, "position", [0.0, 0.0, 0.0])?
+        color: read_str(f, "color", "")?
+        size: read_f32(f, "size", 0.0)?
+        links: read_strs(f, "links")?
+        source: read_str(f, "source", "")?
+        confidence: if missing(f, "confidence") { .None } else { .Some(read_f32(f, "confidence", 0.0)?) }
+        observed_at: if missing(f, "observed_at") { .None } else { .Some(read_f64(f, "observed_at", 0.0)?) }
+        status: read_str(f, "status", "")?
+        hidden: read_bool(f, "hidden", false)?
+        data: match f.get("data") { .Some(d) => d.to_owned(), .None => .Null }
+    }
+}
+
+priv fn missing(f: val.Fields, key: str) -> bool { match f.get(key) { .Some(v) => v.is_null(), .None => true } }
+
+pub fn World.from_value(v: val.Value) -> World fails { val.Fail } {
+    let f = read_fields(v, "struct World", WORLD_KEYS)?
+    let entities = Entities {}
+    match f.get("entities") {
+        .Some(e) => match e {
+            .Object(members) => {
+                let items: Vec<Entity> = []
+                for i in 0..members.len() { items.push(Entity.from_value(members.items[i])?) }
+                entities.extend(members.keys.clone(), move items)
+            }
+            _ => fail wrong_type(e, "a map")
+        }
+        .None => ()
+    }
+    World {
+        style: match f.get("style") { .Some(s) => Style.from_value(s)?, .None => Style {} }
+        density: if missing(f, "density") { .None } else { match f.get("density") { .Some(d) => .Some(Density.from_value(d)?), .None => .None } }
+        revision: read_u64(f, "revision", 0)?
+        entities: move entities
+        camera: match f.get("camera") { .Some(c) => Camera.from_value(c)?, .None => Camera {} }
+        time: read_f64(f, "time", 0.0)?
+        speed: read_f64(f, "speed", 0.0)?
+        selected: if missing(f, "selected") { .None } else { .Some(read_str(f, "selected", "")?) }
+        view: read_str(f, "view", "")?
+    }
+}

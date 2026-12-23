@@ -1,0 +1,151 @@
+/// The world document: entities by ID, a camera, a timeline and a view.
+namespace world
+
+pub const KINDS: [str; 10] = ["globe", "node", "ring", "particles", "surface", "path", "mesh", "panel", "track", "grid"]
+pub const STATUSES: [str; 5] = ["", "observed", "simulated", "inferred", "predicted"]
+pub const VIEWS: [str; 4] = ["", "atlas", "graph", "field"]
+pub const MAX_ENTITIES: u64 = 100_000
+
+pub struct World {
+    style: Style = Style {}
+    density: Option<Density> = .None
+    revision: u64 = 0
+    entities: Entities = Entities {}
+    camera: Camera = Camera {}
+    time: f64 = 0.0
+    speed: f64 = 0.0
+    selected: Option<str> = .None
+    view: str = ""
+}
+
+@derive(Copy, Eq)
+pub struct Camera { yaw: f32 = 0.0, pitch: f32 = 0.18, distance: f32 = 4.0, target: [f32; 3] = [0.0, 0.0, 0.0] }
+
+pub struct Entity {
+    kind: str = ""
+    label: str = ""
+    position: [f32; 3] = [0.0, 0.0, 0.0]
+    color: str = ""
+    size: f32 = 0.0
+    links: Vec<str> = []
+    source: str = ""
+    confidence: Option<f32> = .None
+    observed_at: Option<f64> = .None
+    status: str = ""
+    hidden: bool = false
+    data: val.Value = .Null
+}
+
+/// Entities sorted by ID: `ids[i]` names `items[i]`. Walk it by index, find by binary search.
+pub struct Entities { ids: Vec<str> = [], items: Vec<Entity> = [] }
+
+pub fn Entities.len(e: Entities) -> u64 { e.ids.len() }
+pub fn Entities.is_empty(e: Entities) -> bool { e.ids.is_empty() }
+
+/// The first slot whose ID is not below `id`.
+priv fn Entities.slot(e: Entities, id: str) -> u64 {
+    let (low, high): (u64, u64) = (0, e.ids.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if e.ids[mid] < id { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+pub fn Entities.find(e: Entities, id: str) -> Option<u64> {
+    let i = e.slot(id)
+    if i < e.ids.len() && e.ids[i] == id { .Some(i) } else { .None }
+}
+
+pub fn Entities.has(e: Entities, id: str) -> bool { e.find(id).is_some() }
+
+pub fn Entities.get(e: Entities, id: str) -> Option<view Entity> {
+    let i = e.slot(id)
+    if i < e.ids.len() && e.ids[i] == id { .Some(e.items[i]) } else { .None }
+}
+
+/// Inserts or replaces. Adding many at once is cheaper with `Entities.extend`.
+pub fn Entities.put(mut e: Entities, id: str, move item: Entity) {
+    let i = e.slot(id)
+    if i < e.ids.len() && e.ids[i] == id {
+        e.items[i] = item
+        return
+    }
+    e.ids.insert(i, id.clone()) ?? ()
+    e.items.insert(i, move item) ?? ()
+}
+
+/// Adds many entities in any order; the last of a repeated ID wins.
+pub fn Entities.extend(mut e: Entities, move ids: Vec<str>, move items: Vec<Entity>) {
+    let sorted = true
+    for i in 0..ids.len() {
+        let after = if i > 0 { ids[i - 1] < ids[i] } else { e.ids.is_empty() || e.ids[e.ids.len() - 1] < ids[0] }
+        if !after { sorted = false }
+    }
+    if sorted {
+        for id in move ids { e.ids.push(move id) }
+        for item in move items { e.items.push(move item) }
+        return
+    }
+    let order: std.BTreeMap<str, Entity> = std.BTreeMap.new()
+    let (old_ids, old) = (std.mem.replace(mut e.ids, []), std.mem.replace(mut e.items, []))
+    collect(mut order, move old_ids, move old)
+    collect(mut order, move ids, move items)
+    while order.pop_first() is .Some(entry) {
+        let (id, item) = move entry
+        e.ids.push(move id)
+        e.items.push(move item)
+    }
+}
+
+priv fn collect(mut order: std.BTreeMap<str, Entity>, move ids: Vec<str>, move items: Vec<Entity>) {
+    ids.reverse()
+    items.reverse()
+    while (try ids.pop()).ok() is .Some(id) {
+        match move (try items.pop()).ok() { .Some(item) => order.insert(move id, move item), .None => () }
+    }
+}
+
+pub fn Entities.remove(mut e: Entities, id: str) -> Option<Entity> {
+    match e.find(id) {
+        .Some(i) => {
+            let _ = e.ids.remove(i) ?? ""
+            (try e.items.remove(i)).ok()
+        }
+        .None => .None
+    }
+}
+
+/// The density layer, when this view shows it.
+pub fn World.shows_density(w: World) -> bool { w.density.is_some() && (w.view == "" || w.view == "atlas") }
+
+impl std.Eq for Entity {
+    fn eq(a: Entity, b: Entity) -> bool {
+        a.kind == b.kind && a.label == b.label && a.position == b.position && a.color == b.color && a.size == b.size
+            && a.links == b.links && a.source == b.source && a.confidence == b.confidence && a.observed_at == b.observed_at
+            && a.status == b.status && a.hidden == b.hidden && a.data == b.data
+    }
+}
+
+impl std.Eq for World {
+    fn eq(a: World, b: World) -> bool {
+        a.revision == b.revision && a.time == b.time && a.speed == b.speed && a.view == b.view && a.selected == b.selected
+            && a.camera == b.camera && a.style == b.style && same_density(a.density, b.density)
+            && a.entities.ids == b.entities.ids && same_items(a.entities.items, b.entities.items)
+    }
+}
+
+priv fn same_items(a: Vec<Entity>, b: Vec<Entity>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !(a[i] == b[i]) { return false }
+    }
+    true
+}
+
+priv fn same_density(a: Option<Density>, b: Option<Density>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false }
+        .None => b.is_none()
+    }
+}
