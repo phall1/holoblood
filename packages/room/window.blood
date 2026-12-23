@@ -51,9 +51,17 @@ priv fn refresh(mut s: Screen, mut e: Easel, mut sh: ui.Window, mut w: ui.Scene<
     w.invalidate()
 }
 
+/// The frame to present. An idle view is encoded again when a pane was `repainted`: a frame
+/// encoded before `bind_external` still names the texture that was bound then.
+priv fn encoded(kind: ui.engine.FrameKind, mut sh: ui.Window, w: ui.Scene<Action>, repainted: bool) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    if !repainted || !(kind is .Idle) { return kind }
+    sh.encode(w, .Paint)
+    .Paint
+}
+
 /// Steps and shows one frame if anything changed. `active` keeps the display's ticks coming.
-priv fn show(s: Screen, mut sh: ui.Window, mut w: ui.Scene<Action>, active: bool) needs { ui.WindowHost } {
-    let kind = w.step_host_with(s, mut sh, draw)
+priv fn show(s: Screen, mut sh: ui.Window, mut w: ui.Scene<Action>, active: bool, repainted: bool) needs { ui.WindowHost } {
+    let kind = encoded(w.step_host_with(s, mut sh, draw), mut sh, w, repainted)
     let _ = sh.present(mut w, kind, active || w.wants_frame())
 }
 
@@ -86,11 +94,11 @@ priv fn live(mut s: Screen, mut sh: ui.Window, updates: std.sync.Channel<Option<
     let (changed, size) = (true, w.vp())
     loop {
         if changed { refresh(mut s, mut easel, mut sh, mut w) }
-        show(s, mut sh, mut w, s.room.is_moving())
+        show(s, mut sh, mut w, s.room.is_moving(), changed)
         // A field that mounted with this frame has the keyboard only now.
         if s.follow_focus(w) {
             w.invalidate()
-            show(s, mut sh, mut w, s.room.is_moving())
+            show(s, mut sh, mut w, s.room.is_moving(), false)
         }
         let waiting = !w.hovered().is_none() && s.tip_at.is_none()
         let wait: u64 = if s.room.is_moving() || w.wants_frame() { 16 } else if waiting { 50 } else { REFRESH_MS }
@@ -163,6 +171,12 @@ pub fn run_linked(root: str, session: str) needs { gpu.Metal, real.Libm, std.sys
     open_live(root, session, true)?
 }
 
+/// Refuses to write over a picture that is already there.
+priv fn ensure_new(file: str) needs { std.sys.Fs } fails { val.Fail } {
+    let taken = try { std.sys.Fs.exists(file)? } catch { e => fail store.io_fail(e).within(file) }
+    val.ensure(!taken, "choose a new capture path")?
+}
+
 /// Draws `s` offscreen into a PNG, at the session's stored time.
 priv fn picture(mut s: Screen, file: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
     let sh = ui.Window.open(WIDTH, HEIGHT, "Holorune", .Dark, .Headless {})
@@ -173,18 +187,20 @@ priv fn picture(mut s: Screen, file: str) needs { gpu.Metal, real.Libm, std.sys.
     let w = ui.Scene.open<Action>(256, WIDTH, HEIGHT)
     refresh(mut s, mut easel, mut sh, mut w)
     val.ensure(!easel.failed, "cannot draw the scene")?
-    let kind = w.step_host_with(s, mut sh, draw)
+    let kind = encoded(w.step_host_with(s, mut sh, draw), mut sh, w, true)
     let _ = sh.present_offscreen(mut w, kind, false)
     val.ensure(sh.screenshot(file), "cannot write $file")?
 }
 
 /// Draws the same window without opening one, or watching later commits.
 pub fn capture(root: str, session: str, file: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    ensure_new(file)?
     let s = enter(root, session, false)?
     picture(mut s, file)?
 }
 
 pub fn capture_linked(root: str, session: str, file: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    ensure_new(file)?
     let s = enter(root, session, true)?
     picture(mut s, file)?
 }

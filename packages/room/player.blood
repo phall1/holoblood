@@ -131,7 +131,7 @@ priv fn play_in(mut p: Player, mut painter: gpu.Painter, mut sh: ui.Window) need
         if due { checked = now }
         paint_curve(mut p, mut painter, mut c, mut sh, (now - start).to_f64() / 1e9, due)?
         w.invalidate()
-        let kind = w.step_host_with(c, mut sh, draw_curve)
+        let kind = encoded(w.step_host_with(c, mut sh, draw_curve), mut sh, w, true)
         let _ = sh.present(mut w, kind, true)
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
         if !sh.poll_inputs_with(16, mut into, mut w, mut c, text, draw_curve, ignore) { return }
@@ -155,6 +155,7 @@ pub fn play(file: str, move inputs: engine.Table<f64>) needs { engine.Math, gpu.
 
 /// Draws the program's frame at `time` seconds offscreen, as the window shows it.
 pub fn capture_play(file: str, move inputs: engine.Table<f64>, time: f64, png: str) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    ensure_new(png)?
     let p = load_player(file, move inputs)?
     let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloRune · Play", .Dark, .Headless {})
     val.ensure(sh.is_open(), "cannot draw without a GPU")?
@@ -163,7 +164,7 @@ pub fn capture_play(file: str, move inputs: engine.Table<f64>, time: f64, png: s
     defer gpu.Painter.close(move painter)
     let (w, c) = (ui.Scene.open<Action>(16, PLAY_WIDTH, PLAY_HEIGHT), Curve {})
     paint_curve(mut p, mut painter, mut c, mut sh, time, false)?
-    let kind = w.step_host_with(c, mut sh, draw_curve)
+    let kind = encoded(w.step_host_with(c, mut sh, draw_curve), mut sh, w, true)
     let _ = sh.present_offscreen(mut w, kind, false)
     val.ensure(sh.screenshot(png), "cannot write $png")?
 }
