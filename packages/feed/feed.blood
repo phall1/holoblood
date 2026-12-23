@@ -243,15 +243,30 @@ priv fn group(input: val.Value) -> Batches fails { val.Fail } {
 
 priv fn telemetry(mut w: world.World, input: val.Value, defaults: Facts) -> u64 fails { val.Fail } {
     let b = group(input)?
+    // New tracks join at the end, all at once: each insertion into the sorted table moves what follows.
+    let (ids, fresh): (Vec<str>, Vec<world.Entity>) = ([], [])
     for entry in b.index.entries_cloned() {
         let (id, slot) = entry
         check_id(id)?
-        if !w.entities.has(id) { w.entities.put(id, world.Entity { kind: "track", data: val.object([("samples", val.list())]) }) }
-        let at = w.entities.find(id) ?? 0
-        if w.entities.items[at].kind != "track" { fail val.Fail { message: "$id is not a track" } }
-        try { merge(mut w.entities.items[at], b.rows[slot], defaults)? } catch { val.Fail { message } => fail val.Fail { message: "track $id: $message" } }
+        match w.entities.find(id) {
+            .Some(at) => {
+                if w.entities.items[at].kind != "track" { fail val.Fail { message: "$id is not a track" } }
+                merge_track(id, mut w.entities.items[at], b.rows[slot], defaults)?
+            }
+            .None => {
+                let track = world.Entity { kind: "track", data: val.object([("samples", val.list())]) }
+                merge_track(id, mut track, b.rows[slot], defaults)?
+                ids.push(id.clone())
+                fresh.push(move track)
+            }
+        }
     }
+    w.entities.extend(move ids, move fresh)
     b.count
+}
+
+priv fn merge_track(id: str, mut e: world.Entity, batch: Vec<Sample>, defaults: Facts) fails { val.Fail } {
+    try { merge(mut e, batch, defaults)? } catch { val.Fail { message } => fail val.Fail { message: "track $id: $message" } }
 }
 
 priv fn stored_rows(data: val.Value) -> Vec<[f64; 4]> fails { val.Fail } {

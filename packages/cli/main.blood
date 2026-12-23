@@ -10,8 +10,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
     try {
         provide { engine.Math.Host, Pictures, real.Libm, gpu.Metal } {
-            // The one command that spreads work over threads.
-            if args.command is .Demo { nodes, seed } {
+            if is_viewer(args.command) {
+                provide { std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost } { view(args)? }
+            } else if args.command is .Demo { nodes, seed } {
                 provide { std.tasks.PoolTasks } { emit(demo(store.Store.new(args.root.text), args.session, nodes, seed)?)? }
             } else {
                 run(args)?
@@ -43,9 +44,6 @@ priv fn run(args: Args) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.
         .Live => artifact.live()?
         .Observe { .. } => emit(observe(args.command)?)?
         .Baku { source, stream } => if stream { baku.stream(s, name, source)? } else { emit(import_baku(s, name, source)?)? }
-        .Show { linked } => show(args.root.text, name, linked)?
-        .Play { file, inputs } => play(file.text, inputs)?
-        .Capture { file, linked } => capture(args.root.text, name, file.text, linked)?
         .Mcp => mcp.serve(s, name)?
         .Stream => stream(s, name)?
         .Watch { once } => watch(s, name, once)?

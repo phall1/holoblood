@@ -92,3 +92,8 @@ test "vast exponents stop at the digit that passes 32 bits" {
     assert message == "number out of range at line 1 column 15"
     assert parse("[0e99999999999,1e-99999999999,-0.0e2147483648]")?.encode() == "[0.0,0.0,-0.0]"
 }
+
+test "trimming knows every Unicode space" {
+    assert trimmed("\u{a0}\u{2003} 1.5\u{b}\n") == "1.5" && trimmed("a é") == "a é" && trimmed(" é ") == "é"
+    assert trimmed("") == "" && trimmed(" \u{a0}") == ""
+}

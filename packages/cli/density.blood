@@ -39,8 +39,8 @@ priv fn count_csv(mut counts: Vec<u32>) needs { input.Feed } fails { val.Fail } 
         if raw.is_empty() { return }
         let row = input.utf8(raw)?
         val.ensure(raw.len() <= LINE_LIMIT, "line $line too long")?
-        let pair = try { row.trim().split_once(",")? } catch { _ => fail val.Fail { message: "expected lon,lat at line $line" } }
-        let (lon, lat) = (degrees(pair.before.trim())?, degrees(pair.after.trim())?)
+        let pair = try { val.trimmed(row).split_once(",")? } catch { _ => fail val.Fail { message: "expected lon,lat at line $line" } }
+        let (lon, lat) = (degrees(val.trimmed(pair.before))?, degrees(val.trimmed(pair.after))?)
         try { world.count_point(mut counts, lon, lat)? } catch { e => fail e.within("line $line") }
     }
 }

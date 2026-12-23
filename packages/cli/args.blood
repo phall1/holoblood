@@ -192,7 +192,7 @@ impl cli.Value for Inputs {
     fn kind() -> cli.Kind { .One }
     fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
         let text = std.Vec.pop(mut texts) ?? ""
-        try { Inputs { values: artifact.parse_inputs(text)? } } catch { val.Fail { message } => fail cli.ValueError { text: text.clone(), detail: "invalid --inputs: $message" } }
+        try { Inputs { values: artifact.parse_inputs(text)? } } catch { val.Fail { message } => fail cli.ValueError { text: text.clone(), detail: message.clone() } }
     }
     fn choices() -> Vec<str> { [] }
 }

@@ -116,6 +116,13 @@ test "synthetic points repeat, stay in bounds and are counted once" {
 
 priv fn said(text: str) -> str { try { let _ = triple_of(val.parse(text)?)?; "" } catch { val.Fail { message } => message } }
 
+test "a density seed past 32 bits is refused" {
+    let d = Density { grid: Grid.new(count_range(0, 1, 7, land_cells()))?, source: "s", status: "simulated", seed: .Some(4_294_967_295) }.to_value()
+    assert Density.from_value(d)?.seed == .Some(4_294_967_295)
+    d.set("seed", .Uint(4_294_967_296))
+    assert (try Density.from_value(d)).is_err()
+}
+
 test "requests are refused in serde's words" {
     assert said("[1,2,3,4]") == "invalid length 4, expected fewer elements in array"
     assert said("[1,2]") == "invalid length 2, expected an array of length 3"

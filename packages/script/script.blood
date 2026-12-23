@@ -82,7 +82,9 @@ priv fn evaluate(tx: std.sync.Shared<std.sync.Mutex<Transaction>>, code: str) ->
         if kind_name(done.error) == "InvalidDataValue" && done.error.message.starts_with("A function cannot cross") { return .Null }
         fail stopped(done.error, intro.len())
     }
-    val.parse(unshift(done.value_json, intro.len()))?
+    let result = val.parse(unshift(done.value_json, intro.len()))?
+    widen(mut result, FIRST_FLOAT_RESULT)
+    result
 }
 
 /// Hangs the host functions on the plain `world` object, on the program's own first line. Each
