@@ -1,0 +1,216 @@
+/// The viewer's window: header, panes, transport and evidence rail.
+namespace room
+
+/// What the window shows and what was asked of it since the last frame.
+pub struct Screen {
+    room: Room
+    face: Face = Face {}
+    todo: Vec<Action> = []
+    /// Room for the window's own buttons at the left of the header.
+    inset: f32 = 0.0
+    /// The texture of each pane, once there is one.
+    pictures: [ui.ImageId; 2] = [ui.ImageId.none(), ui.ImageId.none()]
+    /// The search field has the keyboard, so letters are not shortcuts.
+    typing: bool = false
+    /// The rectangle of the control whose tip is due.
+    tip_at: Option<ui.Rect> = .None
+}
+
+priv fn search_id() -> ui.Id {
+    ui.key("window").child("page").child("body").child("rail").child("records").child("search").child("query")
+}
+
+/// Runs as each message arrives. The room changes later, in `Screen.settle`; only what the next key
+/// press depends on changes now.
+priv fn note(mut s: Screen, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    s.tip_at = .None
+    match msg {
+        .OpenSearch => {
+            s.face.chrome = true
+            s.face.inspector = true
+            s.typing = true
+            cmds.focus(search_id())
+        }
+        .Search(text) => s.face.search = text.clone()
+        .Leave => s.leave_search(mut cmds)
+        .Submit => if s.face.rows.len() > 0 { s.leave_search(mut cmds) }
+        _ => ()
+    }
+    s.todo.push(move msg)
+    cmds
+}
+
+priv fn Screen.leave_search(mut s: Screen, mut cmds: ui.Cmds<Action>) {
+    s.typing = false
+    cmds.focus(ui.NO_KEY)
+}
+
+/// Applies what was asked. True when anything was.
+pub fn Screen.settle(mut s: Screen) -> bool needs { std.sys.Clock, real.Libm } {
+    let todo = std.mem.replace(mut s.todo, [])
+    if todo.len() == 0 { return false }
+    for a in move todo { s.room.act(move a) }
+    true
+}
+
+/// Follows the keyboard into and out of the search field. True when it moved.
+pub fn Screen.follow_focus(mut s: Screen, w: ui.Scene<Action>) -> bool {
+    let typing = w.focused() == search_id()
+    let moved = typing != s.typing
+    s.typing = typing
+    moved
+}
+
+priv fn bind_keys(s: Screen, mut v: ui.View<Action>) {
+    let none = ui.Mods {}
+    if s.typing {
+        v.key(.Escape, none, .Leave)
+        v.key(.Enter, none, .Submit)
+        return
+    }
+    v.key(.Escape, none, .Escape)
+    v.key(.Left, none, .Step(-1.0))
+    v.key(.Right, none, .Step(1.0))
+    v.key(.Space, none, .Play)
+    v.key(.Char { ch: 'r' }, none, .Reset)
+    v.key(.Char { ch: 'l' }, none, .Linked)
+    v.key(.Char { ch: 'i' }, none, .Inspector)
+    v.key(.Char { ch: 'h' }, none, .Hide)
+    v.key(.Char { ch: 'f' }, none, .Focus)
+    v.key(.Char { ch: '/' }, none, .OpenSearch)
+}
+
+pub fn draw(s: Screen, mut v: ui.View<Action>) {
+    let f = s.face
+    let tip: str = ""
+    let base = paint(mut v, BASE)
+    v.stack("window", ui.Box { h: .Fill, style: base }) { mut v =>
+        bind_keys(s, mut v)
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            if f.chrome {
+                header(s, mut v, mut tip)
+                rule(mut v, "under-header")
+            }
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                v.col("work", ui.Box { h: .Fill }) { mut v =>
+                    panes(s, mut v)
+                    if f.chrome {
+                        rule(mut v, "over-footer")
+                        footer(f, mut v, mut tip)
+                    }
+                }
+                if f.chrome && f.inspector {
+                    divider(mut v, "over-rail")
+                    rail(f, mut v, mut tip)
+                }
+            }
+        }
+        if s.tip_at is .Some(at) { if !tip.is_empty() { show_tip(mut v, tip, at) } }
+    }
+}
+
+priv fn show_tip(mut v: ui.View<Action>, tip: str, at: ui.Rect) {
+    let width = v.measure_text(tip, ui.Font.sized(11.0, ui.FACE_MEDIUM)) + 18.0
+    let x = (at.x + (at.w - width) / 2.0).min(v.width() - width - 6.0).max(6.0)
+    let below = at.y + at.h + 5.0
+    let y = if below + 26.0 > v.height() { at.y - 29.0 } else { below }
+    v.col("tip", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(x, y, 0.0, 0.0) }) }) { mut v =>
+        ui.kit.tooltip(mut v, "chip", tip, .Dark)
+    }
+}
+
+// Header
+
+priv fn header(s: Screen, mut v: ui.View<Action>, mut tip: str) {
+    let f = s.face
+    let left = s.inset + 16.0
+    v.row("header", ui.Box { h: fixed(HEADER), gap: 12.0, align: .Center, pad: inset(left, 0.0, 14.0, 0.0), style: paint(mut v, PANEL) }) { mut v =>
+        let room = (v.width() - left - 38.0 - 270.0) / 2.0
+        v.row("name", ui.Box {}) { mut v => title(mut v, "text", middle(mut v, f.name, 15.0, room, ui.FACE_SEMIBOLD), 15.0) }
+        modes(f, mut v, mut tip)
+        v.row("state", ui.Box { min_w: 190.0, gap: 7.0, align: .Center, justify: .End }) { mut v =>
+            dot(mut v, if f.stale { SELECT } else { SAGE })
+            words(mut v, "sync", "${if f.stale { "Retrying" } else { "Synced" }}  ·  r${f.revision}", 11.5, MUTED)
+            v.spacer("gap", fixed(0.0), fixed(0.0))
+            divider(mut v, "line", fixed(16.0))
+            tool(mut v, mut tip, "inspector", "Toggle inspector (I)", .Panel, f.inspector, .Inspector)
+            tool(mut v, mut tip, "hide", "Hide controls (H) · Esc to restore", .Hide, false, .Hide)
+        }
+    }
+}
+
+priv fn modes(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    v.row("modes", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: paint(mut v, BASE, 7.0) }) { mut v =>
+        for m in [("atlas", "Atlas"), ("graph", "Graph"), ("field", "Field")] {
+            segment(mut v, mut tip, m.0, m.1, !f.linked && f.mode == m.0, .Mode(m.0.clone()))
+        }
+        segment(mut v, mut tip, "linked", "Linked", f.linked, .Linked, "Link atlas and graph (L)")
+    }
+}
+
+// Footer
+
+priv fn footer(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    v.col("footer", ui.Box { pad: inset(16.0, 5.0, 16.0, 6.0), style: paint(mut v, PANEL) }) { mut v =>
+        if f.span is .Some(span) { timeline(f, span.0, span.1, span.2, mut v) }
+        transport(f, mut v, mut tip)
+    }
+}
+
+/// How far the knob reaches left of the track's start.
+const KNOB: f32 = 6.0
+
+priv fn timeline(f: Face, at: f32, first: str, last: str, mut v: ui.View<Action>) {
+    let font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    let taken = 32.0 + 28.0 + v.measure_text(first, font) + v.measure_text(last, font) + (if f.inspector { RAIL + 1.0 } else { 0.0 })
+    let width = (v.width() - taken).max(100.0)
+    v.row("timeline", ui.Box { h: fixed(24.0), align: .Center }) { mut v =>
+        words(mut v, "first", first, 11.0, MUTED)
+        v.spacer("before", fixed(14.0 - KNOB), fixed(0.0))
+        v.stack("scrub", ui.Box { w: fixed(width + KNOB), h: fixed(24.0) }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("track", "Track time: ${f.clock}. Use left and right arrows.", .Fill, .Fill, v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
+            }), .Scrub(at.to_f64()))
+            v.on_drag { d => if d.kind is .Cancel { .None } else { .Some(.Scrub(((d.x - d.rect.x - KNOB) / (d.rect.w - KNOB).max(1.0)).to_f64())) } }
+            bar(mut v, "whole", KNOB, 10.5, width, 3.0, TRACK, 2.0)
+            bar(mut v, "played", KNOB, 10.5, width * at, 3.0, SAGE, 2.0)
+            bar(mut v, "knob", width * at, 6.5, 11.0, 11.0, INK, 6.0)
+        }
+        v.spacer("after", fixed(14.0), fixed(0.0))
+        words(mut v, "last", last, 11.0, MUTED)
+    }
+}
+
+/// A plain shape at a place inside a stack, which lets presses through.
+priv fn bar(mut v: ui.View<Action>, key: str, x: f32, y: f32, w: f32, h: f32, hex: u32, radius: f32) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad: inset(x, y, 0.0, 0.0) }) { mut v =>
+        v.decorative()
+        v.rect("shape", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, hex, radius) })
+    }
+}
+
+priv fn transport(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    v.row("transport", ui.Box { h: fixed(36.0), gap: 3.0, align: .Center }) { mut v =>
+        tool(mut v, mut tip, "reverse", "Reverse playback", .Reverse, f.reversed, .Reverse)
+        tool(mut v, mut tip, "back", "Back one second", .Back, false, .Step(-1.0))
+        tool(mut v, mut tip, "play", if f.playing { "Pause (Space)" } else { "Play (Space)" }, if f.playing { .Pause } else { .Play }, true, .Play, shade(LINE, 1.0))
+        tool(mut v, mut tip, "forward", "Forward one second", .Forward, false, .Step(1.0))
+        words(mut v, "rate", f.rate, 12.0, MUTED)
+        v.spacer("gap", fixed(6.0), fixed(0.0))
+        divider(mut v, "line", fixed(16.0))
+        v.row("clock", ui.Box { pad: inset(10.0, 0.0, 0.0, 0.0) }) { mut v => line(mut v, "time", f.clock, 13.0, INK) }
+        let look = Press { label: "Toggle labels", bg: ui.Color.clear(), pad: 8.0, active: f.labels }
+        v.stack("labels", look.outer()) { mut v =>
+            hit(mut v, mut tip, look, .Labels)
+            v.row("body", look.inner()) { mut v =>
+                v.decorative()
+                words(mut v, "name", "Labels", 12.0, if f.labels { SAGE } else { MUTED })
+            }
+        }
+        divider(mut v, "line2", fixed(16.0))
+        tool(mut v, mut tip, "zoom-out", "Zoom out", .Out, false, .Zoom(0.18))
+        tool(mut v, mut tip, "zoom-in", "Zoom in", .In, false, .Zoom(-0.18))
+        tool(mut v, mut tip, "reset", "Reset camera (R)", .Reset, false, .Reset)
+    }
+}

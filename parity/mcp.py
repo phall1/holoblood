@@ -5,7 +5,9 @@
 
 --show prints the reference's replies. --without skips tools a build does not have yet.
 """
-import json, os, shutil, subprocess, sys, tempfile
+import base64, json, os, pathlib, re, shutil, subprocess, sys, tempfile
+
+import frames
 
 def call(name, args=None, **extra):
     params = {"name": name, **extra}
@@ -15,6 +17,9 @@ def call(name, args=None, **extra):
 
 
 ORBIT = {"version": 1, "size": 8, "nodes": {"clock": {"op": "time"}}, "outputs": {"seconds": "clock"}}
+DEMO = pathlib.Path(__file__).resolve().parent.parent / "demo"
+PROGRAM = lambda name: json.loads((DEMO / f"{name}.holo").read_text())
+RECIPE = json.loads((DEMO / "harmonics.compose.json").read_text())
 REQUESTS = [
     {"method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
     {"method": "initialize", "params": {"protocolVersion": "1999-01-01"}}, {"method": "initialize"}, {"method": "initialize", "params": {"protocolVersion": 3}},
@@ -40,7 +45,10 @@ REQUESTS = [
     call("materialize", {"program": {}, "inputs": {"speed": [1]}}), call("materialize", {"program": {}, "time": "0"}), call("materialize", {"program": {}, "preview": 1}),
     call("materialize", {"program": {}, "width": 2049}), call("materialize", {"program": ORBIT}), call("materialize", {"program": ORBIT, "time": 1.25}),
     call("materialize", {"program": ORBIT, "preview": True}),
-    call("preview", {"width": None}), call("preview", {"height": 2049}),
+    call("materialize", {"program": PROGRAM("bloom"), "preview": True, "width": 640, "height": 360}), call("materialize", {"program": PROGRAM("resonance"), "time": 0.5}),
+    call("materialize", {"program": PROGRAM("feedback")}), call("materialize", {"program": PROGRAM("feedback"), "inputs": {"speed": 0.5}, "time": 2}),
+    call("compose", {"recipe": RECIPE}), call("compose", {"recipe": RECIPE, "html": True}), call("compose", {"recipe": {**RECIPE, "views": 3}}),
+    call("preview", {"width": None}), call("preview", {"height": 2049}), call("preview", {}), call("preview", {"width": 320, "height": 200}),
 ]
 RAW = [
     b"{", b"[]", b"3", b"null", b'""', b"", b" ", b'{"jsonrpc":"1.0","id":1,"method":"ping"}', b'{"jsonrpc":"2.0","id":1}', b'{"jsonrpc":"2.0","id":1,"method":2}',
@@ -54,9 +62,19 @@ RAW = [
 ]
 
 
+def pictures(line):
+    """Images compare by their pixels: the two builds pack the same picture differently."""
+    def swap(m):
+        with tempfile.NamedTemporaryFile(suffix=".png") as f:
+            f.write(base64.b64decode(m[1]))
+            f.flush()
+            return b'"data":' + repr(hash(frames.pixels(pathlib.Path(f.name)))).encode()
+    return re.sub(rb'"data":"(iVBOR[A-Za-z0-9+/=]+)"', swap, line)
+
+
 def replies(binary, cwd, lines):
     p = subprocess.run([binary, "mcp"], input=b"\n".join(lines), capture_output=True, cwd=cwd, timeout=120)
-    return p.returncode, p.stdout.split(b"\n"), p.stderr
+    return p.returncode, [pictures(line) for line in p.stdout.split(b"\n")], p.stderr
 
 
 def main():

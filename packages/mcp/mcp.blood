@@ -8,7 +8,7 @@ const INVALID_REQUEST: i64 = -32600
 const NO_METHOD: i64 = -32601
 const INVALID_PARAMS: i64 = -32602
 
-pub fn serve(s: store.Store, session: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, real.Libm } fails { val.Fail } {
+pub fn serve(s: store.Store, session: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, real.Libm, engine.Math, gpu.Metal } fails { val.Fail } {
     let lines = input.Lines.new()
     provide { input.FromStdin } {
         loop {
@@ -38,7 +38,7 @@ priv fn error(move id: val.Value, code: i64, message: str) -> val.Value {
 }
 
 /// The reply to one line, or nothing for a notification.
-priv fn handle(s: store.Store, session: str, line: [u8]) -> Option<val.Value> needs { std.sys.Fs, std.sys.Clock, real.Libm } {
+priv fn handle(s: store.Store, session: str, line: [u8]) -> Option<val.Value> needs { std.sys.Fs, std.sys.Clock, real.Libm, engine.Math, gpu.Metal } {
     // The reason a line is no JSON stays out of the reply, as in the Rust build.
     let .Ok(req) = (try val.parse_unique(line)) else { return .Some(error(.Null, PARSE_ERROR, "Parse error")) }
     if (req.str_of("jsonrpc") ?? "") != "2.0" { return .Some(error(.Null, INVALID_REQUEST, "Invalid request")) }

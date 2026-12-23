@@ -9,6 +9,7 @@ priv struct Session { current: world.World, previous: Option<world.World> }
 
 /// Local watch cursor. Atomic replacement changes the file identity even for equal-size commits
 /// within one filesystem timestamp tick.
+@derive(Copy)
 pub struct Cursor { stamp: Option<Stamp> = .None }
 
 @derive(Copy, Eq)
@@ -102,7 +103,7 @@ pub fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { val.Fail }
     let wrote = try { std.sys.Fs.write_all(fd, bytes)?; std.sys.Fs.sync(fd, .Stable)? }
     std.sys.Fs.close_quiet(move fd)
     if wrote is .Err(e) {
-        let _ = try std.sys.Fs.remove(path)
+        try { std.sys.Fs.remove(path)? } catch { _ => fail io_fail(e).within("an unfinished $path is left behind") }
         fail io_fail(e)
     }
 }

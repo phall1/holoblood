@@ -1,0 +1,18 @@
+/// `show`, `play` and `capture`: the only commands that open the native viewer, and the only code
+/// that reaches the window system. `main` provides it to nothing else.
+namespace holo
+
+priv fn is_viewer(command: Cmd) -> bool { command is .Show { .. } | .Play { .. } | .Capture { .. } }
+
+priv fn view(args: Args)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, engine.Math, real.Libm, gpu.Metal, ui.WindowHost, ui.MacUnsafeHost }
+    fails { val.Fail }
+{
+    let (root, session) = (args.root.text.clone(), args.session.clone())
+    match args.command {
+        .Show { linked } => if linked { room.run_linked(root, session)? } else { room.run(root, session)? }
+        .Play { file, inputs } => room.play(file.text, inputs.values.clone())?
+        .Capture { file, linked } => if linked { room.capture_linked(root, session, file.text)? } else { room.capture(root, session, file.text)? }
+        _ => ()
+    }
+}

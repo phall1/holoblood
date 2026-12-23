@@ -1,0 +1,21 @@
+namespace room
+
+test "the timestamp basis respects importers and relative tracks" {
+    let w = world.World { time: 1704093009.0 }
+    let track = world.Entity { kind: "track", data: val.parse("{\"samples\":[[0,0,0,0],[1704093009,1,0,0]]}")? }
+    assert Basis.record(track, w.time) == .Seconds
+    w.entities.put("relative", track.clone())
+    assert Basis.timeline(w) == .Seconds
+    track.data.set("owner", val.str("maritime/v1"))
+    w.entities.put("relative", move track)
+    assert Basis.timeline(w).display(0.0) == "01 Jan 1970   00:00:00 UTC"
+}
+
+test "simulation and calendar time read apart" {
+    assert Basis.Seconds.display(-1.25) == "-1.25 s"
+    assert Basis.Unix.display(-1.0) == "31 Dec 1969   23:59:59 UTC"
+    assert Basis.Unix.display(951_782_400.0) == "29 Feb 2000   00:00:00 UTC"
+    assert Basis.Inferred.display(1704093009.476) == "01 Jan 2024   07:10:09 UTC"
+    assert Basis.Unix.bound(1704093009.0, 1704093010.0) == "07:10:09"
+    assert Basis.Seconds.bound(12.0, 0.0) == "12.0 s"
+}

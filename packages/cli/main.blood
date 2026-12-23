@@ -1,13 +1,19 @@
 /// `holo`: one JSON result on standard output, or `{"error":..}` on standard error and exit 1.
 namespace holo
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+/// Draws for `artifact`, which knows no GPU.
+priv layer Pictures: artifact.Pictures needs { gpu.Metal, real.Libm } {
+    fn scene_png(s: scene.Scene, width: u32, height: u32) -> Vec<u8> fails { val.Fail } { api.scene_png(s, width, height)? }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
     try {
-        provide { real.Libm, gpu.Metal } {
-            // The one command that spreads work over threads.
-            if args.command is .Demo { nodes, seed } {
-                provide { std.tasks.PoolTasks } { emit(demo(store.Store.new(args.root), args.session, nodes, seed)?)? }
+        provide { engine.Math.Host, Pictures, real.Libm, gpu.Metal } {
+            if is_viewer(args.command) {
+                provide { std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost } { view(args)? }
+            } else if args.command is .Demo { nodes, seed } {
+                provide { std.tasks.PoolTasks } { emit(demo(store.Store.new(args.root.text), args.session, nodes, seed)?)? }
             } else {
                 run(args)?
             }
@@ -26,16 +32,48 @@ priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
     try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
 }
 
-priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm, gpu.Metal } fails { val.Fail } {
-    let s = store.Store.new(args.root)
+priv fn run(args: Args) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, engine.Math, artifact.Pictures, real.Libm, gpu.Metal } fails { val.Fail } {
+    let s = store.Store.new(args.root.text)
     let name = args.session.clone()
     match args.command {
-        .Run { file, maritime, stream } => run_plans(s, name, file, maritime, stream)?
+        .Run { file, maritime, stream } => run_plans(s, name, file, text_of(maritime), stream)?
+        .Compare { directory, out, title, before, after, credit } => emit(compare.run(compare.Args {
+            directory: directory.text.clone(), out: out.text.clone(), title: title.clone(), before: before.clone(), after: after.clone(), credit: credit.clone()
+        })?)?
+        .Eval { .. } | .Compose { .. } => emit(program(args.command)?)?
+        .Live => artifact.live()?
+        .Observe { .. } => emit(observe(args.command)?)?
+        .Baku { source, stream } => if stream { baku.stream(s, name, source)? } else { emit(import_baku(s, name, source)?)? }
         .Mcp => mcp.serve(s, name)?
         .Stream => stream(s, name)?
         .Watch { once } => watch(s, name, once)?
         _ => emit(report(s, name, args.command)?)?
     }
+}
+
+/// The commands over one `.holo` program or recipe.
+priv fn program(command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, engine.Math, artifact.Pictures } fails { val.Fail } {
+    match command {
+        .Eval { file, time, inputs, png, wav, inspect } => artifact.eval(artifact.Eval {
+            file: file.clone(), time, inputs: inputs.values.clone(), png: text_of(png), wav: text_of(wav), inspect
+        })?
+        .Compose { file, data, out } => artifact.compose(artifact.Compose { file: file.clone(), data: data.clone(), out: text_of(out) })?
+        _ => .Null
+    }
+}
+
+priv fn observe(command: Cmd) -> val.Value needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { val.Fail } {
+    let .Observe { data, out, from, to, at, known_at, exclude, include_regimes, proximity, offline } = command else { return .Null }
+    observatory.run(observatory.Args {
+        data: data.text.clone(), out: text_of(out), from: from.clone(), to: to.clone(), at, known_at
+        exclude: [match e { .Registry => "registry", .Sanctions => "sanctions" } for e in exclude], include_regimes, proximity, offline
+    })?
+}
+
+priv fn import_baku(s: store.Store, name: str, source: str) -> val.Value needs { std.sys.Fs, std.sys.Process } fails { val.Fail } {
+    let w = s.load(name)?
+    let _ = baku.import(mut w, source)?
+    summary(name, s.commit(name, w.revision, w)?)
 }
 
 /// The commands that end in one JSON result.
@@ -50,7 +88,7 @@ priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std
         .Restore { key } => summary(name, s.restore(name, key)?)
         .Branch { name: dest, from } => branch(s, name, dest, from)?
         .Import { file } => import(s, name, file)?
-        .Density { file, source, status, binary } => load_density(s, name, file, source, status, binary)?
+        .Density { file, source, status, binary } => load_density(s, name, Upload { file: file.clone(), source: source.clone(), status: status.clone(), binary })?
         .Cell { lon, lat } => s.load(name)?.cell(lon, lat)?
         .Locate { id } => match s.load(name)?.density { .Some(d) => d.locate(id)?, .None => fail val.Fail { message: "no density layer" } }
         .Export => val.object([("format", val.str(api.FORMAT)), ("world", s.load(name)?.to_value(.Wide))])
@@ -67,11 +105,11 @@ priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std
             let (before, current) = s.comparison(name, key)?
             analysis.diff(before, current)
         }
-        .Frames { directory, times, width, height, clean } => sequence.render(s, name, sequence.Args { directory: directory.clone(), times: times.clone(), width, height, clean })?
+        .Frames { directory, times, width, height, clean } => sequence.render(s, name, sequence.Args { directory: directory.text.clone(), times: times.clone(), width, height, clean })?
         .Guide => api.guide()
         .Search { term } => search(term)
         .Describe { topic } => match api.guide().get(topic) { .Some(v) => v.to_owned(), .None => fail val.Fail { message: "unknown topic; run holo guide" } }
-        .Render { clean, file, frame } => render(s, name, file, frame, clean)?
+        .Render { clean, file, frame } => render(s, name, file.text, frame, clean)?
         _ => edit(s, name, command)?
     }
 }
@@ -117,7 +155,7 @@ priv fn edit(s: store.Store, name: str, command: Cmd) -> val.Value needs { std.s
         .Layout { planar, steps } => { let _ = operations.arrange(mut w, steps, planar)? }
         .Slice { axis, min, max } => { let _ = instruments.slice(mut w, axis, min, max)? }
         .Explode { factor } => { let _ = instruments.explode(mut w, factor)? }
-        _ => fail val.Fail { message: "not available yet" }
+        _ => fail val.Fail { message: "not an editing command" }
     }
     summary(name, s.commit(name, w.revision, w)?)
 }

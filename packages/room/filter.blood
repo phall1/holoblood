@@ -1,0 +1,106 @@
+/// The record list: search, connected records, types and pages.
+namespace room
+
+pub const PAGE: u64 = 48
+
+/// The type a record shows and filters by: its own `data.kind`, or the entity kind.
+pub fn kind(e: world.Entity) -> view str {
+    if e.data.str_of("kind") is .Some(k) { if !k.is_empty() { return k } }
+    e.kind
+}
+
+pub struct Kind { name: str, count: u64 }
+
+/// The four most common types, by count then name.
+pub fn kinds(w: world.World) -> Vec<Kind> {
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for e in w.entities.items {
+        let k = kind(e).to_owned()
+        let n = counts.get_cloned(k) ?? 0
+        counts.insert(move k, n + 1)
+    }
+    let ranked: Vec<Kind> = []
+    while counts.pop_first() is .Some(entry) {
+        let (name, count) = move entry
+        ranked.push(Kind { name: move name, count })
+    }
+    ranked.sort_by { a, b => b.count.cmp(a.count) }
+    if ranked.len() > 4 { ranked.truncate(4) }
+    ranked
+}
+
+/// The last search. Positions and playback times change every frame, so they are not searched and
+/// the result survives playback.
+pub struct Matches {
+    revision: u64 = 0
+    mode: str = ""
+    linked: bool = false
+    query: str = ""
+    related: Option<str> = .None
+    /// Indexes into the world's entities.
+    rows: Vec<u64> = []
+}
+
+pub struct Listing { count: u64 = 0, index: u64 = 0, last: u64 = 0, rows: Vec<u64> = [] }
+
+priv fn field_has(text: str, query: str) -> bool { text.lower().contains(query) }
+
+priv fn data_has(e: world.Entity, key: str, query: str) -> bool {
+    match e.data.str_of(key) { .Some(text) => field_has(text, query), .None => false }
+}
+
+priv fn dataset(e: world.Entity) -> Option<view str> {
+    match e.data.get("provenance") { .Some(p) => p.str_of("title"), .None => .None }
+}
+
+/// `query` is lower case already.
+priv fn record_has(e: world.Entity, id: str, query: str) -> bool {
+    if query.starts_with("type:") { return kind(e).lower() == query[5..] }
+    if field_has(id, query) || field_has(e.label, query) || field_has(e.kind, query) || field_has(e.status, query) || field_has(e.source, query) { return true }
+    for key in ["kind", "name", "mmsi", "country"] { if data_has(e, key, query) { return true } }
+    match dataset(e) { .Some(title) => field_has(title, query), .None => false }
+}
+
+priv fn holds(ids: Vec<str>, id: str) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+/// Whether two records are linked, in either direction.
+priv fn linked_to(links: world.Entities, id: str, key: str) -> bool {
+    if links.get(key) is .Some(e) { if holds(e.links, id) { return true } }
+    match links.get(id) { .Some(other) => holds(other.links, key), .None => false }
+}
+
+priv fn search(w: world.World, links: world.Entities, query: str, related: Option<str>) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    let wanted = query.lower()
+    for i in 0..w.entities.len() {
+        let id = w.entities.ids[i]
+        if related is .Some(key) { if !linked_to(links, id, key) { continue } }
+        if wanted.is_empty() || record_has(w.entities.items[i], id, wanted) { rows.push(i) }
+    }
+    rows
+}
+
+priv fn Room.is_current(r: Room, query: str, related: Option<str>) -> bool {
+    let m = r.matches
+    m.revision == r.world.revision && m.mode == r.world.view && m.linked == r.linked && m.query == query && m.related == related
+}
+
+/// The visible page of records.
+pub fn Room.results(mut r: Room) -> Listing {
+    let query = r.search.trim()
+    let related = if r.related { r.world.selected.clone() } else { Option<str>.None }
+    let filtered = !query.is_empty() || related.is_some()
+    if filtered && !r.is_current(query, related) {
+        let rows = if r.linked { search(r.world, r.graph.entities, query, related) } else { search(r.world, r.world.entities, query, related) }
+        r.matches = Matches { revision: r.world.revision, mode: r.world.view.clone(), linked: r.linked, query: move query, related: move related, rows: move rows }
+    }
+    let count = if filtered { r.matches.rows.len() } else { r.world.entities.len() }
+    let last = if count == 0 { 0u64 } else { (count - 1) / PAGE }
+    let index = std.num.min(r.page, last)
+    let rows: Vec<u64> = []
+    for i in index * PAGE..std.num.min(count, (index + 1) * PAGE) { rows.push(if filtered { r.matches.rows[i] } else { i }) }
+    Listing { count, index, last, rows: move rows }
+}

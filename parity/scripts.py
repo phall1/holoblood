@@ -93,6 +93,9 @@ PROGRAMS = {
     "to-fixed": "return [(1.005).toFixed(2), (1234.5678).toFixed(1), (0.000001234).toString(), (255).toString(16)]",
     "class": "class A { #x = 1; get x() { return this.#x } } return new A().x",
     "destructure": "const {a, ...r} = {a:1,b:2,c:3}; return [a, r, [...'héy']]",
+    "big-numbers": "const v = [9e15-1, 9e15, 9007199254740991, 9007199254740992, 1-9e15, -9e15, -9007199254740993, 1e15, 1e16, 12345678901234567, 1e19, 1e20, 1e21, 1.5e300, -0, 1.0, [1e16, {n: -1e16}]]; world.put('a', {kind:'node', data:{v}}); return [v, world.get('a').data.v]",
+    "big-results": "return [9e18, 9199999999999998976, 9.2e18, 9223372036854774784, 2**63, 1.2e19, 2**64, -9199999999999998976, -9.2e18, -(2**63), {n: 1e19}]",
+    "big-limit": "world.graph('a', {}); return [2**53, 2**53 - 1, 9e15, 9e15 - 1].map(limit => { try { return world.nearby({lon:0, lat:0, limit}).count } catch (e) { return e.message } })",
     "source-limit": "//" + "x" * 262_143,
 }
 

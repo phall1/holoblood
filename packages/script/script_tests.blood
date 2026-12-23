@@ -83,10 +83,38 @@ test "the charts demo redraws in place" {
 }
 
 // `while (true) {}` runs for a billion steps before it is stopped; parity/scripts.py covers it.
+test "values outlive the interpreter's collections" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        assert result_of(r#"
+            let bad = 0;
+            for (let q = 0; q < 6000; q++) {
+                const text = `Café ${q + 0.5} – ` + {toString: () => "k" + q};
+                const [first, ...rest] = ["x" + q, "y" + q, "é"];
+                if (text !== ["Café", q + 0.5, "–", "k" + q].join(" ") || rest.concat(first).join() !== `y${q},é,x${q}`) bad++;
+            }
+            return bad;
+            "#) == "0"
+    }
+}
+
 test "programs are confined and bounded" {
     provide { std.sys.Clock.Live, real.Libm } {
         for code in ["fetch('https://example.invalid')", "require('fs')", "const a = []; while (true) a.push('x'.repeat(100000) + a.length)", "return new Array(500001);", "return 'x'.repeat(4 * 1024 * 1024);"] {
             assert result_of(code).starts_with("PsychoScript ")
         }
+    }
+}
+
+test "analysis bindings share staged data" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        assert result_of("""
+            world.graph("a",{position:[0,0,1],links:["b"],data:{geo:true,edges:[{to:"b",source:"provider"}]}});
+            world.graph("b",{position:[1,0,0]});
+            let path=world.path({from:"a",to:"b"});
+            let nearest=world.nearby({lon:0,lat:0});
+            world.remove("b");
+            let count=world.volume({id:"bins",cell:0.1}).samples;
+            return [path.path.hops, nearest.hits[0].id, world.path({from:"a"}).neighbors.length,count];
+            """) == "[1,\"a\",0,1]"
     }
 }
