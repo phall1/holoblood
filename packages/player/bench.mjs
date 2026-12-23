@@ -20,7 +20,7 @@ const files = {
 }
 // The machine is seldom quiet, so the builds take turns and the best of many runs counts.
 const paths = process.argv.slice(2)
-if (!paths.length) paths.push(`${root}build/player/player.wasm`, `${root}player/web/player.wasm`)
+if (!paths.length) paths.push(`${root}player/web/player.wasm`, `${root}build/rust/player.wasm`)
 const timed = (best, run) => { const began = performance.now(); run(); return Math.min(best, performance.now() - began) }
 
 /** One build with one file open. */

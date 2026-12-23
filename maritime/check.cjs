@@ -1,4 +1,4 @@
-// End-to-end check: node maritime/check.cjs target/debug/holo
+// End-to-end check: node maritime/check.cjs build/holo
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { mkdtempSync, readFileSync, rmSync } = require("node:fs");

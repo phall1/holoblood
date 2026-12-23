@@ -1,0 +1,16 @@
+#!/bin/sh
+# Puts the last Rust build's browser modules in build/rust/, for packages/web/compare.mjs and
+# packages/player/compare.mjs. With --holo it builds that `holo` too, which needs Rust 1.100.
+set -eu
+cd "$(dirname "$0")/.."
+last=f538ba385a1772347ba3b0fd28e10d2565abb33e
+mkdir -p build/rust
+for file in site/holorune.js site/holorune_bg.wasm player/web/player.wasm; do
+    git show "$last:$file" > "build/rust/$(basename "$file")"
+done
+[ "${1:-}" = --holo ] || exit 0
+tree=$(mktemp -d "${TMPDIR:-/tmp}/holorune-rust.XXXXXX")
+trap 'rm -rf "$tree"' EXIT
+git archive "$last" | tar xf - -C "$tree"
+(cd "$tree" && cargo build --locked --release --bin holo --target-dir "$tree/target")
+command cp -f "$tree/target/release/holo" build/rust/holo

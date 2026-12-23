@@ -1,4 +1,4 @@
-// Run after sh web/build.sh and a native release build.
+// Run after web/build.sh and a release build of holo.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -7,7 +7,7 @@ import { createRuntime } from "../site/runtime.js";
 import { compare,dependencies,wiring } from "../site/diagram.js";
 
 initSync({module: readFileSync(new URL("../site/holorune_bg.wasm",import.meta.url))});
-const binary = process.env.HOLO || "./target/release/holo";
+const binary = process.env.HOLO || "./build/holo";
 let runtime;
 for (const name of ["orbit","bloom","resonance","portrait","feedback"]) {
   // Each native invocation starts cold. A warm runtime reuses shared addresses.

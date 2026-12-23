@@ -11,6 +11,9 @@ import sys
 import tempfile
 from time import monotonic
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "parity"))
+import pages
+
 HOLO, ORACLE = sys.argv[1:3]
 PICTURES = "--pictures" in sys.argv
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -19,13 +22,16 @@ counts, failures = {}, []
 
 
 def run(binary, args, cwd, stdin=b""):
+    def settled(data):
+        return pages.without_engine(data, binary == ORACLE)
+
     done = subprocess.run([binary, *args], cwd=cwd, input=stdin, capture_output=True)
     files = {}
     for p in sorted(cwd.iterdir()):
         if p.is_file():
-            files[p.name] = p.read_bytes()
+            files[p.name] = settled(p.read_bytes())
             p.unlink()
-    return done.returncode, done.stdout, done.stderr, files
+    return done.returncode, settled(done.stdout), done.stderr, files
 
 
 def compare(kind, name, args, stdin=b"", setup=None):

@@ -28,13 +28,13 @@ access to port snapshots less than one year old:
 
 ```sh
 umask 077
-mkdir -p target/private
-printf '{"operators":{"uid:%s":{"ports":{"read":true,"max_age_seconds":31536000}}}}\n' "$(id -u)" > target/private/grants.json
-python3 maritime/scoped.py --audit target/private/trail init
-python3 maritime/scoped.py --audit target/private/trail export \
-  --policy target/private/grants.json --data maritime/data \
-  --holo target/debug/holo target/private/ports.html
-python3 maritime/scoped.py --audit target/private/trail verify
+mkdir -p build/private
+printf '{"operators":{"uid:%s":{"ports":{"read":true,"max_age_seconds":31536000}}}}\n' "$(id -u)" > build/private/grants.json
+python3 maritime/scoped.py --audit build/private/trail init
+python3 maritime/scoped.py --audit build/private/trail export \
+  --policy build/private/grants.json --data maritime/data \
+  --holo build/holo build/private/ports.html
+python3 maritime/scoped.py --audit build/private/trail verify
 ```
 
 `ais`, `ports`, `registry` and `sanctions` are independently granted.
@@ -60,9 +60,9 @@ Use Python 3.10+ with its standard library. Keep the tracked snapshots
 unchanged by starting from a fresh copy:
 
 ```sh
-mkdir -p target/observatory-feed
-cp maritime/data/*.json target/observatory-feed/
-python3 maritime/serve.py observatory.html --data target/observatory-feed --refresh ais --interval 60 --port 18746
+mkdir -p build/observatory-feed
+cp maritime/data/*.json build/observatory-feed/
+python3 maritime/serve.py observatory.html --data build/observatory-feed --refresh ais --interval 60 --port 18746
 ```
 
 Open `http://127.0.0.1:18746/`. The local server requests a sample at startup
@@ -79,8 +79,8 @@ This is a loopback service for one
 trusted operator. It has no account system. Keep personal and restricted
 records out. Stop with Ctrl-C.
 
-For a one-time update use `python3 maritime/ais.py --output target/observatory-feed/ais.json`.
-`holo observe --data target/observatory-feed` then inspects that copy.
+For a one-time update use `python3 maritime/ais.py --output build/observatory-feed/ais.json`.
+`holo observe --data build/observatory-feed` then inspects that copy.
 `python3 maritime/sanctions.py`, `python3 maritime/registry.py` and
 `python3 maritime/ports.py` rebuild their respective tracked files.
 Review changes before replacing a research snapshot. The UK endpoint can
@@ -148,7 +148,7 @@ reject automated requests; the bundled data records the archive URL used.
 ```sh
 python3 -m unittest discover -s maritime
 node --test maritime/*.test.cjs
-node maritime/check.cjs target/debug/holo
+node maritime/check.cjs build/holo
 ```
 
 The last command uses `playwright-core` and Chromium (`CHROMIUM` can override

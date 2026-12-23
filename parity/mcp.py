@@ -7,7 +7,7 @@
 """
 import base64, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
-import frames
+import frames, pages
 
 def call(name, args=None, **extra):
     params = {"name": name, **extra}
@@ -72,9 +72,9 @@ def pictures(line):
     return re.sub(rb'"data":"(iVBOR[A-Za-z0-9+/=]+)"', swap, line)
 
 
-def replies(binary, cwd, lines):
+def replies(binary, cwd, lines, rust):
     p = subprocess.run([binary, "mcp"], input=b"\n".join(lines), capture_output=True, cwd=cwd, timeout=120)
-    return p.returncode, [pictures(line) for line in p.stdout.split(b"\n")], p.stderr
+    return p.returncode, [pages.without_engine(pictures(line), rust) for line in p.stdout.split(b"\n")], p.stderr
 
 
 def main():
@@ -88,7 +88,7 @@ def main():
     with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
         for cwd in (left, right):
             subprocess.run([reference, "open"], check=True, capture_output=True, cwd=cwd)
-        want, got = replies(reference, left, lines + RAW), replies(candidate, right, lines + RAW)
+        want, got = replies(reference, left, lines + RAW, True), replies(candidate, right, lines + RAW, False)
         if "--show" in flags:
             for line in want[1]:
                 print(line[:400].decode("utf8", "replace"))

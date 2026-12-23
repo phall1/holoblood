@@ -1,4 +1,4 @@
-// node compare/check.cjs target/release/holo [screenshot.png]
+// node compare/check.cjs build/holo [screenshot.png]
 const { chromium } = require("playwright-core");
 const { execFileSync } = require("node:child_process");
 const { mkdtempSync, rmSync } = require("node:fs");

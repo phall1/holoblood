@@ -4,7 +4,7 @@ compares output, errors, exit codes and the session files they leave.
 
     parity/commands.py REFERENCE CANDIDATE [GROUP..]
 """
-import frames
+import frames, pages
 import base64, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -170,11 +170,11 @@ def plain_grid(text):
     return re.sub(rb'"grid":"([A-Za-z0-9+/=]{100,})"', swap, text)
 
 
-def files(root):
+def files(root, rust):
     out = {}
     for path in sorted(pathlib.Path(root).rglob("*")):
         if path.is_file():
-            out[str(path.relative_to(root))] = frames.pixels(path) if path.suffix == ".png" else plain_grid(path.read_bytes())
+            out[str(path.relative_to(root))] = frames.pixels(path) if path.suffix == ".png" else pages.without_engine(plain_grid(path.read_bytes()), rust)
     return out
 
 
@@ -187,9 +187,9 @@ def stand_in(folder):
     return {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"}
 
 
-def run(binary, cwd, args, stdin, env):
+def run(binary, cwd, args, stdin, env, rust):
     p = subprocess.run([binary, *args], input=stdin, capture_output=True, cwd=cwd, timeout=120, env=env)
-    return p.returncode, TIMED.sub('"aggregation_seconds":0', plain_grid(p.stdout).decode("utf8", "replace")), p.stderr.decode("utf8", "replace")
+    return p.returncode, TIMED.sub('"aggregation_seconds":0', pages.without_engine(plain_grid(p.stdout), rust).decode("utf8", "replace")), p.stderr.decode("utf8", "replace")
 
 
 def seed(reference, left, right):
@@ -217,7 +217,7 @@ def main():
                     continue
                 args, stdin = one
                 total += 1
-                want, got = run(reference, left, args, stdin, env), run(candidate, right, args, stdin, env)
+                want, got = run(reference, left, args, stdin, env, True), run(candidate, right, args, stdin, env, False)
                 # Usage text is each parser's own; the exit code and the stream it goes to are not.
                 if want[0] == 2 and got[0] == 2 and not want[1] and not got[1]:
                     continue
@@ -225,7 +225,7 @@ def main():
                     differs += 1
                     a, b = want[1] + want[2], got[1] + got[2]
                     print(f"DIFFERS {name}: {' '.join(args)}\n  want {want[0]} {clip(a, b)}\n  got  {got[0]} {clip(b, a)}")
-            a, b = files(left), files(right)
+            a, b = files(left, True), files(right, False)
             total += 1
             if a != b:
                 differs += 1

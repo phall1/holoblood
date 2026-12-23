@@ -16,8 +16,7 @@ programs** to download either curve, the latest patch or the wiring.
 
 ## Compare two Earth observations
 
-Build `holo` with `cargo build --release --locked`. Use `target/release/holo`
-for the commands below if it is not on PATH. The [Aral Sea study](vision/README.md)
+[Build `holo`](#build) and put it on PATH. The [Aral Sea study](vision/README.md)
 includes the two NASA Earth Observatory images and reproducible comparison products.
 
 ```sh
@@ -101,10 +100,10 @@ The example hides the inferred voxel mesh after computing it so it doesn't
 cover the observations. Inspect `track-density` or use
 `world.patch("track-density",{hidden:false})` to show it.
 
-In Rune, press **L** to toggle linked views. They share selection and time.
+In the window, press **L** to toggle linked views. They share selection and time.
 Use **/** to search, **F** to center the selection, **I** to hide the inspector,
 and **H** to toggle the chrome. **Connected** filters incoming and outgoing
-records. The native globe uses [NASA Earth Observatory imagery](src/earth/README.md)
+records. The native globe uses [NASA Earth Observatory imagery](packages/gpu/earth/README.md)
 from July 2004. Credit NASA Earth Observatory when publishing captures.
 Dense overviews sample markers and links; query the full session for counts.
 `frames` uses one revision and one GPU device. Choose a new directory and
@@ -113,7 +112,7 @@ fails, the directory can contain a partial sequence.
 
 `holo run -` reads one plan. `--stream` reads one per line and stops on
 the first failure; earlier commits survive. MCP `run` takes `{"plan":…}`.
-Rust callers deserialize `operations::Plan` and call `operations::run`.
+Blood callers read an `operations.Plan` and call `operations.run`.
 Use `create:true` only once, `expect` for optimistic concurrency and
 `dry_run:true` to preview changes. Each step sees earlier edits; validation,
 budget or revision failures discard the entire staged update.
@@ -192,8 +191,6 @@ downloadable `.holo` program. See the [recipe guide](compose/README.md),
 ## Run a portable program
 
 ```sh
-cargo gc build --locked --release --bin holo
-export PATH="$PWD/target/release:$PATH"
 holo describe artifact
 holo play demo/portrait.holo --inputs '{"speed":0.012}'
 holo eval demo/orbit.holo --inspect --png orbit.png
@@ -202,7 +199,7 @@ holo eval demo/resonance.holo --wav chord.wav --png chord.png
 holo play demo/feedback.holo --inputs '{"speed":0.015}'
 ```
 
-While `play` runs, edit `lobes` in `demo/feedback.holo` and save. The Rune host
+While `play` runs, edit `lobes` in `demo/feedback.holo` and save. The window
 validates each new program against the current time, inputs and projection. A
 successful edit retains the named phase slot. An invalid edit leaves the prior
 program running. This example advances once per rendered frame.
@@ -214,40 +211,47 @@ An optional scalar `radius_px` (0.1–128) draws individual points instead of
 joining samples. The browser ribbon also uses `x2`, `y2`, `z2`. Renderer settings live in the
 host. The WAV adapter reads all `audio` samples as mono PCM16 at 48 kHz.
 
+## Build
+
+HoloRune is written in [Blood](https://github.com/anomalyco/blood) 0.0.19 and draws with Metal,
+so the native tools need macOS on Apple silicon. Blood needs LLVM and lld 22 on PATH.
+
+```sh
+./deps.sh                                          # once: stages the pinned script engine in pkg/
+blood build holo.main --release -o build/holo
+export PATH="$PWD/build:$PATH"
+```
+
+`deps.sh` applies the fixes in [`patches/`](patches) to PsychoScript. Each says what it fixes.
+
 ## Embed the engine
 
-Depend on `holorune-core` at `engine/` for the standalone runtime. It requires
-neither a graphics device nor a VM. The root package re-exports the core with
-`default-features = false`. Feature `renderer` adds the native renderer; the
-default `cli` adds Rune, Psychoscript, MCP and the executable.
+In a page, load `site/runtime.js`: `createRuntime()` runs `.holo` programs with no server.
+To play a world, use the [player](player/README.md).
 
-```rust
-use holorune_core::{Engine, Inputs};
+In Blood, depend on the `engine` package. It needs no graphics device, script engine or files:
 
-fn example() -> Result<(), String> {
-    let mut engine = Engine::default();
-    engine.load_str(include_str!("demo/feedback.holo"))?;
-    let inputs = Inputs::from([("speed".into(), 0.1)]);
-    let frame = engine.step(0., &inputs)?;
-    assert_eq!(frame["phase"], [0.]);
-    let branch = engine.clone();
-    assert_eq!(branch.state()["angle"], 0.1);
-    Ok(())
+```blood
+fn play(source: str) -> f64 needs { engine.Math } fails { val.Fail } {
+    let e = engine.Engine.new()
+    let _ = e.load_str(source)?
+    let frame = e.step(0.0, engine.parse_inputs(r#"{"speed":0.1}"#)?)?
+    match frame.get("phase") { .Some(phase) => phase[0], .None => 0.0 }
 }
 ```
 
-See [program semantics and live editing](engine/README.md) and
-[a minimal Rune host](examples/materialize.rs).
+Provide `engine.Math.Host` and `real.Libm` around it natively, or `engine.Math.Soft` in WebAssembly.
+See [program semantics and live editing](engine/README.md). [`packages/gpu_window`](packages/gpu_window/main.blood)
+is the smallest window with a world in it: `scene.build` a world, `gpu.Painter.paint` it into a
+texture, and hand that to the `ui` package's window.
 
 ## Session demo
 
 The existing session host offers a separate `holorune.world/1` scene model.
 An agent edits that model in [Psychoscript](https://github.com/anomalyco/psychoscript).
-A [Rune](https://github.com/anomalyco/rune) window follows each committed revision.
+A window follows each committed revision.
 
 ![Situation Room: synthetic relay delay between Nairobi and Dubai](demo/situation-room.png)
-
-Rust 1.100 and a native GPU. Tested on Apple silicon with Metal. Use `cargo gc` in this workspace; plain Cargo works on machines without the build-cache wrapper.
 
 ```sh
 holo demo
@@ -314,7 +318,7 @@ holo capture field-room.png
 holo restore baseline
 ```
 
-`render` draws the scene and label overlay. `capture` runs the entire Rune application headlessly. Both use the saved world; `render --time 3` samples without committing. Pick a new output path. `inspect` reports projected anchors, estimated label collisions, render limits, link and provenance diagnostics. An anchor inside the viewport does not guarantee an object is unobscured.
+`render` draws the scene and label overlay. `capture` runs the entire window application headlessly. Both use the saved world; `render --time 3` samples without committing. Pick a new output path. `inspect` reports projected anchors, estimated label collisions, render limits, link and provenance diagnostics. An anchor inside the viewport does not guarantee an object is unobscured.
 
 Write a program on stdin or supply a file. Host reads return copies. Staged writes become visible together at commit. An uncaught error, invalid world, or stale revision rejects the edit. A read-only script preserves undo. `restore previous` swaps back one generation; named snapshots survive further edits. Saving the same snapshot key replaces it.
 
@@ -399,33 +403,26 @@ ba session watch studio --format binary | holo -s model baku studio --stream
 
 The bridge follows evaluated visible triangles, transforms, base colors and removals. A reconnect needs a fresh full snapshot. Baku owns its scene; a refresh replaces the imported meshes. Cameras, lights, materials beyond base color and wire-only objects stay in Blender.
 
-## Embed and verify
-
-[`examples/embed.rs`](examples/embed.rs) places two independent GPU views inside a Rune layout. Use `canvas::viewport(mark)` with a unique mark and install `canvas::Canvas` on the Rune app. The callback receives app state, mark and pixel size. Return `scene::build` for each viewport. `Canvas::render_with` lets other effects share the compositor.
+## Verify
 
 ```sh
-cargo gc run --locked --example embed
-cargo gc fmt --all -- --check
-cargo gc clippy --locked --workspace --all-targets -- -D warnings
-cargo gc test --release --locked --workspace -- --include-ignored
-cargo gc test --locked --no-default-features
-cargo gc test --locked --no-default-features --features renderer
-HOLO=./target/debug/holo node compat/parity.mjs
-node --test compat/parity.test.mjs
-uv run --offline demo/earth/refresh.py --check
+blood check && blood test packages && blood lint
+for t in workflow artifacts mcp_tests; do python3 parity/$t.py build/holo; done
+node player/check.mjs                              # the player in Chrome; needs npm ci --prefix atlas
+uv run --offline demo/earth/refresh.py --check     # needs cached sgp4
 ```
 
-Ignored tests exercise a GPU and regeneration of a billion simulated points. The last check needs cached `sgp4`. See [compatibility checks](compat/README.md) and the [integration ledger](ROADMAP.md). Validation is local.
+[`parity/`](parity/README.md) also compares this build with the last Rust one, byte for byte.
+See the [integration ledger](ROADMAP.md). Validation is local.
 
 ## Public briefing
 
 `site/` is a single page with two interactive studies: the live
 `portrait.holo` graph diff and the NCSX stellarator mesh viewer.
-Run `sh web/build.sh` with `wasm32-unknown-unknown` and wasm-bindgen CLI
-0.2.130 and Node 24 to regenerate the browser module, bindings, gallery
-sources, `portrait.holo` and `resonance.holo`.
-After a native release build use `node web/parity.mjs` (Node 24) to compare
-the two runtimes, then serve `site/` over HTTP for browser testing.
+Run `sh web/build.sh` with Clang, wasm-ld, Binaryen and Node 24 to regenerate the browser
+module, bindings, gallery sources, `portrait.holo`, `resonance.holo` and the engine inside
+composed pages; then rebuild `holo`. `node web/parity.mjs` compares the native and browser
+engines. Serve `site/` over HTTP for browser testing.
 
 `node web/flights.mjs` checks the daily schedule, wraparound, replay/live
 handoff, gallery source fidelity and Wasm frame timings including output
@@ -435,19 +432,18 @@ interface. Its `lon`, `lat`, `active` and `progress` columns use stable
 schedule order. Only airborne rows have meaningful positions and progress.
 The schedule and renderer stay outside the runtime. A different evaluator
 can implement `load`, `frame` and `exportText`; validate it against the
-same samples before switching. There is no Blood runtime dependency.
+same samples before switching.
 
 `wrangler.jsonc` serves only `site/` on the Cloudflare custom domain. Verify
 changes locally before a manual `bunx wrangler deploy`. GitHub Actions are
 disabled. Never place private data or session files in `site/`. `atlas.bin`
 retains the simulated count grid from the one-billion-point demo with seed 42
-for the density test. `cargo gc test --release --locked briefing_grid -- --ignored`
-regenerates the points and compares the full count grid with that asset.
+for the density test.
 
 ## Operating limits
 
 - Sessions store current and previous worlds together, with a file lock and atomic replacement. Use a trusted local directory; session JSON and PNGs are plaintext. Do not expose the process as a public service.
-- The Rust Psychoscript VM has no ambient I/O. Programs have a 256 KiB source cap, 2 million steps, a 3 s VM timeout, 64 MiB VM heap and 16 MiB cumulative host argument budget. Native calls, serialization and GPU work have separate costs.
+- The Psychoscript VM has no ambient I/O. Programs have a 256 KiB source cap, 1 billion steps, a 10 s VM timeout, 64 MiB VM heap and 16 MiB cumulative host argument budget. Dates use UTC. Native calls, serialization and GPU work have separate costs.
 - A world is limited to 31 MiB of serialized interchange data, 100,000 entities and 500,000 geometry entries plus links combined. CPU projection budgets 16,384 anchors and 160,000 triangles. GPU compute adds up to 131,072 particles across 64 clouds. Check `viewport.truncated` before interpreting a dense visualization.
-- Native wgpu depth-tests opaque geometry and composites transparent triangles back to front. Intersecting transparent surfaces can still sort incorrectly. The first globe uses a textured analytic sphere; additional globes use the legacy geometry path. Most native geometry is CPU-projected. Bloom and decorative flow are optional. The separate Canvas, WebGL and Rune hosts have their own display controls.
+- The Metal painter depth-tests opaque geometry and composites transparent triangles back to front. Intersecting transparent surfaces can still sort incorrectly. The first globe uses a textured analytic sphere; additional globes are meshes. Most native geometry is CPU-projected. Bloom and decorative flow are optional. The separate Canvas, WebGL and window hosts have their own display controls.
 - Treat scripts as trusted local code. The host budget applies after argument materialization; [PsychoScript #433](https://github.com/anomalyco/psychoscript/issues/433) describes a memory limit gap. Isolate untrusted processes externally.

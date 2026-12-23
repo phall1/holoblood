@@ -45,7 +45,7 @@ selection tint and clipping, at the viewer resolution (up to 2× pixel ratio).
 
 ## Verification and dependencies
 
-`npm test --prefix studio` uses `../target/debug/holo` relative to this
+`npm test --prefix studio` uses `../build/holo` relative to this
 directory, or set `HOLO` to the executable path. Install test Chromium
 once with `studio/node_modules/.bin/playwright install chromium`. The test
 creates a temporary Rainier session, exports it, builds both input types

@@ -1,4 +1,4 @@
-/// The window's controls, pressed and typed at as a person does, from `src/room/tests.rs`.
+/// The window's controls, pressed and typed at as a person does.
 namespace room
 
 /// The viewer without a window: a frame settles what was asked, as `live` does.

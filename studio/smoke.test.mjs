@@ -35,7 +35,7 @@ test('world mesh filtering, metadata escaping and overwrite protection', t => {
 });
 
 function rainier(dir) {
-  const holo = process.env.HOLO || join(studio, '../target/debug/holo');
+  const holo = process.env.HOLO || join(studio, '../build/holo');
   const input = JSON.parse(readFileSync(join(studio, '../terrain/rainier.json')));
   execFileSync(holo, ['--root', dir, 'run', '-'], {
     input: JSON.stringify({ create:true, steps:[{ op:'terrain', input }] })

@@ -1,4 +1,4 @@
-/// The player, from `src/player.rs`.
+/// The player.
 namespace room
 
 const SOURCE: str = "{\"version\":1,\"size\":4,\"nodes\":{\"u\":{\"op\":\"u\"},\"t\":{\"op\":\"time\"},\"s\":{\"op\":\"state\",\"name\":\"count\",\"value\":1},\"n\":{\"op\":\"add\",\"args\":[\"s\",\"t\"]}},\"outputs\":{\"x\":\"u\",\"y\":\"s\",\"z\":\"t\"},\"next\":{\"count\":\"n\"}}"

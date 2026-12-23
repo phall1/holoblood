@@ -1,10 +1,10 @@
 // Holds this build to the Rust one: the same files, input and frames, compared byte for byte.
-//   node packages/player/compare.mjs [OURS.wasm] [RUST.wasm] [WORLD.json ...]
+//   node packages/player/compare.mjs [OURS.wasm] [RUST.wasm] [WORLD.json ...]   (tools/rust-reference makes the second)
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
-const [ours = `${root}build/player/player.wasm`, rust = `${root}player/web/player.wasm`, ...more] = process.argv.slice(2)
+const [ours = `${root}player/web/player.wasm`, rust = `${root}build/rust/player.wasm`, ...more] = process.argv.slice(2)
 
 const ROOM = 1024
 const modules = new Map()

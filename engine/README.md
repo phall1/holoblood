@@ -63,7 +63,7 @@ Revision checks cover structural edits, not simulation steps.
 `export` returns the program with original initializers. `checkpoint` substitutes
 current slot values so a fresh instance can resume with its own clock and
 inputs. Loading either into an existing engine preserves slots by name.
-Rust `Engine::clone` provides independent branches with shared immutable buffers.
+Copying an `Engine` gives an independent branch.
 
 ## Identity, limits and portability
 
@@ -79,8 +79,8 @@ last successful sample, also in plan order. Multiple IDs may share one
 address; `evaluated` counts distinct addresses. A structural change clears
 this trace. Failed samples preserve it. A load validates the whole graph; caching
 applies to evaluation. Cache entries are local to a live instance and depend
-on actual time, slot and input values. Transcendental functions can differ
-slightly across targets. There is no global verification cache.
+on actual time, slot and input values. Native runs use the system's
+transcendental functions and browsers use our own, which can differ in the last bits. There is no global verification cache.
 
 Limits: 1 MiB of source and normalized JSON, 512 nodes, 32 outputs, 128 bytes
 per identifier, size 1–1,048,576 and 8,388,608 total vector elements across

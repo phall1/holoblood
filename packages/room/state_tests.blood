@@ -1,4 +1,4 @@
-/// The state machine, from `src/room/tests.rs`.
+/// The state machine.
 namespace room
 
 priv fn node_at(position: [f32; 3], data: str) -> world.Entity fails { val.Fail } {

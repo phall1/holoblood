@@ -1,393 +1,124 @@
+// The numeric engine's bindings: `init` or `initSync` once, then `new Runtime()`.
+// A refused call throws its reason as a string.
+let wasm;
+const released = new FinalizationRegistry((handle) => wasm.runtime_close(handle));
+
+/** Lends `use` the arguments' bytes as (pointer, length) pairs in WebAssembly memory. */
+function lend(texts, use) {
+  const lent = [];
+  try {
+    for (const text of texts) {
+      const bytes = new TextEncoder().encode(text);
+      const at = reserve(bytes.length);
+      lent.push([at, bytes.length]);
+      new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
+    }
+    return use(...lent.flat());
+  } finally {
+    for (const [at, size] of lent) wasm.blood_free(at, size || 1);
+  }
+}
+
+function reserve(size) {
+  const at = wasm.blood_alloc(size || 1, 16) >>> 0;
+  if (!at) throw new RangeError("Out of WebAssembly memory");
+  return at;
+}
+
+function copyOut(size, fill, read) {
+  const at = reserve(size);
+  try {
+    fill(at);
+    return read(wasm.memory.buffer, at);
+  } finally {
+    wasm.blood_free(at, size || 1);
+  }
+}
+
 export class Runtime {
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        RuntimeFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_runtime_free(ptr, 0);
-    }
-    /**
-     * @returns {string}
-     */
-    checkpoint() {
-        let deferred2_0;
-        let deferred2_1;
-        try {
-            const ret = wasm.runtime_checkpoint(this.__wbg_ptr);
-            var ptr1 = ret[0];
-            var len1 = ret[1];
-            if (ret[3]) {
-                ptr1 = 0; len1 = 0;
-                throw takeFromExternrefTable0(ret[2]);
-            }
-            deferred2_0 = ptr1;
-            deferred2_1 = len1;
-            return getStringFromWasm0(ptr1, len1);
-        } finally {
-            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    inspect() {
-        let deferred2_0;
-        let deferred2_1;
-        try {
-            const ret = wasm.runtime_inspect(this.__wbg_ptr);
-            var ptr1 = ret[0];
-            var len1 = ret[1];
-            if (ret[3]) {
-                ptr1 = 0; len1 = 0;
-                throw takeFromExternrefTable0(ret[2]);
-            }
-            deferred2_0 = ptr1;
-            deferred2_1 = len1;
-            return getStringFromWasm0(ptr1, len1);
-        } finally {
-            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-        }
-    }
-    /**
-     * @param {string} source
-     * @returns {string}
-     */
-    load(source) {
-        let deferred3_0;
-        let deferred3_1;
-        try {
-            const ptr0 = passStringToWasm0(source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            const len0 = WASM_VECTOR_LEN;
-            const ret = wasm.runtime_load(this.__wbg_ptr, ptr0, len0);
-            var ptr2 = ret[0];
-            var len2 = ret[1];
-            if (ret[3]) {
-                ptr2 = 0; len2 = 0;
-                throw takeFromExternrefTable0(ret[2]);
-            }
-            deferred3_0 = ptr2;
-            deferred3_1 = len2;
-            return getStringFromWasm0(ptr2, len2);
-        } finally {
-            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-        }
-    }
-    constructor() {
-        const ret = wasm.runtime_new();
-        this.__wbg_ptr = ret;
-        RuntimeFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-    /**
-     * @param {string} edit
-     * @returns {string}
-     */
-    patch(edit) {
-        let deferred3_0;
-        let deferred3_1;
-        try {
-            const ptr0 = passStringToWasm0(edit, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            const len0 = WASM_VECTOR_LEN;
-            const ret = wasm.runtime_patch(this.__wbg_ptr, ptr0, len0);
-            var ptr2 = ret[0];
-            var len2 = ret[1];
-            if (ret[3]) {
-                ptr2 = 0; len2 = 0;
-                throw takeFromExternrefTable0(ret[2]);
-            }
-            deferred3_0 = ptr2;
-            deferred3_1 = len2;
-            return getStringFromWasm0(ptr2, len2);
-        } finally {
-            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-        }
-    }
-    /**
-     * @returns {string}
-     */
-    program() {
-        let deferred2_0;
-        let deferred2_1;
-        try {
-            const ret = wasm.runtime_program(this.__wbg_ptr);
-            var ptr1 = ret[0];
-            var len1 = ret[1];
-            if (ret[3]) {
-                ptr1 = 0; len1 = 0;
-                throw takeFromExternrefTable0(ret[2]);
-            }
-            deferred2_0 = ptr1;
-            deferred2_1 = len1;
-            return getStringFromWasm0(ptr1, len1);
-        } finally {
-            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-        }
-    }
-    /**
-     * @param {number} time
-     * @param {string} inputs
-     * @param {boolean} advance
-     */
-    sample(time, inputs, advance) {
-        const val2 = +time;
-        const val3 = +advance;
-        const ptr0 = passStringToWasm0(inputs, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.runtime_sample(this.__wbg_ptr, val2, ptr0, len0, val3);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * @param {string} name
-     * @returns {Float64Array}
-     */
-    take(name) {
-        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.runtime_take(this.__wbg_ptr, ptr0, len0);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
-        return v2;
-    }
-}
-if (Symbol.dispose) Runtime.prototype[Symbol.dispose] = Runtime.prototype.free;
-function __wbg_get_imports() {
-    const import0 = {
-        __proto__: null,
-        __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
-            throw new Error(getStringFromWasm0(arg0, arg1));
-        },
-        __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Ref(String) -> Externref`.
-            const ret = getStringFromWasm0(arg0, arg1);
-            return ret;
-        },
-        __wbindgen_init_externref_table: function() {
-            const table = wasm.__wbindgen_externrefs;
-            table.set(0, undefined);
-            table.set(1024, undefined);
-            table.set(1025, null);
-            table.set(1026, true);
-            table.set(1027, false);
-        },
-    };
-    return {
-        __proto__: null,
-        "./holorune_bg.js": import0,
-    };
+  #handle = wasm.runtime_open();
+  constructor() {
+    if (!this.#handle) throw new Error("Too many runtimes are open at once");
+    released.register(this, this.#handle, this);
+  }
+  free() {
+    if (!this.#handle) return;
+    released.unregister(this);
+    wasm.runtime_close(this.#handle);
+    this.#handle = 0n;
+  }
+  /** Text the last call left, or its refusal. */
+  #reply(answer) {
+    const size = answer < 0 ? ~answer : answer;
+    const text = copyOut(
+      size,
+      (at) => wasm.runtime_reply(this.#handle, at, size),
+      (memory, at) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(memory, at, size)),
+    );
+    if (answer < 0) throw text;
+    return text;
+  }
+  #open() {
+    if (!this.#handle) throw new Error("This runtime was freed");
+    return this.#handle;
+  }
+  load(source) {
+    return this.#reply(lend([source], (at, size) => wasm.runtime_load(this.#open(), at, size)));
+  }
+  program() {
+    return this.#reply(wasm.runtime_program(this.#open()));
+  }
+  checkpoint() {
+    return this.#reply(wasm.runtime_checkpoint(this.#open()));
+  }
+  patch(edit) {
+    return this.#reply(lend([edit], (at, size) => wasm.runtime_patch(this.#open(), at, size)));
+  }
+  inspect() {
+    return this.#reply(wasm.runtime_inspect(this.#open()));
+  }
+  sample(time, inputs, advance) {
+    this.#reply(lend([inputs], (at, size) => wasm.runtime_sample(this.#open(), time, at, size, advance ? 1 : 0)));
+  }
+  /** One output of the last sample as a Float64Array; it can be taken once. */
+  take(name) {
+    const count = lend([name], (at, size) => wasm.runtime_take(this.#open(), at, size));
+    if (count < 0) this.#reply(count);
+    return copyOut(
+      count * 8,
+      (at) => wasm.runtime_values(this.#handle, at, count),
+      (memory, at) => new Float64Array(memory, at, count).slice(),
+    );
+  }
 }
 
-const RuntimeFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_runtime_free(ptr, 1));
-
-function getArrayF64FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
+function start(instance) {
+  instance.exports.__wasm_call_ctors?.();
+  wasm = instance.exports;
+  return wasm;
 }
 
-let cachedFloat64ArrayMemory0 = null;
-function getFloat64ArrayMemory0() {
-    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
-        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
-    }
-    return cachedFloat64ArrayMemory0;
+/** Starts from `{ module }`: a WebAssembly.Module or its bytes. */
+export function initSync({ module }) {
+  if (wasm) return wasm;
+  const compiled = module instanceof WebAssembly.Module ? module : new WebAssembly.Module(module);
+  return start(new WebAssembly.Instance(compiled, {}));
 }
 
-function getStringFromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+async function open(source) {
+  if (source instanceof WebAssembly.Module) return WebAssembly.instantiate(source, {});
+  if (typeof source === "string" || source instanceof URL || source instanceof Request) source = fetch(source);
+  source = await source;
+  if (!(source instanceof Response)) return (await WebAssembly.instantiate(source, {})).instance;
+  if (!source.ok) throw new Error(`failed to fetch Wasm: ${source.status} ${source.statusText} fetching '${source.url}'`);
+  return (await WebAssembly.instantiate(await source.arrayBuffer(), {})).instance;
 }
 
-let cachedUint8ArrayMemory0 = null;
-function getUint8ArrayMemory0() {
-    if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
-        cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
-    }
-    return cachedUint8ArrayMemory0;
+let opening;
+/** Starts from `{ module_or_path }`, by default `holorune_bg.wasm` beside this file. */
+export default function init(options = {}) {
+  if (wasm) return Promise.resolve(wasm);
+  opening ??= open(options.module_or_path ?? new URL("holorune_bg.wasm", import.meta.url)).then(start);
+  opening.catch(() => (opening = undefined));
+  return opening;
 }
-
-function passStringToWasm0(arg, malloc, realloc) {
-    if (realloc === undefined) {
-        const buf = cachedTextEncoder.encode(arg);
-        const ptr = malloc(buf.length, 1) >>> 0;
-        getUint8ArrayMemory0().subarray(ptr, ptr + buf.length).set(buf);
-        WASM_VECTOR_LEN = buf.length;
-        return ptr;
-    }
-
-    let len = arg.length;
-    let ptr = malloc(len, 1) >>> 0;
-
-    const mem = getUint8ArrayMemory0();
-
-    let offset = 0;
-
-    for (; offset < len; offset++) {
-        const code = arg.charCodeAt(offset);
-        if (code > 0x7F) break;
-        mem[ptr + offset] = code;
-    }
-    if (offset !== len) {
-        if (offset !== 0) {
-            arg = arg.slice(offset);
-        }
-        ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
-        const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
-        const ret = cachedTextEncoder.encodeInto(arg, view);
-
-        offset += ret.written;
-        ptr = realloc(ptr, len, offset, 1) >>> 0;
-    }
-
-    WASM_VECTOR_LEN = offset;
-    return ptr;
-}
-
-function takeFromExternrefTable0(idx) {
-    const value = wasm.__wbindgen_externrefs.get(idx);
-    wasm.__externref_table_dealloc(idx);
-    return value;
-}
-
-let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
-cachedTextDecoder.decode();
-const MAX_SAFARI_DECODE_BYTES = 2146435072;
-let numBytesDecoded = 0;
-function decodeText(bytes) {
-    numBytesDecoded += bytes.length;
-    if (numBytesDecoded >= MAX_SAFARI_DECODE_BYTES) {
-        cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
-        cachedTextDecoder.decode();
-        numBytesDecoded = bytes.length;
-    }
-    return cachedTextDecoder.decode(bytes);
-}
-
-const cachedTextEncoder = new TextEncoder();
-
-if (!('encodeInto' in cachedTextEncoder)) {
-    cachedTextEncoder.encodeInto = function (arg, view) {
-        const buf = cachedTextEncoder.encode(arg);
-        view.set(buf);
-        return {
-            read: arg.length,
-            written: buf.length
-        };
-    };
-}
-
-let WASM_VECTOR_LEN = 0;
-
-let wasmModule, wasmInstance, wasm;
-function __wbg_finalize_init(instance, module) {
-    wasmInstance = instance;
-    wasm = instance.exports;
-    wasmModule = module;
-    cachedFloat64ArrayMemory0 = null;
-    cachedUint8ArrayMemory0 = null;
-    wasm.__wbindgen_start();
-    return wasm;
-}
-
-async function __wbg_load(module, imports) {
-    if (typeof Response === 'function' && module instanceof Response) {
-        if (!module.ok) {
-            throw new Error(`failed to fetch Wasm: ${module.status} ${module.statusText} fetching '${module.url}'`);
-        }
-
-        if (typeof WebAssembly.instantiateStreaming === 'function') {
-            try {
-                return await WebAssembly.instantiateStreaming(module, imports);
-            } catch (e) {
-                const validResponse = expectedResponseType(module.type);
-
-                if (validResponse && module.headers.get('Content-Type') !== 'application/wasm') {
-                    console.warn("`WebAssembly.instantiateStreaming` failed because your server does not serve Wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n", e);
-
-                } else { throw e; }
-            }
-        }
-
-        const bytes = await module.arrayBuffer();
-        return await WebAssembly.instantiate(bytes, imports);
-    } else {
-        const instance = await WebAssembly.instantiate(module, imports);
-
-        if (instance instanceof WebAssembly.Instance) {
-            return { instance, module };
-        } else {
-            return instance;
-        }
-    }
-
-    function expectedResponseType(type) {
-        switch (type) {
-            case 'basic': case 'cors': case 'default': return true;
-        }
-        return false;
-    }
-}
-
-function initSync(module) {
-    if (wasm !== undefined) return wasm;
-
-
-    if (module !== undefined) {
-        if (Object.getPrototypeOf(module) === Object.prototype) {
-            ({module} = module)
-        } else {
-            console.warn('using deprecated parameters for `initSync()`; pass a single object instead')
-        }
-    }
-
-    const imports = __wbg_get_imports();
-    if (!(module instanceof WebAssembly.Module)) {
-        module = new WebAssembly.Module(module);
-    }
-    const instance = new WebAssembly.Instance(module, imports);
-    return __wbg_finalize_init(instance, module);
-}
-
-let __wbg_init_promise;
-async function __wbg_init(module_or_path) {
-    if (wasm !== undefined) return wasm;
-    if (__wbg_init_promise === undefined) {
-        __wbg_init_promise = __wbg_init_once(module_or_path);
-        __wbg_init_promise.catch(() => { __wbg_init_promise = undefined; });
-    }
-    return __wbg_init_promise;
-}
-
-async function __wbg_init_once(module_or_path) {
-
-    if (module_or_path !== undefined) {
-        if (Object.getPrototypeOf(module_or_path) === Object.prototype) {
-            ({module_or_path} = module_or_path)
-        } else {
-            console.warn('using deprecated parameters for the initialization function; pass a single object instead')
-        }
-    }
-
-    if (module_or_path === undefined) {
-        module_or_path = new URL('holorune_bg.wasm', import.meta.url);
-    }
-    const imports = __wbg_get_imports();
-
-    if (typeof module_or_path === 'string' || (typeof Request === 'function' && module_or_path instanceof Request) || (typeof URL === 'function' && module_or_path instanceof URL)) {
-        module_or_path = fetch(module_or_path);
-    }
-
-    const { instance, module } = await __wbg_load(await module_or_path, imports);
-
-    return __wbg_finalize_init(instance, module);
-}
-
-export { initSync, __wbg_init as default };

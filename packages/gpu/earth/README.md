@@ -2,7 +2,7 @@
 
 **Image credit: NASA Earth Observatory.** Reto Stöckli, NASA Goddard Space
 Flight Center, *Blue Marble: Next Generation*, July 2004, with topography and
-bathymetry. `blue_marble.blood` holds the original [5400 × 2700 NASA JPEG](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography-bathymetry/july/world.topo.bathy.200407.3x5400x2700.jpg)
+bathymetry. `blue-marble.jpg` is the original [5400 × 2700 NASA JPEG](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography-bathymetry/july/world.topo.bathy.200407.3x5400x2700.jpg)
 (2,308,798 bytes; SHA-256 `4f4240673a3a1b173d61b92ca4b07bac5fd17059ea5f725ba6da5a9c5386b7ba`).
 
 NASA's [dataset credits](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/#hds-sidebar-nav-5)

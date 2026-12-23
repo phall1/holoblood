@@ -17,7 +17,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parent
-HOLO = Path(os.environ.get("HOLO", ROOT.parent / "target/debug/holo"))
+HOLO = Path(os.environ.get("HOLO", ROOT.parent / "build/holo"))
 
 
 class ExportTests(unittest.TestCase):

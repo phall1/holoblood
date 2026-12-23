@@ -28,7 +28,7 @@ repeated or unknown keys, and names the line, column or entity at fault.
 
 ## How it works
 
-`src/` reads the file into typed values, runs the clock and camera, and writes
+[`packages/player`](../packages/player) reads the file into typed values, runs the clock and camera, and writes
 clip-space vertices and label positions into linear memory. It has no imports.
 `web/gpu.js` submits the vertices to WebGPU, or WebGL2 without it.
 `web/player.js` handles files, input and label elements.
@@ -39,9 +39,10 @@ when the page is sandboxed without `allow-same-origin`.
 ## Build and check
 
 ```sh
-cargo gc test -p holorune-player
-player/build.sh           # web/player.wasm; needs Binaryen
-node player/check.mjs     # needs npm ci --prefix atlas and Chrome; writes player/shots/
+blood test packages/player
+packages/player/build.sh           # player/web/player.wasm; needs Clang, wasm-ld and Binaryen
+node player/check.mjs              # needs npm ci --prefix atlas and Chrome; writes player/shots/
+node packages/player/compare.mjs   # against the last Rust player; run tools/rust-reference first
 ```
 
 `check.mjs` opens the player in a sandboxed iframe on both graphics backends and

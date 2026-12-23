@@ -1,11 +1,11 @@
 // Runs the same calls through two builds of the engine and compares every reply and every bit.
-// usage: node compare.mjs [OURS] [RUST]   (folders with holorune.js and holorune_bg.wasm)
+// usage: node compare.mjs [OURS] [RUST]   (folders with holorune.js and holorune_bg.wasm; tools/rust-reference makes the second)
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = resolve(import.meta.dirname, "../..");
-const folders = [process.argv[2] ?? `${root}/build/web`, process.argv[3] ?? `${root}/site`].map((f) => resolve(f));
+const folders = [process.argv[2] ?? `${root}/site`, process.argv[3] ?? `${root}/build/rust`].map((f) => resolve(f));
 const engines = [];
 for (const folder of folders) {
   const module = await import(pathToFileURL(`${folder}/holorune.js`));
