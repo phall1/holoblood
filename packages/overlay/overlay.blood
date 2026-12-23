@@ -1,0 +1,150 @@
+/// Screen-space annotations for opaque sRGB exports.
+namespace overlay
+
+@derive(Copy, Eq)
+pub struct Ink { r: u8, g: u8, b: u8 }
+
+priv const GRAPHITE: Ink = Ink { r: 24, g: 26, b: 29 }
+priv const WHITE: Ink = Ink { r: 243, g: 241, b: 235 }
+
+/// The frame's size, the text size, and the colors for text, its halo and the selection.
+@derive(Copy)
+pub struct Canvas { w: i32, h: i32, em: i32, ink: Ink, halo: Ink, accent: Ink }
+
+@inline
+pub fn Canvas.blend(c: Canvas, mut pixels: [u8], x: i32, y: i32, ink: Ink, opacity: u8) {
+    if x < 0 || y < 0 || x >= c.w || y >= c.h { return }
+    let i = (y.to_u64() * c.w.to_u64() + x.to_u64()) * 4
+    let a = opacity.to_u32()
+    pixels[i] = mixed(pixels[i], ink.r, a)
+    pixels[i + 1] = mixed(pixels[i + 1], ink.g, a)
+    pixels[i + 2] = mixed(pixels[i + 2], ink.b, a)
+}
+
+@inline
+priv fn mixed(under: u8, over: u8, a: u32) -> u8 { ((under.to_u32() * (255 - a) + over.to_u32() * a + 127) / 255).to_u8() }
+
+/// Paints the scene's labels, and its time when that is not 0, over an RGBA image of it. A frame too
+/// small to letter stays as it is.
+pub fn paint(mut pixels: [u8], width: u32, height: u32, w: world.World, s: scene.Scene, face: font.Font) {
+    if !legible(width, height, pixels.len()) { return }
+    let accent = w.style.accent
+    let c = Canvas {
+        w: width.to_i32()
+        h: height.to_i32()
+        em: std.num.clamp(std.num.min(width, height) / 45, 13, 64).to_i32()
+        ink: if w.style.paper { GRAPHITE } else { WHITE }
+        halo: if w.style.paper { WHITE } else { GRAPHITE }
+        accent: Ink { r: world.srgb(accent[0]), g: world.srgb(accent[1]), b: world.srgb(accent[2]) }
+    }
+    let placed = annotate(c, mut pixels, w, s, face)
+    draw_clock(c, mut pixels, w.time, placed, face)
+}
+
+priv const WIDEST: u32 = 0x3fff_ffff
+
+priv fn legible(width: u32, height: u32, bytes: u64) -> bool {
+    width >= 80 && width <= WIDEST && height >= 32 && height <= WIDEST && width.to_u64() * height.to_u64() <= bytes / 4
+}
+
+/// The script chooses the time origin, so this never reads a large number as a date.
+priv fn draw_clock(c: Canvas, mut pixels: [u8], time: f64, placed: Vec<Callout>, face: font.Font) {
+    if time == 0.0 || c.w < 320 || c.h < 160 { return }
+    let text = "t = "
+    std.text.push_f64_ties_even(mut text, time, 2)
+    text.push(" s")
+    let .Some(line) = fit(face, text, c.em.to_f32() * 0.85, c.w / 2) else { return }
+    let area = Rect { x: c.w - c.em - line.width, y: c.h - 2 * c.em, w: line.width, h: c.em }
+    for o in placed { if area.overlaps(o.plate, c.em) || area.overlaps(o.leader, c.em) { return } }
+    line.draw(face, c, mut pixels, area.x, area.y + c.em * 3 / 4, c.ink)
+}
+
+/// Letters the selection, then the rest until the frame has its share.
+priv fn annotate(c: Canvas, mut pixels: [u8], w: world.World, s: scene.Scene, face: font.Font) -> Vec<Callout> {
+    let anchors: Map<str, u64> = Map.new()
+    for i in 0..s.points.len() { anchors.insert(s.points[i].id.clone(), i) }
+    let cells: Set<(i32, i32)> = []
+    for i in anchors.values() { let _ = cells.insert((s.points[i].x.to_i32() / c.em, s.points[i].y.to_i32() / c.em)) }
+    let share = ((c.w / c.em).to_u64() * (c.h / c.em).to_u64() / 100)
+    let budget = std.num.clamp(share, 1, 64)
+    let placed: Vec<Callout> = []
+    for chosen in [true, false] {
+        for label in s.labels {
+            if is_selected(w, label.id) != chosen { continue }
+            let .Some(at) = anchor_of(c, label, s, anchors) else { continue }
+            if caption(c, mut pixels, placed, cells, at, label, w, face) is .Some(o) { placed.push(o) }
+            if placed.len() >= budget { return placed }
+        }
+    }
+    placed
+}
+
+priv fn is_selected(w: world.World, id: str) -> bool { w.selected is .Some(chosen) && chosen == id }
+
+/// The label's marker, or the label's own place when it has none. Nothing outside the frame.
+priv fn anchor_of(c: Canvas, label: scene.Label, s: scene.Scene, anchors: Map<str, u64>) -> Option<Spot> {
+    let (x, y) = match anchors.lookup(label.id) { .Some(i) => (s.points[i].x, s.points[i].y), .None => (label.x, label.y) }
+    if !(x >= 0.0 && x < c.w.to_f32() && y >= 0.0 && y < c.h.to_f32()) { return .None }
+    .Some(Spot { x: x.round().to_i32(), y: y.round().to_i32() })
+}
+
+/// Draws one label where there is room, with its evidence below when it is selected and that fits.
+priv fn caption(
+    c: Canvas, mut pixels: [u8], placed: Vec<Callout>, cells: Set<(i32, i32)>, at: Spot, label: scene.Label, w: world.World, face: font.Font,
+) -> Option<Callout> {
+    let em = c.em
+    let selected = is_selected(w, label.id)
+    let space = std.num.max(at.x, c.w - at.x)
+    // A narrow frame keeps the most room for its title with a level leader.
+    let rise: i32 = if space < 5 * em { 0 } else { em }
+    let room = std.num.min(space - em - 3 * (em / 3) - rise * 2 / 3, 22 * em)
+    let title = fit(face, label.text, em.to_f32(), room)?
+    let detail: Option<Line> = if selected { detail_of(w, label.id, em, room, face) } else { .None }
+    if detail is .Some(line) {
+        let size = Size { w: std.num.max(title.width, line.width) + 2 * (em / 3), h: 2 * em + em / 3 }
+        if place(c, placed, cells, at, size, selected) is .Some(o) {
+            o.draw(face, c, mut pixels, title, detail, selected)
+            return .Some(o)
+        }
+    }
+    let o = place(c, placed, cells, at, Size { w: title.width + 2 * (em / 3), h: em + em / 3 }, selected)?
+    o.draw(face, c, mut pixels, title, .None, selected)
+    .Some(o)
+}
+
+priv fn detail_of(w: world.World, id: str, em: i32, room: i32, face: font.Font) -> Option<Line> {
+    let i = w.entities.find(id)?
+    let line = fit(face, evidence(w.entities.items[i]), em.to_f32() * 0.8, 0x7fff_ffff)?
+    if line.width <= room { .Some(line) } else { .None }
+}
+
+priv fn evidence(e: world.Entity) -> str {
+    let parts: Vec<str> = []
+    if !e.status.is_empty() { parts.push(e.status.clone()) }
+    if e.confidence is .Some(c) {
+        let text: str = ""
+        std.text.push_f32_ties_even(mut text, 100.0 * c, 0)
+        text.push("% confidence")
+        parts.push(text)
+    }
+    if coordinates(e.data) is .Some(text) { parts.push(text) }
+    std.text.join(parts, "  \u{b7}  ")
+}
+
+/// Only a stated and valid place on Earth, never one worked out from a position.
+priv fn coordinates(d: val.Value) -> Option<str> {
+    let lat = degrees(d, "latitude", "lat")?
+    let lon = degrees(d, "longitude", "lon")?
+    if lat.abs() > 90.0 || lon.abs() > 180.0 { return .None }
+    let out: str = ""
+    std.text.push_f64_ties_even(mut out, lat.abs(), 2)
+    out.push(if lat < 0.0 { "\u{b0}S  " } else { "\u{b0}N  " })
+    std.text.push_f64_ties_even(mut out, lon.abs(), 2)
+    out.push(if lon < 0.0 { "\u{b0}W" } else { "\u{b0}E" })
+    .Some(out)
+}
+
+priv fn degrees(d: val.Value, name: str, short: str) -> Option<f64> {
+    if d.f64_of(name) is .Some(x) { return .Some(x) }
+    d.f64_of(short)
+}
