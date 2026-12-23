@@ -43,6 +43,42 @@ def compare(kind, name, args, stdin=b"", setup=None):
     return results[0]
 
 
+def pixels(png):
+    """The colours of an opaque picture, as sips (macOS) decodes it: rows of blue, green, red."""
+    with tempfile.TemporaryDirectory() as d:
+        source, bitmap = pathlib.Path(d, "a.png"), pathlib.Path(d, "a.bmp")
+        source.write_bytes(png)
+        subprocess.run(["sips", "-s", "format", "bmp", source, "--out", bitmap], capture_output=True, check=True)
+        data = bitmap.read_bytes()
+    start, width, height = (int.from_bytes(data[at:at + 4], "little", signed=True) for at in (10, 18, 22))
+    step = data[28] // 8
+    row = (width * step + 3) & ~3
+    rows = [data[start + y * row:][:width * step] for y in range(abs(height))]
+    if height > 0:
+        rows.reverse()
+    whole = b"".join(rows)
+    if step == 4 and set(whole[3::4]) != {255}:
+        raise SystemExit("a picture is not opaque")
+    return (width, abs(height)), [whole[c::step] for c in range(3)]
+
+
+def same_picture(name, args):
+    """The same report and the same pixels; the encoders pack them differently."""
+    done = []
+    for binary in (HOLO, ORACLE):
+        with tempfile.TemporaryDirectory() as d:
+            done.append(run(binary, args, pathlib.Path(d)))
+    counts["pictures"] = counts.get("pictures", 0) + 1
+    (size, ours), (other, theirs) = (pixels(r[3]["a.png"]) if "a.png" in r[3] else (None, r[2]) for r in done)
+    if done[0][:3] != done[1][:3] or size != other or size is None:
+        failures.append(name)
+        return print("DIFFERS picture", name, done[0][:3], done[1][:3], size, other)
+    apart = [abs(a - b) for x, y in zip(ours, theirs) for a, b in zip(x, y) if a != b]
+    print(f"picture {name}: {len(apart)} of {3 * size[0] * size[1]} channels differ, by {max(apart, default=0)} at most")
+    if max(apart, default=0) > 0:
+        failures.append(name)
+
+
 def text(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=lambda _: "absent")
 
@@ -56,7 +92,8 @@ for name in programs:
 compare("eval", "wav", ["eval", str(demo / "resonance.holo"), "--wav", "a.wav"])
 if PICTURES:
     for name in programs:
-        compare("eval", f"{name} png", ["eval", str(demo / f"{name}.holo"), "--png", "a.png", "--inputs", INPUTS.get(name, "{}")])
+        args = ["eval", str(demo / f"{name}.holo"), "--png", "a.png", "--inputs", INPUTS.get(name, "{}")]
+        same_picture(name, args)
 
 
 def existing(d):
