@@ -13,7 +13,7 @@ pub struct Font {
     height: f32
 }
 
-/// Unpacks the face, which takes a few milliseconds: keep it to draw more than once.
+/// Unpacks the face, which takes about a millisecond: keep it to draw more than once.
 pub fn noto() -> Font {
     let packed = std.enc.base64_decode_vec(NOTO, .Standard) ?? []
     let data = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: NOTO_BYTES, size_hint: NOTO_BYTES }) ?? []
