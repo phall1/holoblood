@@ -1,0 +1,7 @@
+/// `shot`: one continuous take from a bearing ball to low Earth orbit and back into the ball.
+/// Geometry, motion, camera, lettering and shaders. The page only hands the bytes to WebGL.
+Package {
+    name: "shot"
+    deps: [Dep { name: "cells" }, Dep { name: "world" }]
+    ffi: Ffi { symbols: ["shot_*", "blood_alloc", "blood_free"] }
+}

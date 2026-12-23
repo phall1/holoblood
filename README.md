@@ -69,7 +69,7 @@ charts and `.holo` programs are being added. Host `player/web/` once:
 | Motion | keyframes for position, size, colour, shape and camera on one timeline |
 | Geography | globe with NASA imagery, tracks over time, up to 4.3 billion counted points |
 | Data | charts, projections of any records, force-directed graphs, live streams |
-| Evidence | sources, confidence and status on every object; cases with citations and disputes |
+| Evidence | sources, confidence and status on every object |
 
 A `.holo` file is smaller still: a numeric program that computes curves, points or sound from time and
 a few inputs. See [its format](packages/engine/README.md).
@@ -90,6 +90,17 @@ holo baku studio                                # geometry from a running Baku s
 
 [examples/baltic.json](examples/baltic.json) is a plan: several steps that commit together or not at
 all. It joins ships, sanctions, companies and ports from [public records](maritime/README.md).
+
+## The take
+
+The [site](https://holoblood.phall.io) opens on one continuous shot, from an 11 mm bearing ball through an
+engine, an aircraft, a ship and low Earth orbit, back into the ball. [packages/shot](packages/shot) is all of
+it: geometry, flight, camera, lettering and shaders, in Blood, as one WebAssembly file. The page hands its
+bytes to WebGL2. It is a program, not a `holoblood.world/1` file, and it builds on Linux too:
+
+```sh
+blood test packages/shot && packages/shot/build.sh      # writes site/shot/shot.wasm
+```
 
 ## Demos
 

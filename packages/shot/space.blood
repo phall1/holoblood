@@ -1,0 +1,76 @@
+/// Points and poses in metres, in f64: the take spans ten orders of magnitude.
+namespace shot
+
+pub const TAU: f64 = 6.283185307179586
+
+@derive(Copy)
+pub struct V3 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V3.mul(a: V3, k: f64) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+pub fn V3.dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn V3.size(a: V3) -> f64 { std.f64.sqrt(a.dot(a)) }
+pub fn V3.unit(a: V3) -> V3 {
+    let n = a.size()
+    if n == 0.0 { v3(0.0, 0.0, 1.0) } else { a.mul(1.0 / n) }
+}
+pub fn V3.toward(a: V3, b: V3, t: f64) -> V3 { a.add(b.sub(a).mul(t)) }
+pub fn V3.narrow(a: V3) -> [f32; 3] { [a.x.to_f32(), a.y.to_f32(), a.z.to_f32()] }
+
+/// A place, a size and three unit axes.
+@derive(Copy)
+pub struct Pose {
+    x: V3 = V3 { x: 1.0 }
+    y: V3 = V3 { y: 1.0 }
+    z: V3 = V3 { z: 1.0 }
+    at: V3 = V3 {}
+    size: f64 = 1.0
+}
+
+pub fn Pose.turn(p: Pose, a: V3) -> V3 { p.x.mul(a.x).add(p.y.mul(a.y)).add(p.z.mul(a.z)) }
+pub fn Pose.point(p: Pose, a: V3) -> V3 { p.at.add(p.turn(a).mul(p.size)) }
+/// The pose `child` has when it is given relative to `p`.
+pub fn Pose.hold(p: Pose, child: Pose) -> Pose {
+    Pose { x: p.turn(child.x), y: p.turn(child.y), z: p.turn(child.z), at: p.point(child.at), size: p.size * child.size }
+}
+/// A point seen from inside the pose.
+pub fn Pose.inside(p: Pose, a: V3) -> V3 {
+    let d = a.sub(p.at).mul(1.0 / p.size)
+    v3(d.dot(p.x), d.dot(p.y), d.dot(p.z))
+}
+
+pub fn put(x: f64, y: f64, z: f64) -> Pose { Pose { at: v3(x, y, z) } }
+pub fn roll(a: f64) -> Pose {
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    Pose { x: v3(c, s, 0.0), y: v3(-s, c, 0.0) }
+}
+pub fn pitch(a: f64) -> Pose {
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    Pose { y: v3(0.0, c, -s), z: v3(0.0, s, c) }
+}
+pub fn yaw(a: f64) -> Pose {
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    Pose { x: v3(c, 0.0, -s), z: v3(s, 0.0, c) }
+}
+/// Looks along `z`, with `up` as near upright as it can be.
+pub fn aim(at: V3, z: V3, up: V3) -> Pose {
+    let f = z.unit()
+    let r = up.cross(f).unit()
+    Pose { x: r, y: f.cross(r), z: f, at }
+}
+
+pub fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+pub fn unit(t: f64) -> f64 { t.max(0.0).min(1.0) }
+/// 0 before `a`, 1 after `b`, smooth between.
+pub fn ease(a: f64, b: f64, t: f64) -> f64 {
+    let u = unit((t - a) / (b - a))
+    u * u * (3.0 - 2.0 * u)
+}
+/// 1 inside `a..b`, falling to 0 over `edge` on both sides.
+pub fn during(a: f64, b: f64, edge: f64, t: f64) -> f64 { ease(a, a + edge, t) * (1.0 - ease(b - edge, b, t)) }
+pub fn fract(x: f64) -> f64 { x - std.f64.floor(x) }
+/// The same number from 0 to 1 for the same `n`, with no pattern to the eye.
+pub fn chance(n: f64) -> f64 { fract(std.f64.sin(n * 12.9898 + 4.1414) * 43758.5453) }

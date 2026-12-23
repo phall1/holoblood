@@ -82,7 +82,6 @@ priv fn whole(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value nee
         "nearby" => spatial.query(w, a[0].clone())?
         "terrain" => terrain.apply(mut w, a[0])?
         "volume" => volume.apply(mut w, a[0])?
-        "case" => evidence_case.apply(mut w, a[0])?
         "project" => projection.apply(mut w, a[0])?
         "remove" => remove(mut w, id_of(a[0])?)
         "entities" => w.entities.to_value()

@@ -21,7 +21,6 @@ world.terrain(tile)         import a height grid; see holo describe terrain
 world.volume(request)      derive voxel mesh and provenance; see holo describe volume
 world.style(request)       set preset or patch palette; see holo describe style
 world.project(request)     map evidence onto analytical axes; see holo describe project
-world.case(request)        cite, review and report evidence; see holo describe case
 world.inspect()            staged world including density metadata
 world.cell(lon,lat)        exact aggregate count and bounds, degrees
 world.select(id)           select by id; pass null to clear

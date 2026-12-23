@@ -1,0 +1,319 @@
+/// The take: where everything is at a moment, and what the camera sees of it.
+namespace shot
+
+/// Seconds. At the end the picture is the first one again.
+pub const LENGTH: f64 = 64.0
+/// The tangent of half the angle the camera sees from top to bottom is one over this.
+priv const FOCAL: f64 = 2.9
+priv const CORE: V3 = V3 { y: -EARTH }
+
+/// One part as the GPU draws it.
+@derive(Copy)
+@repr(C)
+pub struct Draw {
+    view: [f32; 16]
+    eye: [f32; 3]
+    grow: f32
+    gain: f32
+    /// Below zero when it hides nothing behind it.
+    fill: f32
+    wave: f32
+    flash: f32
+    lines: [u32; 2]
+    faces: [u32; 2]
+}
+
+@derive(Copy)
+priv enum Spot { Ball, Bearing, Gears, Engine, Jet, Ship, Craft, Globe }
+
+@derive(Copy)
+priv struct Key { t: f64, on: Spot, far: f64, yaw: f64, pitch: f64 }
+
+/// The camera: what it looks at, from how far, and from where round it.
+priv const KEYS: [Key; 17] = [
+    Key { t: 0.0, on: .Ball, far: 0.033, yaw: 0.62, pitch: 0.3 }
+    Key { t: 3.2, on: .Bearing, far: 0.24, yaw: 0.95, pitch: 0.34 }
+    Key { t: 6.4, on: .Gears, far: 0.95, yaw: 0.72, pitch: 0.42 }
+    Key { t: 9.2, on: .Engine, far: 5.2, yaw: 1.18, pitch: 0.3 }
+    Key { t: 11.8, on: .Engine, far: 8.4, yaw: 1.42, pitch: 0.2 }
+    Key { t: 14.2, on: .Engine, far: 6.0, yaw: 1.0, pitch: 0.24 }
+    Key { t: 17.6, on: .Jet, far: 33.0, yaw: 0.72, pitch: 0.4 }
+    Key { t: 20.4, on: .Jet, far: 62.0, yaw: 0.38, pitch: 0.34 }
+    Key { t: 25.2, on: .Ship, far: 470.0, yaw: 0.86, pitch: 0.36 }
+    Key { t: 27.6, on: .Ship, far: 400.0, yaw: 1.1, pitch: 0.42 }
+    Key { t: 31.4, on: .Jet, far: 52.0, yaw: 1.0, pitch: 0.16 }
+    Key { t: 34.6, on: .Jet, far: 40.0, yaw: 1.75, pitch: 0.12 }
+    Key { t: 38.2, on: .Jet, far: 44.0, yaw: 2.55, pitch: 0.24 }
+    Key { t: 41.8, on: .Jet, far: 50.0, yaw: 2.2, pitch: 0.3 }
+    Key { t: 46.4, on: .Globe, far: 2.3e7, yaw: 3.3, pitch: 0.95 }
+    Key { t: 51.0, on: .Craft, far: 27.0, yaw: 4.0, pitch: 0.16 }
+    Key { t: 54.2, on: .Craft, far: 33.0, yaw: 4.5, pitch: 0.24 }
+]
+priv const LAST: [Key; 2] = [
+    Key { t: 59.2, on: .Globe, far: 3.1e7, yaw: 6.0, pitch: 0.42 }
+    Key { t: 64.0, on: .Globe, far: 0.033 * EARTH / BALL, yaw: 0.62 + TAU, pitch: 0.3 }
+]
+
+pub struct Film {
+    forge: Forge = Forge {}
+    t: f64 = 0.0
+    /// How far a hand has turned the camera from its path.
+    look: [f64; 2] = [0.0; 2]
+    held: bool = false
+    wide: f64 = 1.0
+    high: f64 = 1.0
+    jet: Pose = Pose {}
+    engine: Pose = Pose {}
+    craft: Pose = Pose {}
+    eye: V3 = V3 {}
+    /// Right, up and forward.
+    lens: Pose = Pose {}
+    far: f64 = 1.0
+    focal: f64 = FOCAL
+    draws: Vec<Draw> = []
+    /// Lines made anew for this frame: first those in space, given from the eye, then those on the glass.
+    sparks: Vec<Line> = []
+    glass: Vec<Line> = []
+}
+
+pub fn Film.new() -> Film {
+    let f = Film {}
+    f.forge.bearing()
+    f.forge.engine()
+    f.forge.jet()
+    f.forge.ship()
+    f.forge.orbit()
+    f.forge.finish()
+    f
+}
+
+// Flight
+
+priv const LEAVES: f64 = 34.6
+priv const TOP_SPEED: f64 = 3400.0
+
+/// Metres flown along the path, and metres a second.
+pub fn flown(t: f64) -> (f64, f64) {
+    let u = t - LEAVES
+    if u <= 0.0 { return (0.0, 0.0) }
+    let full = std.f64.ln(TOP_SPEED / 27.0) / 0.9
+    if u < full {
+        let e = std.f64.exp(0.9 * u)
+        return (30.0 * (e - 1.0), 27.0 * (e - 1.0))
+    }
+    (30.0 * (TOP_SPEED / 27.0 - 1.0) + TOP_SPEED * (u - full), TOP_SPEED)
+}
+
+priv fn jet_at(t: f64) -> Pose {
+    let up = ease(28.8, 34.4, t) * 64.0
+    let (s, _) = flown(t)
+    let climb = 0.62 * ease(LEAVES, LEAVES + 4.0, t)
+    let sway = during(29.5, 35.0, 1.5, t)
+    let bank = sway * 0.05 * std.f64.sin(t * 1.3) + 0.5 * during(35.4, 40.0, 1.6, t)
+    let nose = climb - 0.09 * during(33.4, 36.0, 0.9, t)
+    put(0.0, FLOOR + 2.5 + up + s * 0.6, HATCH_Z + s * 0.8).hold(pitch(nose)).hold(roll(bank))
+}
+
+priv fn craft_at(t: f64) -> Pose {
+    let a = (t - 51.0) * ORBIT
+    let up = v3(0.0, std.f64.cos(a), std.f64.sin(a))
+    aim(CORE.add(up.mul(SHELL)), v3(0.0, -std.f64.sin(a), std.f64.cos(a)), up)
+}
+
+// Robots
+
+priv fn robot_target(t: f64, k: u64, jet: Pose) -> V3 {
+    let side = if k % 2 == 0 { 1.0 } else { -1.0 }
+    let w = t * 0.9 + k.to_f64() * 1.7
+    let on = if k < 2 { v3(side * (1.5 + 0.2 * std.f64.sin(w * 1.3)), 0.75, 3.6 + 1.7 * std.f64.sin(w)) } else { v3(side * (2.5 + 0.3 * std.f64.sin(w)), 0.95, -7.6 + 1.5 * std.f64.cos(w * 0.8)) }
+    jet.point(on)
+}
+
+/// Bends the arm so its tip meets the target.
+priv fn robot_at(t: f64, k: u64, link: u64, jet: Pose) -> Pose {
+    let side = if k % 2 == 0 { 1.0 } else { -1.0 }
+    let base = v3(side * 6.4, FLOOR, HATCH_Z + (if k < 2 { 4.4 } else { -12.4 }))
+    let to = robot_target(t, k, jet)
+    let way = v3(to.x - base.x, 0.0, to.z - base.z)
+    let up = v3(0.0, 1.0, 0.0)
+    if link == 0 { return aim(base, way, up) }
+    let from = base.add(v3(0.0, 1.8, 0.0))
+    let line = to.sub(from)
+    let long = line.size().min(UPPER + FORE - 0.05)
+    let e = line.unit()
+    let bend = up.sub(e.mul(e.dot(up))).unit()
+    let part = (UPPER * UPPER - FORE * FORE + long * long) / (2.0 * long)
+    let elbow = from.add(e.mul(part)).add(bend.mul(std.f64.sqrt((UPPER * UPPER - part * part).max(0.0))))
+    if link == 1 { aim(from, elbow.sub(from), up) } else { aim(elbow, from.add(e.mul(long)).sub(elbow), up) }
+}
+
+// Camera
+
+priv fn key(i: u64) -> Key { if i < KEYS.len() { KEYS[i] } else { LAST[i - KEYS.len()] } }
+priv const KEY_COUNT: u64 = 19
+
+priv fn Film.spot(f: Film, on: Spot) -> V3 {
+    match on {
+        .Ball => f.engine.point(v3(PITCH, 0.0, 0.0))
+        .Bearing => f.engine.at
+        .Gears => f.engine.point(v3(0.0, 0.0, -0.05))
+        .Engine => f.engine.point(v3(0.0, 0.0, -0.95))
+        .Jet => f.jet.point(v3(0.0, 0.0, -0.5))
+        .Ship => v3(0.0, 16.0, 8.0)
+        .Craft => f.craft.point(v3(0.0, 4.6, -0.6))
+        .Globe => CORE
+    }
+}
+
+/// A smooth path through one number of every key that never overshoots a key.
+priv fn through(i: u64, u: f64, read: Key -> f64) -> f64 {
+    let (a, b) = (key(i), key(i + 1))
+    let (ya, yb) = (read(a), read(b))
+    let here = (yb - ya) / (b.t - a.t)
+    let (ma, mb): (f64, f64) = (0.0, 0.0)
+    if i > 0 {
+        let before = (ya - read(key(i - 1))) / (a.t - key(i - 1).t)
+        if before * here > 0.0 { ma = 2.0 * before * here / (before + here) }
+    }
+    if i + 2 < KEY_COUNT {
+        let after = (read(key(i + 2)) - yb) / (key(i + 2).t - b.t)
+        if after * here > 0.0 { mb = 2.0 * after * here / (after + here) }
+    }
+    let (w, u2, u3) = (b.t - a.t, u * u, u * u * u)
+    ya * (2.0 * u3 - 3.0 * u2 + 1.0) + ma * w * (u3 - 2.0 * u2 + u) + yb * (3.0 * u2 - 2.0 * u3) + mb * w * (u3 - u2)
+}
+
+priv fn Film.frame(mut f: Film) {
+    let i: u64 = 0
+    while i + 2 < KEY_COUNT && f.t >= key(i + 1).t { i += 1 }
+    let (a, b) = (key(i), key(i + 1))
+    let u = unit((f.t - a.t) / (b.t - a.t))
+    let far = std.f64.exp(through(i, u, { k => std.f64.ln(k.far) }))
+    let turn = through(i, u, { k => k.yaw }) + f.look[0]
+    let tilt = (through(i, u, { k => k.pitch }) + f.look[1]).max(-1.45).min(1.45)
+    // While the distance changes a lot, what is looked at moves as fast as the picture grows, so it
+    // never leaves the frame.
+    let ratio = std.f64.ln(b.far / a.far)
+    let across = if ratio.abs() > 0.5 { unit((far - a.far) / (b.far - a.far)) } else { ease(0.0, 1.0, u) }
+    let at = f.spot(a.on).toward(f.spot(b.on), across)
+    let out = v3(std.f64.cos(tilt) * std.f64.sin(turn), std.f64.sin(tilt), std.f64.cos(tilt) * std.f64.cos(turn))
+    let shake = 0.0035 * during(35.0, 42.4, 1.2, f.t) + 0.002 * during(28.8, 33.0, 1.0, f.t)
+    let jolt = v3(std.f64.sin(f.t * 41.0) + std.f64.sin(f.t * 67.0), std.f64.sin(f.t * 53.0 + 1.0) + std.f64.sin(f.t * 31.0), 0.0).mul(shake)
+    f.far = far
+    f.eye = at.add(out.mul(far))
+    let ahead = out.mul(-1.0)
+    let right = ahead.cross(v3(0.0, 1.0, 0.0)).unit()
+    let z = ahead.add(right.mul(jolt.x)).add(v3(0.0, jolt.y, 0.0)).unit()
+    let x = z.cross(v3(0.0, 1.0, 0.0)).unit()
+    f.lens = Pose { x, y: x.cross(z), z, at: f.eye }
+}
+
+/// Where a point falls on the glass, in CSS pixels from the middle, y up. None behind the eye.
+pub fn Film.project(f: Film, p: V3) -> Option<V3> {
+    let q = f.lens.inside(p)
+    if q.z <= f.far * 0.001 { return .None }
+    let k = f.focal * f.high * 0.5 / q.z
+    .Some(v3(q.x * k, q.y * k, q.z))
+}
+
+// Parts
+
+priv fn Film.host(f: Film, p: Part, t: f64) -> Pose {
+    match p.host {
+        .Bearing | .Engine => f.engine
+        .Jet => f.jet
+        .Ship | .Sea => Pose {}
+        .Earth => Pose { at: CORE, size: EARTH }
+        .Craft => f.craft
+        .Sky => Pose { at: f.eye }
+        .Arm(k, link) => robot_at(t, k, link, f.jet)
+    }
+}
+
+/// Where a part has got to on its way home: 1 far out, 0 in place.
+priv fn away(p: Part, t: f64) -> f64 {
+    if t >= p.snap + 1.1 { return 0.0 }
+    let u = unit((t - p.snap) / 1.1)
+    if u == 0.0 { 1.0 } else { (1.0 - u) * (1.0 - u) * (1.0 - u) * (1.0 - u) * (1.0 + 0.6 * u) }
+}
+
+priv fn Film.show(mut f: Film, p: Part, host: Pose, t: f64) {
+    if t < p.from || t > p.until { return }
+    let out = away(p, t)
+    let own = Pose { at: p.rest.at.add(p.burst.mul(out)), ..p.rest }.hold(roll(TAU * fract(p.spin * t) + p.twist * out))
+    let at = host.hold(own)
+    let reach = p.radius * at.size
+    let away = at.at.sub(f.eye).size()
+    let px = reach / away.max(reach * 0.3) * f.focal * f.high * 0.5
+    let sky = p.host == .Sky
+    if px < 1.5 && !sky { return }
+    if !sky && f.lens.inside(at.at).z < -reach { return }
+    let landed = if p.burst.size() > 0.0 && t > p.snap { std.f64.exp((p.snap + 0.55 - t).min(0.0) * 3.5) * ease(p.snap, p.snap + 0.5, t) } else { 0.0 }
+    let fade = 1.0 - ease(p.until - 1.4, p.until, t)
+    let small = if sky { 1.0 } else { ease(1.5, 26.0, px) }
+    f.draws.push(Draw {
+        view: f.matrix(at)
+        eye: at.inside(f.eye).narrow()
+        grow: (unit((t - p.from) / p.take) * 1.12).to_f32()
+        gain: (p.gain * fade * small).to_f32()
+        fill: (if p.clear { -p.fill } else if p.host == .Earth { p.fill * mix(0.22, 1.0, ease(1.0e5, 9.0e6, f.far)) } else { p.fill }).to_f32()
+        wave: if p.wave { t.to_f32() } else { -1.0 }
+        flash: landed.to_f32()
+        lines: [p.lines[0].to_u32(), (p.lines[1] - p.lines[0]).to_u32()]
+        faces: [p.faces[0].to_u32(), (p.faces[1] - p.faces[0]).to_u32()]
+    })
+}
+
+/// From the inside of a pose to the screen. Depth is left to the shader, which has w in metres.
+priv fn Film.matrix(f: Film, p: Pose) -> [f32; 16] {
+    let (kx, ky) = (f.focal * f.high / f.wide, f.focal)
+    let m: [f32; 16] = [0.0; 16]
+    let columns = [p.x.mul(p.size), p.y.mul(p.size), p.z.mul(p.size), p.at.sub(f.eye)]
+    for i in 0u64..4 {
+        m[i * 4] = (columns[i].dot(f.lens.x) * kx).to_f32()
+        m[i * 4 + 1] = (columns[i].dot(f.lens.y) * ky).to_f32()
+        m[i * 4 + 3] = columns[i].dot(f.lens.z).to_f32()
+    }
+    m
+}
+
+/// Lays out one frame.
+pub fn Film.step(mut f: Film, t: f64, passed: f64, wide: f64, high: f64) {
+    f.t = t - std.f64.floor(t / LENGTH) * LENGTH
+    f.wide = wide.max(1.0)
+    f.high = high.max(1.0)
+    f.focal = FOCAL * (f.wide / f.high / 1.15).min(1.0)
+    if !f.held {
+        let k = std.f64.exp(-1.6 * passed)
+        f.look = [f.look[0] * k, f.look[1] * k]
+    }
+    f.jet = jet_at(f.t)
+    f.engine = f.jet.hold(Pose { at: ENGINE_AT })
+    f.craft = craft_at(f.t)
+    f.frame()
+    f.draws.clear()
+    f.sparks.clear()
+    f.glass.clear()
+    let twin = f.jet.hold(put(-ENGINE_AT.x, ENGINE_AT.y, ENGINE_AT.z))
+    // At the end the Earth is the bearing's ball, and the bearing is as large as that makes it.
+    let k = EARTH / BALL
+    let giant = Pose { at: CORE.sub(v3(PITCH * k, 0.0, 0.0)), size: k }
+    for i in 0..f.forge.parts.len() {
+        let p = f.forge.parts[i]
+        let host = f.host(p, f.t)
+        f.show(p, host, f.t)
+        if p.twin { f.show(p, twin, f.t - 4.0) }
+        if p.host == .Bearing { f.show(p, giant, f.t - LENGTH) }
+    }
+    f.effects(twin)
+    f.notes()
+    f.ruler()
+}
+
+pub fn Film.turn(mut f: Film, dx: f64, dy: f64, held: bool) {
+    f.look = [f.look[0] - dx * 0.006, (f.look[1] + dy * 0.005).max(-1.3).min(1.3)]
+    f.held = held
+}
+
+/// The view of a frame's own lines in space.
+pub fn Film.space(f: Film) -> [f32; 16] { f.matrix(Pose { at: f.eye }) }

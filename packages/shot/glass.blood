@@ -1,0 +1,82 @@
+/// What is written on the glass: a name for what the camera passes, and how large the picture is.
+namespace shot
+
+pub struct Note { from: f64, to: f64, host: Host, at: V3, side: f64, head: str, tail: str }
+
+priv fn note(from: f64, to: f64, host: Host, at: V3, side: f64, head: str, tail: str) -> Note {
+    Note { from, to, host, at, side, head: head.clone(), tail: tail.clone() }
+}
+
+/// Numbers here are the ones the parts are built from.
+pub fn Film.said(f: Film) -> Vec<Note> {
+    let (gone, speed) = flown(f.t)
+    [
+        note(0.9, 3.7, .Bearing, v3(PITCH + BALL, 0.0, 0.0), 1.0, "BALL", "11 MM")
+        note(4.9, 7.4, .Engine, v3(0.0, 0.156, -0.04), 1.0, "PLANETARY REDUCER", "5 PLANETS")
+        note(7.8, 10.6, .Engine, v3(0.0, 0.36, -0.42), 1.0, "STATOR", "24 COILS")
+        note(10.6, 14.0, .Engine, v3(0.0, -0.58, 0.42), 1.0, "FAN", "22 BLADES")
+        note(11.4, 14.4, .Engine, v3(0.0, 0.45, -1.75), -1.0, "ARC FURNACE", "NO FLAME")
+        note(16.8, 20.2, .Jet, v3(4.35, 0.2, -6.2), 1.0, "LIFT FAN", "1 OF 3")
+        note(17.6, 20.8, .Jet, v3(0.0, 0.6, 8.4), -1.0, "NO PILOT", "NO WINDOW")
+        note(23.8, 28.2, .Ship, v3(0.0, 44.0, -88.0), 1.0, "FACTORY SHIP", "340 M")
+        note(30.4, 34.0, .Jet, v3(-4.35, 0.1, -6.2), -1.0, "VERTICAL LIFT", "NO RUNWAY")
+        note(36.8, 42.6, .Jet, v3(0.0, 0.1, 13.0), 1.0, "MACH ${(speed / 300.0).to_u64()}", "UP ${length_text(f.jet.at.y)}")
+        note(50.0, 54.4, .Craft, v3(-1.03, 9.0, -0.8), 1.0, "SOLAR WING", "12 PANELS")
+        note(50.6, 54.6, .Craft, v3(-0.9, 0.3, 2.8), 1.0, "LASER LINK", "TO THE NEXT PLANE")
+        note(59.0, 62.0, .Earth, v3(0.0, 0.94, 0.54), 1.0, "${PLANES * PER_PLANE} SATELLITES", "550 KM UP")
+    ]
+}
+
+priv fn Film.stroke(mut f: Film, a: V3, b: V3, width: f64, glow: f64, color: f64) {
+    f.glass.push(Line { a: a.narrow(), b: b.narrow(), width: width.to_f32(), glow: glow.to_f32(), late: 0.0, mark: color.to_f32() })
+}
+
+pub fn Film.notes(mut f: Film) {
+    let small = f.wide < 700.0
+    let tall = if small { 9.5 } else { 14.0 }
+    for n in f.said() {
+        if f.t < n.from || f.t > n.to { continue }
+        let host = match n.host { .Jet => f.jet, .Ship => Pose {}, .Craft => f.craft, .Earth => Pose { at: CORE, size: EARTH }, _ => f.engine }
+        let .Some(p) = f.project(host.point(n.at)) else { continue }
+        let age = f.t - n.from
+        let on = 1.0 - ease(n.to - 0.4, n.to, f.t)
+        let long = text_width(n.head, tall).max(text_width(n.tail, tall * 0.8)) + 14.0
+        let edge = f.wide * 0.5 - 16.0
+        // The words stay on the glass even when what they name nears its edge.
+        let elbow = v3((p.x + n.side * (if small { 34.0 } else { 74.0 })).max(-edge + (if n.side < 0.0 { long } else { 0.0 })).min(edge - (if n.side > 0.0 { long } else { 0.0 })), (p.y + (if small { 48.0 } else { 74.0 })).min(f.high * 0.5 - 80.0).max(-f.high * 0.5 + 80.0), 0.0)
+        let (reach, run) = (ease(0.0, 0.25, age), ease(0.2, 0.55, age))
+        let end = elbow.add(v3(n.side * long * run, 0.0, 0.0))
+        f.stroke(v3(p.x, p.y, 0.0), v3(p.x, p.y, 0.0), 5.0, on * 2.4, AMBER)
+        f.stroke(v3(p.x, p.y, 0.0), v3(p.x, p.y, 0.0).toward(elbow, reach), 1.0, on * 0.9, AMBER)
+        if run > 0.0 { f.stroke(elbow, end, 1.0, on * 0.9, AMBER) }
+        let left = if n.side > 0.0 { elbow.x + 8.0 } else { elbow.x - long + 6.0 }
+        let shown = ((age - 0.3).max(0.0) * 38.0).to_u64()
+        write(mut f.glass, n.head, shown, left, elbow.y + 8.0, tall, 1.25, on * 1.5, WHITE)
+        write(mut f.glass, n.tail, shown, left, elbow.y - 8.0 - tall * 0.8, tall * 0.8, 1.05, on * 1.1, AMBER)
+    }
+}
+
+/// Up the right side, a mark for every tenfold of size, sliding as the camera pulls out.
+pub fn Film.ruler(mut f: Film) {
+    let on = during(1.2, LENGTH - 1.6, 0.8, f.t)
+    if on <= 0.0 { return }
+    let size = 2.0 * f.far / f.focal
+    let here = std.f64.ln(size) / std.f64.ln(10.0)
+    let x = f.wide * 0.5 - 26.0
+    let step = 58.0
+    let half = f.high * 0.30
+    for d in 0u64..14 {
+        for tenth in 1u64..10 {
+            let y = (d.to_f64() - 4.0 + std.f64.ln(tenth.to_f64()) / std.f64.ln(10.0) - here) * step
+            if y.abs() > half { continue }
+            let near = 1.0 - y.abs() / half
+            let long = if tenth == 1 { 14.0 } else { 5.0 }
+            f.stroke(v3(x - long, y, 0.0), v3(x, y, 0.0), 1.0, on * near * (if tenth == 1 { 1.0 } else { 0.4 }), if tenth == 1 { BONE } else { EMBER })
+        }
+    }
+    let name = length_text(size)
+    f.stroke(v3(x - 30.0, 0.0, 0.0), v3(x - 20.0, 0.0, 0.0), 1.6, on * 2.0, AMBER)
+    // A narrow screen has no room beside the ruler that a note doesn't need.
+    let (right, y): (f64, f64) = if f.wide < 700.0 { (x + 3.0, -half - 26.0) } else { (x - 38.0, -5.5) }
+    write(mut f.glass, name, 99, right - text_width(name, 11.0), y, 11.0, 1.2, on * 1.5, WHITE)
+}

@@ -1,0 +1,152 @@
+/// What has no body: arcs, sparks, wind, exhaust and light between satellites.
+namespace shot
+
+priv fn Film.spark(mut f: Film, a: V3, b: V3, width: f64, glow: f64, color: f64) {
+    if glow < 0.004 { return }
+    f.sparks.push(Line { a: a.sub(f.eye).narrow(), b: b.sub(f.eye).narrow(), width: width.to_f32(), glow: glow.to_f32(), late: 0.0, mark: color.to_f32() })
+}
+
+pub fn Film.effects(mut f: Film, twin: Pose) {
+    let t = f.t
+    let engine = f.engine
+    if t > 11.6 && t < 44.0 { f.arcs(engine) }
+    if t > 16.0 && t < 44.0 { f.arcs(twin) }
+    if t > 17.6 && t < 28.0 { f.welding() }
+    if t > 28.0 && t < 36.5 { f.downwash() }
+    if t > 32.5 && t < 46.0 { for e in [engine, twin] { f.exhaust(e) } }
+    if t > 35.0 && t < 45.0 { f.wind() }
+    if t > 46.5 && t < 62.8 { f.links() }
+}
+
+/// Lightning inside the furnace, new twenty-four times a second.
+priv fn Film.arcs(mut f: Film, e: Pose) {
+    let tick = std.f64.floor(f.t * 24.0)
+    let on = ease(11.6, 12.4, f.t)
+    for i in 0u64..7 {
+        let seed = tick * 17.0 + i.to_f64() * 101.0
+        let a = chance(seed) * TAU
+        let last = polar(0.06, a, -1.45)
+        for k in 1u64..9 {
+            let u = k.to_f64() / 8.0
+            let p = polar(mix(0.06, 0.38, u) + 0.05 * chance(seed + k.to_f64()), a + 1.4 * (chance(seed + k.to_f64() * 3.0) - 0.5), -1.45 - u * 0.6)
+            f.spark(e.point(last), e.point(p), 1.3, on * 2.4, COLD)
+            last = p
+        }
+    }
+}
+
+priv fn Film.welding(mut f: Film) {
+    let on = during(17.6, 28.0, 1.0, f.t)
+    for k in 0u64..4 {
+        if std.f64.sin(f.t * 5.0 + k.to_f64() * 2.0) < -0.35 { continue }
+        let tip = robot_target(f.t, k, f.jet)
+        f.spark(tip, tip, 5.0, on * 5.0, WHITE)
+        for i in 0u64..26 {
+            let life = fract(f.t * 1.7 + chance(i.to_f64() + k.to_f64() * 40.0))
+            let seed = i.to_f64() * 7.0 + k.to_f64() * 311.0 + std.f64.floor(f.t * 1.7 + chance(i.to_f64() + k.to_f64() * 40.0)) * 13.0
+            let way = v3(chance(seed) - 0.5, chance(seed + 1.0) * 0.9, chance(seed + 2.0) - 0.5).mul(5.0)
+            let fly = { let at = life * 0.6
+                way.mul(at).add(v3(0.0, -4.9 * at * at, 0.0)) }
+            let tail = way.mul(0.035).add(v3(0.0, -9.8 * life * 0.6 * 0.035, 0.0))
+            f.spark(tip.add(fly), tip.add(fly).add(tail), 1.1, on * 2.6 * (1.0 - life), if life < 0.3 { AMBER } else { EMBER })
+        }
+    }
+}
+
+/// Rings of air pushed down by the three fans.
+priv fn Film.downwash(mut f: Film) {
+    let on = during(28.0, 36.5, 1.4, f.t)
+    for at in [v3(4.35, -0.4, -6.2), v3(-4.35, -0.4, -6.2), v3(0.0, -0.4, 5.0)] {
+        for i in 0u64..9 {
+            let u = fract(f.t * 1.5 + i.to_f64() / 9.0)
+            let r = 1.05 + u * u * 2.6
+            let y = at.y - u * 13.0
+            for k in 0u64..28 {
+                let (a, b) = (k.to_f64() / 28.0 * TAU, (k + 1).to_f64() / 28.0 * TAU)
+                f.spark(f.jet.point(v3(at.x + r * std.f64.cos(a), y, at.z + r * std.f64.sin(a))), f.jet.point(v3(at.x + r * std.f64.cos(b), y, at.z + r * std.f64.sin(b))), 1.0, on * 0.85 * (1.0 - u) * u * 3.0, EMBER)
+            }
+        }
+    }
+}
+
+priv fn Film.exhaust(mut f: Film, e: Pose) {
+    let push = ease(33.2, 38.0, f.t) * (1.0 - ease(44.0, 46.0, f.t))
+    let long = 3.0 + push * 26.0
+    for i in 0u64..110 {
+        let n = i.to_f64()
+        let u = fract(f.t * (2.2 + chance(n)) + chance(n + 50.0))
+        let a = chance(n + 90.0) * TAU
+        let r = 0.33 * chance(n + 130.0) * (1.0 + u * 0.9)
+        let (z, w) = (-2.7 - u * long, -2.7 - (u + 0.10) * long)
+        f.spark(e.point(polar(r, a, z)), e.point(polar(r * 1.05, a, w)), 1.5, push * 2.2 * (1.0 - u) * (1.0 - u), if u < 0.22 { COLD } else if u < 0.5 { AMBER } else { EMBER })
+    }
+    // Standing shocks in the jet of gas.
+    for i in 0u64..9 {
+        let u = i.to_f64() / 9.0
+        let z = -3.4 - u * long * 0.7
+        for k in 0u64..20 {
+            let (a, b) = (k.to_f64() / 20.0 * TAU, (k + 1).to_f64() / 20.0 * TAU)
+            f.spark(e.point(polar(0.32 * (1.0 - u * 0.4), a, z)), e.point(polar(0.32 * (1.0 - u * 0.4), b, z)), 1.4, push * 1.7 * (1.0 - u), COLD)
+            f.spark(e.point(polar(0.32 * (1.0 - u * 0.4), a, z)), e.point(polar(0.03, a, z - long * 0.035)), 0.8, push * 0.5 * (1.0 - u), AMBER)
+        }
+    }
+}
+
+/// Air going by, and the shock the nose pushes ahead once it is faster than sound.
+priv fn Film.wind(mut f: Film) {
+    let (_, speed) = flown(f.t)
+    let fast = unit(speed / 1500.0)
+    let leave = 1.0 - ease(43.0, 45.0, f.t)
+    for i in 0u64..420 {
+        let n = i.to_f64()
+        let a = chance(n) * TAU
+        let r = 5.0 + 60.0 * chance(n + 700.0) * chance(n + 700.0)
+        let u = fract(f.t * (1.3 + fast * 1.5) * (0.7 + chance(n + 300.0) * 0.6) + chance(n + 900.0))
+        let z = mix(90.0, -130.0, u)
+        f.spark(f.jet.point(polar(r, a, z)), f.jet.point(polar(r, a, z - 2.0 - fast * 26.0)), 0.9, leave * fast * during(0.0, 1.0, 0.25, u) * 0.6, if i % 7 == 0 { AMBER } else { BONE })
+    }
+    let mach = speed / 300.0
+    if mach < 1.02 { return }
+    let slope = (1.0 / std.f64.sqrt(mach * mach - 1.0)).min(2.5).max(0.27)
+    let on = leave * unit((mach - 1.0) * 0.6)
+    for i in 0u64..96 {
+        let a = i.to_f64() / 96.0 * TAU
+        for k in 0u64..7 {
+            let u = fract(k.to_f64() / 7.0 + f.t * 2.6 + chance(i.to_f64()) * 0.5)
+            let (p, q) = (u * 34.0, u * 34.0 + 2.6)
+            f.spark(f.jet.point(polar(0.1 + p * slope, a, 13.8 - p)), f.jet.point(polar(0.1 + q * slope, a, 13.8 - q)), 1.0, on * 0.85 * (1.0 - u) * (1.0 - u), if u < 0.3 { WHITE } else { EMBER })
+        }
+    }
+    for i in 0u64..4 {
+        let p = 4.0 + i.to_f64() * 7.0
+        for k in 0u64..64 {
+            let (a, b) = (k.to_f64() / 64.0 * TAU, (k + 1).to_f64() / 64.0 * TAU)
+            f.spark(f.jet.point(polar(0.1 + p * slope, a, 13.8 - p)), f.jet.point(polar(0.1 + p * slope, b, 13.8 - p)), 0.9, on * 0.5 * (1.0 - i.to_f64() * 0.22), EMBER)
+        }
+    }
+}
+
+/// Laser links between neighbouring planes, with something moving along each.
+priv fn Film.links(mut f: Film) {
+    let on = during(46.5, 62.8, 1.6, f.t)
+    let earth = Pose { at: CORE, size: EARTH }
+    let planes: Vec<Pose> = []
+    for p in f.forge.parts { if p.host == .Earth && p.spin > 0.0 { planes.push(earth.hold(p.rest).hold(roll(ORBIT * f.t))) } }
+    let far = ease(200.0, 200_000.0, f.far)
+    for i in 1..planes.len() {
+        for k in 0..PER_PLANE {
+            let a = planes[i - 1].point(polar(1.0, (k.to_f64() + (i - 1).to_f64() * 0.39) / PER_PLANE.to_f64() * TAU, 0.0))
+            let b = planes[i].point(polar(1.0, (k.to_f64() + i.to_f64() * 0.39) / PER_PLANE.to_f64() * TAU, 0.0))
+            f.spark(a, b, 0.8, on * far * 0.16, COLD)
+            let u = fract(f.t * 0.7 + chance(i.to_f64() * 23.0 + k.to_f64()))
+            if (i + k) % 3 == 0 { f.spark(a.toward(b, u), a.toward(b, (u + 0.14).min(1.0)), 1.4, on * far * 1.3, COLD) }
+        }
+    }
+    let near = on * (1.0 - far) * ease(49.4, 50.2, f.t)
+    for s in [-1.0f64, 1.0] {
+        let from = f.craft.point(v3(s * 0.9, 0.3, 2.8))
+        let to = f.craft.point(v3(s * 300_000.0, 20_000.0, 900_000.0))
+        f.spark(from, to, 2.2, near * 1.5, COLD)
+        f.spark(from, from, 6.0, near * 3.0, WHITE)
+    }
+}

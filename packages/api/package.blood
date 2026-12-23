@@ -7,7 +7,6 @@ Package {
         Dep { name: "charts" }
         Dep { name: "compose", allow_ffi: true }
         Dep { name: "engine", allow_ffi: true }
-        Dep { name: "evidence_case", allow_ffi: true }
         Dep { name: "feed", allow_ffi: true }
         Dep { name: "font" }
         Dep { name: "gpu", allow_ffi: true }

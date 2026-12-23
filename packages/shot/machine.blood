@@ -1,0 +1,184 @@
+/// The electric engine, from the ball in its front bearing out to its casing. It faces +z.
+namespace shot
+
+pub const BALL: f64 = 0.0055
+pub const PITCH: f64 = 0.041
+pub const BALLS: u64 = 14
+/// The outer ring is cut open this far to either side of the ball the take starts on.
+priv const CUT: f64 = 0.62
+priv const OUTER: [(f64, f64); 10] = [
+    (0.0465, -0.009), (0.0535, -0.009), (0.054, -0.0084), (0.054, 0.0084), (0.0535, 0.009), (0.0465, 0.009), (0.0455, 0.004), (0.0468, 0.0), (0.0455, -0.004), (0.0465, -0.009)
+]
+
+/// The bearing exists before the take starts, because the take ends on it.
+pub fn Forge.bearing(mut f: Forge) {
+    for i in 0..BALLS {
+        f.begin(Part { host: .Bearing, rest: Pose { at: polar(PITCH, i.to_f64() / BALLS.to_f64() * TAU, 0.0) }, from: -4.0 + i.to_f64() * 0.05, take: 1.6, fill: 1.5 })
+        f.ink(BONE, 0.32)
+        f.ball(BALL, 48, 16, 16)
+    }
+    let race = Part { host: .Bearing, from: -3.2, take: 2.4, fill: 1.1 }
+    f.begin(Part { sweep: v3(0.0, 1.0, 0.0), ..race })
+    f.ink(BONE, 0.8)
+    f.lathe(OUTER, CUT, TAU - CUT, 120, 12)
+    f.ink(AMBER, 1.6)
+    for a in [CUT, TAU - CUT] {
+        f.run([polar(p.0, a, p.1) for p in OUTER], true)
+    }
+    f.begin(Part { spin: 0.25, sweep: v3(0.0, -1.0, 0.0), ..race })
+    f.ink(BONE, 0.8)
+    f.lathe([(0.036, -0.009), (0.028, -0.009), (0.028, 0.009), (0.036, 0.009), (0.0368, 0.004), (0.0353, 0.0), (0.0368, -0.004), (0.036, -0.009)], 0.0, TAU, 96, 12)
+    // The cage, riding between the balls.
+    f.begin(Part { spin: 0.0, fill: 0.5, ..race })
+    f.ink(EMBER, 0.9)
+    for z in [-0.0066f64, 0.0066] {
+        f.ring(0.0395, z, 96)
+        f.ring(0.0425, z, 96)
+    }
+    for i in 0..BALLS {
+        let a = (i.to_f64() + 0.5) / BALLS.to_f64() * TAU
+        f.line(polar(0.041, a, -0.0066), polar(0.041, a, 0.0066))
+        f.arc(0.0425, 0.0, a - 0.05, a + 0.05, 4)
+    }
+}
+
+/// The reduction gears behind the bearing.
+priv fn Forge.reducer(mut f: Forge) {
+    f.begin(Part { from: 2.6, snap: 4.4, burst: v3(0.0, 0.0, -0.3), spin: 0.25, fill: 0.8 })
+    f.lathe([(0.0, 0.05), (0.018, 0.05), (0.0275, 0.03), (0.0275, -0.13), (0.022, -0.14), (0.022, -0.5)], 0.0, TAU, 48, 8)
+    f.begin(Part { rest: put(0.0, 0.0, -0.065), from: 3.0, snap: 4.7, burst: v3(0.0, 0.0, -0.22), spin: 0.25 })
+    f.gear(24, 0.043, 0.050, 0.029, -0.022, 0.022)
+    for i in 0u64..5 {
+        let a = i.to_f64() / 5.0 * TAU
+        let out = polar(0.18, a, -0.08)
+        f.begin(Part { rest: Pose { at: polar(0.092, a, -0.065) }, from: 3.3 + i.to_f64() * 0.12, snap: 5.0 + i.to_f64() * 0.13, burst: out, spin: -0.3 })
+        f.gear(21, 0.0365, 0.0435, 0.014, -0.02, 0.02)
+        f.ink(AMBER, 0.8)
+        f.lathe([(0.0135, -0.026), (0.0135, 0.026), (0.006, 0.026), (0.006, -0.026)], 0.0, TAU, 24, 4)
+    }
+    f.begin(Part { rest: put(0.0, 0.0, -0.065), from: 4.4, snap: 5.8, burst: v3(0.0, 0.0, 0.35), twist: 1.5 })
+    f.ink(BONE, 0.9)
+    f.lathe([(0.143, -0.026), (0.168, -0.026), (0.168, 0.026), (0.143, 0.026)], 0.0, TAU, 96, 24)
+    for i in 0u64..72 {
+        let a = i.to_f64() / 72.0 * TAU
+        f.line(polar(0.143, a, 0.026), polar(0.136, a + 0.02, 0.026))
+        f.line(polar(0.136, a + 0.02, 0.026), polar(0.143, a + 0.045, 0.026))
+        f.line(polar(0.136, a + 0.02, 0.026), polar(0.136, a + 0.02, -0.026))
+    }
+    for i in 0u64..12 {
+        let a = i.to_f64() / 12.0 * TAU
+        f.ink(AMBER, 0.8)
+        f.lathe_at(polar(0.156, a, 0.027), 0.005, 6)
+    }
+}
+
+/// A bolt head: a ring of `n` sides standing at `c`.
+pub fn Forge.lathe_at(mut f: Forge, c: V3, r: f64, n: u64) {
+    for i in 0..n {
+        let (a, b) = (i.to_f64() / n.to_f64() * TAU, (i + 1).to_f64() / n.to_f64() * TAU)
+        f.line(c.add(polar(r, a, 0.0)), c.add(polar(r, b, 0.0)))
+    }
+}
+
+/// Twenty-four wound coils round a ring of magnets.
+priv fn Forge.motor(mut f: Forge) {
+    f.begin(Part { rest: put(0.0, 0.0, -0.42), from: 5.0, snap: 7.2, burst: v3(0.0, 0.0, -1.0), spin: 0.25, fill: 0.7 })
+    f.ink(BONE, 0.7)
+    f.lathe([(0.03, -0.17), (0.235, -0.17), (0.235, 0.17), (0.03, 0.17)], 0.0, TAU, 72, 12)
+    for i in 0u64..20 {
+        let a = i.to_f64() / 20.0 * TAU
+        f.ink(if i % 2 == 0 { BLOOD } else { COLD }, 1.0)
+        let (p, q) = (a - 0.12, a + 0.12)
+        f.arc(0.247, -0.15, p, q, 5)
+        f.arc(0.247, 0.15, p, q, 5)
+        f.line(polar(0.247, p, -0.15), polar(0.247, p, 0.15))
+        f.line(polar(0.247, q, -0.15), polar(0.247, q, 0.15))
+    }
+    for i in 0u64..24 {
+        let a = i.to_f64() / 24.0 * TAU
+        f.begin(Part { rest: roll(a).hold(put(0.33, 0.0, -0.42)), from: 5.4 + i.to_f64() * 0.05, snap: 7.5 + i.to_f64() * 0.045, burst: polar(0.75, a, 0.0), fill: 0.6 })
+        f.ink(EMBER, 0.75)
+        for turn in 0u64..7 {
+            let k = turn.to_f64() * 0.0045
+            let x = -0.05 + turn.to_f64() * 0.014
+            let (w, h) = (0.036 - k * 0.3, 0.19 - k)
+            f.run([v3(x, -w, -h + 0.02), v3(x, -w, h - 0.02), v3(x, -w + 0.018, h), v3(x, w - 0.018, h), v3(x, w, h - 0.02), v3(x, w, -h + 0.02), v3(x, w - 0.018, -h), v3(x, -w + 0.018, -h)], true)
+        }
+        f.ink(BONE, 0.5)
+        f.crate(v3(0.0, 0.0, 0.0), v3(0.052, 0.014, 0.155))
+    }
+    f.begin(Part { rest: put(0.0, 0.0, -0.42), from: 7.0, snap: 8.6, burst: v3(0.0, 0.0, 1.3), twist: 2.0, fill: 0.55 })
+    f.ink(BONE, 0.7)
+    f.lathe([(0.395, -0.21), (0.43, -0.21), (0.43, 0.21), (0.395, 0.21)], 0.0, TAU, 96, 48)
+}
+
+/// The fan in front, and the squeezing stages behind.
+priv fn Forge.rotors(mut f: Forge) {
+    f.begin(Part { rest: put(0.0, 0.0, 0.42), from: 7.6, snap: 10.2, burst: v3(0.0, 0.0, 1.5), twist: 3.0, spin: 0.25, twin: true, fill: 0.9 })
+    f.ink(BONE, 0.85)
+    f.blades(Blades { count: 22, r0: 0.17, r1: 0.60, chord0: 0.16, chord1: 0.24, lean0: 0.45, lean1: 1.12, sweep: 0.16, steps: 8 })
+    f.lathe([(0.17, -0.09), (0.17, 0.08)], 0.0, TAU, 60, 22)
+    f.begin(Part { rest: put(0.0, 0.0, 0.42), from: 8.0, snap: 10.5, burst: v3(0.0, 0.0, 2.1), spin: 0.25, twin: true, fill: 1.2 })
+    f.ink(BONE, 0.75)
+    f.lathe([(0.17, 0.08), (0.155, 0.17), (0.125, 0.26), (0.08, 0.34), (0.03, 0.39), (0.0, 0.4)], 0.0, TAU, 60, 10)
+    f.ink(EMBER, 1.6)
+    f.run([polar(0.17 * (1.0 - i.to_f64() / 40.0), i.to_f64() * 0.22, 0.082 + 0.318 * std.f64.sqrt(i.to_f64() / 40.0)) for i in 0u64..41], false)
+    f.begin(Part { rest: put(0.0, 0.0, 0.13), from: 8.2, snap: 9.9, burst: v3(0.0, 0.0, 0.8), fill: 0.6 })
+    f.ink(BONE, 0.6)
+    f.blades(Blades { count: 34, r0: 0.18, r1: 0.62, chord0: 0.1, chord1: 0.12, lean0: -0.35, lean1: -0.2, steps: 4 })
+    f.ring(0.62, 0.0, 96)
+    for i in 0u64..5 {
+        let k = i.to_f64()
+        let (hub, tip) = (0.24 + k * 0.018, 0.56 - k * 0.032)
+        f.begin(Part { rest: put(0.0, 0.0, -0.78 - k * 0.125), from: 8.0 + k * 0.18, snap: 10.0 + k * 0.16, burst: v3(0.0, 0.0, -0.45 - k * 0.32), twist: if i % 2 == 0 { 2.4 } else { -2.4 }, spin: if i % 2 == 0 { 0.5 } else { 0.0 }, fill: 0.7 })
+        f.ink(if i % 2 == 0 { BONE } else { EMBER }, 0.6)
+        f.blades(Blades { count: 36 + i * 6, r0: hub, r1: tip, chord0: 0.07, chord1: 0.06, lean0: if i % 2 == 0 { 0.6 } else { -0.6 }, lean1: if i % 2 == 0 { 1.0 } else { -0.8 }, steps: 2 })
+        f.ring(hub, 0.04, 72)
+        f.ring(hub, -0.04, 72)
+        f.ring(tip, 0.0, 72)
+    }
+}
+
+/// Where the air is heated by an arc instead of a flame, and let out.
+priv fn Forge.furnace(mut f: Forge) {
+    f.begin(Part { rest: put(0.0, 0.0, -1.75), from: 8.8, snap: 10.9, burst: v3(0.0, 0.0, -2.2), twin: true, fill: 0.7 })
+    f.ink(EMBER, 0.7)
+    f.lathe([(0.30, 0.34), (0.40, 0.26), (0.43, 0.0), (0.40, -0.26), (0.33, -0.36)], 0.0, TAU, 84, 24)
+    f.ink(AMBER, 1.6)
+    for i in 0u64..9 { f.ring(0.436, -0.24 + i.to_f64() * 0.06, 84) }
+    for i in 0u64..18 {
+        let a = i.to_f64() / 18.0 * TAU
+        f.line(polar(0.43, a, 0.0), polar(0.52, a, 0.05))
+        f.line(polar(0.52, a, 0.05), polar(0.52, a, 0.3))
+    }
+    for i in 0u64..16 {
+        let a = i.to_f64() / 16.0 * TAU
+        f.begin(Part { rest: roll(a).hold(put(0.0, 0.0, -2.12)), from: 9.0 + i.to_f64() * 0.03, snap: 11.1 + i.to_f64() * 0.03, burst: polar(0.35, 0.0, -2.9), twin: true, fill: 0.9 })
+        f.ink(BONE, 0.7)
+        let half = TAU / 34.0
+        f.loft([[polar(0.42, -half, 0.0), polar(0.42, half, 0.0)], [polar(0.44, -half, -0.3), polar(0.44, half, -0.3)], [polar(0.36, -half, -0.68), polar(0.36, half, -0.68)]], false, 1)
+        f.ink(AMBER, 0.9)
+        f.line(polar(0.455, 0.0, -0.02), polar(0.45, 0.0, -0.36))
+    }
+}
+
+priv fn Forge.casing(mut f: Forge) {
+    for i in 0u64..6 {
+        let a = i.to_f64() / 6.0 * TAU
+        let part = Part { from: 9.6 + i.to_f64() * 0.1, snap: 11.6 + i.to_f64() * 0.12, burst: polar(1.5, a + TAU / 12.0, 0.0), twin: true, fill: 0.7, clear: true }
+        f.begin(part)
+        f.ink(BONE, 0.55)
+        f.lathe([(0.63, 0.62), (0.655, 0.66), (0.69, 0.6), (0.70, 0.2), (0.69, -0.3), (0.64, -0.7)], a + 0.01, a + TAU / 6.0 - 0.01, 16, 4)
+        f.begin(Part { burst: polar(1.8, a + TAU / 12.0, -0.8), snap: part.snap + 0.25, ..part })
+        f.ink(BONE, 0.55)
+        f.lathe([(0.64, -0.72), (0.59, -1.1), (0.52, -1.45), (0.55, -1.8), (0.49, -2.1)], a + 0.01, a + TAU / 6.0 - 0.01, 14, 4)
+    }
+}
+
+pub fn Forge.engine(mut f: Forge) {
+    f.reducer()
+    f.motor()
+    f.rotors()
+    f.furnace()
+    f.casing()
+}

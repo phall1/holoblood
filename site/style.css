@@ -17,9 +17,9 @@
 :root {
   --ink: #f2f2ef;
   --mute: #9b9da3;
-  --dim: #6f6f6f;
+  --dim: #85868b;
   --rule: #1e1e1e;
-  --yellow: #fde047;
+  --hot: #ff7a33;
   --mono: "Commit Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --poster: Anton, Impact, sans-serif;
   color-scheme: dark;
@@ -34,9 +34,9 @@ body {
   font: 400 1rem/1.5 var(--mono);
   -webkit-font-smoothing: antialiased;
 }
-::selection { background: var(--yellow); color: #000 }
+::selection { background: var(--hot); color: #000 }
 a { color: inherit }
-:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px }
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 3px }
 
 .skip {
   position: absolute;
@@ -49,33 +49,31 @@ a { color: inherit }
 }
 .skip:focus { top: .6rem }
 
-.shot {
+.film {
   position: relative;
   height: 100svh;
+  min-height: 24rem;
   background: #000;
   overflow: hidden;
 }
-.shot iframe {
+#shot {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  border: 0;
-  background: #000;
+  touch-action: pan-y;
+  cursor: grab;
 }
-.words {
+#shot:active { cursor: grabbing }
+.film header {
   position: relative;
-  z-index: 1;
-  height: 100%;
   display: flex;
-  flex-direction: column;
   justify-content: space-between;
-  padding: 1.15rem 1.3rem 1.4rem;
+  align-items: baseline;
+  padding: 1.15rem 1.3rem;
   pointer-events: none;
 }
-.words a, .words nav { pointer-events: auto }
-header, .say { display: flex; justify-content: space-between; gap: 1.5rem; align-items: baseline }
-.words.end { justify-content: flex-end }
+.film header a { pointer-events: auto }
 .who {
   font: .78rem/1 var(--mono);
   letter-spacing: .18em;
@@ -84,24 +82,46 @@ header, .say { display: flex; justify-content: space-between; gap: 1.5rem; align
 }
 nav { display: flex; gap: 1.25rem }
 nav a { color: var(--mute); text-decoration: none }
-nav a:hover { color: var(--yellow) }
+nav a:hover { color: var(--hot) }
+#pause {
+  position: absolute;
+  left: .7rem;
+  bottom: .7rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0 .6rem;
+  border: 0;
+  background: none;
+  color: var(--mute);
+  font: 1rem/1 var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+#pause:hover { color: var(--hot) }
+#error {
+  position: absolute;
+  inset: auto 1.3rem 1.3rem;
+  margin: 0;
+  max-width: 34rem;
+}
 
+main {
+  width: min(100% - 2.6rem, 72rem);
+  margin-inline: auto;
+  padding-top: clamp(4.5rem, 10vw, 8rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(16rem, 1fr);
+  gap: 2rem 4rem;
+  align-items: end;
+}
 h1 {
   margin: 0;
-  font: 400 clamp(4.6rem, 16vw, 12.5rem)/.78 var(--poster);
+  font: 400 clamp(4rem, 12vw, 9.5rem)/1.02 var(--poster);
   letter-spacing: -.02em;
   text-transform: uppercase;
-  text-wrap: balance;
 }
-.say { align-items: flex-end; width: 100% }
-.say p {
-  margin: 0 0 .35rem;
-  max-width: 22rem;
-  color: var(--mute);
-  text-align: right;
-}
-.say a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--yellow) }
-.say a:hover { color: var(--yellow) }
+.told p { margin: 1rem 0 0; color: var(--mute) }
+.told p:first-child { margin-top: 0; color: var(--ink) }
 
 .agent, footer {
   width: min(100% - 2.6rem, 72rem);
@@ -115,14 +135,14 @@ h1 {
 }
 h2 {
   margin: 0;
-  font: 400 clamp(2.4rem, 6vw, 4.6rem)/.84 var(--poster);
+  font: 400 clamp(2.4rem, 6vw, 4.6rem)/1.04 var(--poster);
   text-transform: uppercase;
   letter-spacing: -.02em;
 }
 .agent p { margin: 1.1rem 0 0; color: var(--mute); max-width: 36rem }
 .quiet { color: var(--dim) !important; font-size: .86rem }
-.quiet a { color: var(--mute); margin-left: .7rem; text-decoration: none; border-bottom: 1px solid var(--yellow) }
-.quiet a:hover { color: var(--yellow) }
+
+
 .specimen pre {
   margin: 0;
   padding: 1.15rem 0;
@@ -132,7 +152,7 @@ h2 {
   color: var(--ink);
 }
 .specimen pre + pre { border-bottom: 1px solid var(--rule) }
-.specimen em { font-style: normal; color: var(--yellow) }
+.specimen em { font-style: normal; color: var(--hot) }
 
 footer {
   display: flex;
@@ -148,13 +168,7 @@ footer p { margin: 0; max-width: 36rem }
 footer a { color: var(--mute) }
 
 @media (max-width: 46rem) {
-  header, .say { flex-direction: column; align-items: flex-start; gap: .7rem }
-  .say p { text-align: left }
-  h1 { font-size: clamp(3.4rem, 22vw, 6rem) }
-  .agent { grid-template-columns: 1fr }
-  nav { flex-wrap: wrap }
+  main, .agent { grid-template-columns: minmax(0, 1fr) }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .shot iframe { pointer-events: auto }
-}
+code { font: inherit }

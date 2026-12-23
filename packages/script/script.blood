@@ -20,10 +20,10 @@ const REPLY_WAITING: i64 = -102
 const TYPE_ERROR: i64 = -1
 
 /// Every member of `world`, in the order programs see them, with the arguments each takes.
-const METHODS: [(str, u64); 23] = [
+const METHODS: [(str, u64); 22] = [
     ("get", 1), ("put", 2), ("globe", 2), ("graph", 2), ("chart", 2), ("measure", 2), ("patch", 2), ("remove", 1),
     ("entities", 0), ("inspect", 0), ("cell", 2), ("query", 1), ("path", 1), ("nearby", 1), ("terrain", 1), ("volume", 1),
-    ("style", 1), ("project", 1), ("case", 1), ("select", 1), ("camera", 1), ("timeline", 1), ("view", 1),
+    ("style", 1), ("project", 1), ("select", 1), ("camera", 1), ("timeline", 1), ("view", 1),
 ]
 
 /// The interpreter's heap accounting leaves out the staged world, so cumulative writes are limited

@@ -88,7 +88,6 @@ priv fn apply(mut w: world.World, step: Step) -> val.Value needs { std.sys.Clock
         .Nearby { request } => spatial.query(w, request.clone())?
         .Terrain { request } => terrain.apply(mut w, request)?
         .Volume { request } => volume.apply(mut w, request)?
-        .Case { request } => evidence_case.apply(mut w, request)?
     }
 }
 

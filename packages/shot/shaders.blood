@@ -1,0 +1,169 @@
+/// The GPU's programs, as text. WebGL2 compiles them.
+namespace shot
+
+
+pub const LINE_VERTEX: str = """
+    #version 300 es
+    precision highp float;
+    layout(location=0) in vec3 a;
+    layout(location=1) in vec3 b;
+    layout(location=2) in vec4 k;
+    uniform mat4 view;
+    uniform vec2 screen;
+    uniform float px, near, grow, gain, wave, flash;
+    out vec4 at;
+    out vec3 ends;
+    flat out vec4 ink;
+    flat out float half_width;
+    const vec3 INK[6] = vec3[](vec3(1., .80, .62), vec3(1., .95, .88), vec3(1., .56, .10), vec3(.86, .035, .03), vec3(.30, .68, 1.), vec3(1., .20, .035));
+    vec3 sea(vec3 p) {
+      if (wave < 0.) return p;
+      p.y += .9 * sin(p.x * .045 + p.z * .021 + wave * 1.1) + .6 * sin(p.z * .06 - p.x * .017 + wave * 1.5) + .35 * sin(p.x * .13 + p.z * .09 - wave * 2.);
+      return p;
+    }
+    void main() {
+      gl_Position = vec4(2., 2., 2., 1.);
+      float la = k.z, lb = fract(k.w) / .98;
+      if (min(la, lb) > grow) return;
+      vec4 p = view * vec4(sea(a), 1.), q = view * vec4(sea(b), 1.);
+      if (p.w < near && q.w < near) return;
+      if (p.w < near) p = mix(p, q, (near - p.w) / (q.w - p.w));
+      if (q.w < near) q = mix(q, p, (near - q.w) / (p.w - q.w));
+      vec2 s = p.xy / p.w * screen * .5, e = q.xy / q.w * screen * .5, d = e - s;
+      float len = length(d);
+      d = len < .001 ? vec2(1., 0.) : d / len;
+      half_width = max(k.x * px, 1.) * .5;
+      float pad = half_width + 1.;
+      bool end = (gl_VertexID & 1) == 1;
+      float side = (gl_VertexID & 2) == 2 ? 1. : -1.;
+      float w = end ? q.w : p.w;
+      vec2 spot = (end ? e + d * pad : s - d * pad) + vec2(-d.y, d.x) * side * pad;
+      gl_Position = vec4(spot / screen * 2. * w, 0., w);
+      at = vec4(end ? len + pad : -pad, side * pad, end ? lb : la, 1.) * w;
+      ends = vec3(len, 1. / w, 0.);
+      ink = vec4(INK[int(k.w)], k.y * gain);
+    }
+    """
+
+pub const LINE_PIXEL: str = """
+    #version 300 es
+    precision highp float;
+    uniform float near, grow, flash, veil;
+    in vec4 at;
+    in vec3 ends;
+    flat in vec4 ink;
+    flat in float half_width;
+    out vec4 color;
+    float deep(float w) { return clamp(log2(1. + max(w, 0.) / near) / 46., 0., 1.); }
+    void main() {
+      float w = at.w;
+      vec3 p = at.xyz / w;
+      if (p.z > grow) discard;
+      float along = max(max(-p.x, p.x - ends.x), 0.);
+      float d = length(vec2(along, p.y));
+      float ink_here = clamp(half_width + .5 - d, 0., 1.);
+      if (ink_here <= 0.) discard;
+      float front = grow < 1.11 ? smoothstep(grow - .09, grow, p.z) : 0.;
+      vec3 c = mix(ink.rgb, vec3(1., .86, .66), max(front, flash * .5));
+      color = vec4(c * ink.a * ink_here * veil * (1. + front * 7. + flash * 1.6), 1.);
+      gl_FragDepth = deep(w * .996);
+    }
+    """
+
+pub const FACE_VERTEX: str = """
+    #version 300 es
+    precision highp float;
+    layout(location=0) in vec3 p;
+    layout(location=1) in vec3 n;
+    layout(location=2) in vec2 k;
+    uniform mat4 view;
+    out vec3 spot, normal;
+    out float w, late;
+    void main() {
+      gl_Position = view * vec4(p, 1.);
+      gl_Position.z = 0.;
+      spot = p; normal = n; w = gl_Position.w; late = k.x;
+    }
+    """
+
+pub const FACE_PIXEL: str = """
+    #version 300 es
+    precision highp float;
+    uniform vec3 eye;
+    uniform float near, grow, gain, fill, flash;
+    in vec3 spot, normal;
+    in float w, late;
+    out vec4 color;
+    float deep(float w) { return clamp(log2(1. + max(w, 0.) / near) / 46., 0., 1.); }
+    void main() {
+      if (late > grow) discard;
+      gl_FragDepth = deep(w);
+      vec3 toward = normalize(eye - spot);
+      vec3 n = normalize(normal);
+      float facing = abs(dot(n, toward));
+      float rim = pow(1. - facing, 3.);
+      float key = pow(max(dot(n * sign(dot(n, toward)), normalize(vec3(.4, .8, .45))), 0.), 6.);
+      vec3 c = vec3(.012, .0022, .0016) * facing + vec3(.50, .055, .012) * rim * .34 + vec3(1., .50, .26) * key * .035;
+      float front = grow < 1.11 ? smoothstep(grow - .06, grow, late) : 0.;
+      color = vec4(c * abs(fill) * gain * (1. + flash * 2.) + vec3(1., .42, .12) * front * .10 * gain, 1.);
+    }
+    """
+
+pub const SCREEN_VERTEX: str = """
+    #version 300 es
+    precision highp float;
+    out vec2 uv;
+    void main() { uv = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.; gl_Position = vec4(uv * 2. - 1., 0., 1.); }
+    """
+
+pub const SHRINK: str = """
+    #version 300 es
+    precision highp float;
+    uniform sampler2D picture;
+    uniform vec2 texel;
+    in vec2 uv;
+    out vec4 color;
+    void main() {
+      vec4 c = texture(picture, uv) * 4.;
+      for (int i = 0; i < 4; i++) c += texture(picture, uv + texel * vec2(i % 2 == 0 ? -1. : 1., i < 2 ? -1. : 1.));
+      color = min(c / 8., vec4(40.));
+    }
+    """
+
+pub const SPREAD: str = """
+    #version 300 es
+    precision highp float;
+    uniform sampler2D picture;
+    uniform vec2 texel;
+    in vec2 uv;
+    out vec4 color;
+    void main() {
+      vec4 c = vec4(0.);
+      for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++)
+        c += texture(picture, uv + texel * vec2(x, y)) * float((2 - abs(x)) * (2 - abs(y)));
+      color = c / 16.;
+    }
+    """
+
+pub const FINISH: str = """
+    #version 300 es
+    precision highp float;
+    uniform sampler2D picture, halo;
+    uniform vec2 screen;
+    uniform float time;
+    in vec2 uv;
+    out vec4 color;
+    float noise(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec2 off = (uv - .5) * dot(uv - .5, uv - .5) * .006;
+      vec3 c = vec3(texture(picture, uv - off).r, texture(picture, uv).g, texture(picture, uv + off).b);
+      vec3 glow = texture(halo, uv).rgb;
+      c = c * 1.3 + glow * .25;
+      c += vec3(.0045, .0022, .0018) * (1. - 1.2 * length(uv - .5));
+      c *= 1. - .55 * dot(uv - .5, uv - .5) * 1.6;
+      c *= .955 + .045 * sin(gl_FragCoord.y * 2.0944);
+      c = 1. - exp(-c * 1.35);
+      c = mix(1.055 * pow(max(c, vec3(0.)), vec3(1. / 2.4)) - .055, 12.92 * c, lessThanEqual(c, vec3(.0031308)));
+      color = vec4(c + (noise(gl_FragCoord.xy + fract(time) * 91.) - .5) * .018, 1.);
+    }
+    """

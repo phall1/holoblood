@@ -1,0 +1,276 @@
+/// Makes parts out of lines and faces. Every part is built around its own origin, in metres.
+namespace shot
+
+/// One line for the GPU. `mark` is the colour's number plus how late its far end appears.
+@derive(Copy)
+@repr(C)
+pub struct Line { a: [f32; 3], b: [f32; 3], width: f32, glow: f32, late: f32, mark: f32 }
+
+/// One corner of a face.
+@derive(Copy)
+@repr(C)
+pub struct Corner { at: [f32; 3], normal: [f32; 3], late: f32, glow: f32 }
+
+/// What a part is fixed to.
+@derive(Copy, Eq)
+pub enum Host {
+    Bearing
+    Engine
+    Jet
+    Ship
+    Sea
+    Earth
+    Craft
+    Sky
+    Arm(u64, u64)
+}
+
+pub const BONE: f64 = 0.0
+pub const WHITE: f64 = 1.0
+pub const AMBER: f64 = 2.0
+pub const BLOOD: f64 = 3.0
+pub const COLD: f64 = 4.0
+pub const EMBER: f64 = 5.0
+
+/// A part appears at `burst` from its place over `take` seconds, then flies home at `snap`.
+@derive(Copy)
+pub struct Part {
+    host: Host = .Engine
+    rest: Pose = Pose {}
+    burst: V3 = V3 {}
+    twist: f64 = 0.0
+    from: f64 = 0.0
+    take: f64 = 0.9
+    snap: f64 = 0.0
+    until: f64 = 1000.0
+    /// Turns a second about its own z.
+    spin: f64 = 0.0
+    /// Which way it is drawn in.
+    sweep: V3 = V3 { z: 1.0 }
+    gain: f64 = 1.0
+    fill: f64 = 1.0
+    /// Hides nothing behind it.
+    clear: bool = false
+    /// Also drawn in the other engine.
+    twin: bool = false
+    wave: bool = false
+    radius: f64 = 0.0
+    lines: [u64; 2] = [0; 2]
+    faces: [u64; 2] = [0; 2]
+}
+
+pub struct Forge {
+    lines: Vec<Line> = []
+    faces: Vec<Corner> = []
+    parts: Vec<Part> = []
+    color: f64 = 0.0
+    glow: f64 = 1.0
+    width: f64 = 1.1
+}
+
+/// Ends the part before and starts `p`.
+pub fn Forge.begin(mut f: Forge, p: Part) {
+    f.finish()
+    let next = p
+    next.lines = [f.lines.len(), f.lines.len()]
+    next.faces = [f.faces.len(), f.faces.len()]
+    f.parts.push(next)
+    f.ink(BONE, 1.0)
+    f.width = 1.1
+}
+
+pub fn Forge.ink(mut f: Forge, color: f64, glow: f64) {
+    f.color = color
+    f.glow = glow
+}
+
+priv fn along(p: [f32; 3], s: V3) -> f64 { p[0].to_f64() * s.x + p[1].to_f64() * s.y + p[2].to_f64() * s.z }
+priv fn reach(p: [f32; 3]) -> f64 { v3(p[0].to_f64(), p[1].to_f64(), p[2].to_f64()).size() }
+
+/// Closes the open part: how far it reaches, and when each bit of it is drawn.
+pub fn Forge.finish(mut f: Forge) {
+    if f.parts.is_empty() { return }
+    let last = f.parts.len() - 1
+    let p = f.parts[last]
+    let (l0, l1, c0, c1) = (p.lines[0], f.lines.len(), p.faces[0], f.faces.len())
+    let (low, high, far): (f64, f64, f64) = (1.0e30, -1.0e30, 0.0)
+    for i in l0..l1 {
+        let l = f.lines[i]
+        let (a, b) = (along(l.a, p.sweep), along(l.b, p.sweep))
+        low = low.min(a).min(b)
+        high = high.max(a).max(b)
+        far = far.max(reach(l.a)).max(reach(l.b))
+    }
+    for i in c0..c1 {
+        let a = along(f.faces[i].at, p.sweep)
+        low = low.min(a)
+        high = high.max(a)
+        far = far.max(reach(f.faces[i].at))
+    }
+    let k = 1.0 / (high - low).max(1.0e-12)
+    for i in l0..l1 {
+        let l = f.lines[i]
+        f.lines[i].late = ((along(l.a, p.sweep) - low) * k).to_f32()
+        f.lines[i].mark = (l.mark.to_f64() + unit((along(l.b, p.sweep) - low) * k) * 0.98).to_f32()
+    }
+    for i in c0..c1 { f.faces[i].late = ((along(f.faces[i].at, p.sweep) - low) * k).to_f32() }
+    f.parts[last].lines = [l0, l1]
+    f.parts[last].faces = [c0, c1]
+    f.parts[last].radius = far
+}
+
+pub fn Forge.line(mut f: Forge, a: V3, b: V3) {
+    f.lines.push(Line { a: a.narrow(), b: b.narrow(), width: f.width.to_f32(), glow: f.glow.to_f32(), late: 0.0, mark: f.color.to_f32() })
+}
+
+pub fn Forge.run(mut f: Forge, points: Vec<V3>, closed: bool) {
+    for i in 1..points.len() { f.line(points[i - 1], points[i]) }
+    if closed { f.line(points[points.len() - 1], points[0]) }
+}
+
+pub fn Forge.face(mut f: Forge, a: V3, b: V3, c: V3, na: V3, nb: V3, nc: V3) {
+    let g = f.glow.to_f32()
+    f.faces.push(Corner { at: a.narrow(), normal: na.narrow(), late: 0.0, glow: g })
+    f.faces.push(Corner { at: b.narrow(), normal: nb.narrow(), late: 0.0, glow: g })
+    f.faces.push(Corner { at: c.narrow(), normal: nc.narrow(), late: 0.0, glow: g })
+}
+
+/// Four corners in order round a flat face.
+pub fn Forge.quad(mut f: Forge, a: V3, b: V3, c: V3, d: V3) {
+    let n = b.sub(a).cross(d.sub(a)).add(d.sub(c).cross(b.sub(c))).unit()
+    f.face(a, b, c, n, n, n)
+    f.face(a, c, d, n, n, n)
+}
+
+/// A point at radius `r` and angle `a` round z.
+pub fn polar(r: f64, a: f64, z: f64) -> V3 { v3(r * std.f64.cos(a), r * std.f64.sin(a), z) }
+
+pub fn Forge.ring(mut f: Forge, r: f64, z: f64, n: u64) { f.arc(r, z, 0.0, TAU, n) }
+
+pub fn Forge.arc(mut f: Forge, r: f64, z: f64, from: f64, to: f64, n: u64) {
+    for i in 0..n {
+        let (a, b) = (mix(from, to, i.to_f64() / n.to_f64()), mix(from, to, (i + 1).to_f64() / n.to_f64()))
+        f.line(polar(r, a, z), polar(r, b, z))
+    }
+}
+
+/// Turns a profile of (radius, z) round z from angle `from` to `to`. `ribs` lines run along it.
+pub fn Forge.lathe(mut f: Forge, profile: [(f64, f64)], from: f64, to: f64, n: u64, ribs: u64) {
+    let whole = to - from > TAU - 0.001
+    for p in profile { if p.0 > 0.0 { f.arc(p.0, p.1, from, to, n) } }
+    for k in 1..profile.len() {
+        let (p, q) = (profile[k - 1], profile[k])
+        let (dr, dz) = (q.0 - p.0, q.1 - p.1)
+        let ends = if whole { ribs } else { ribs + 1 }
+        for i in 0..ends {
+            let a = mix(from, to, i.to_f64() / std.num.max(ribs, 1).to_f64())
+            f.line(polar(p.0, a, p.1), polar(q.0, a, q.1))
+        }
+        for i in 0..n {
+            let (a, b) = (mix(from, to, i.to_f64() / n.to_f64()), mix(from, to, (i + 1).to_f64() / n.to_f64()))
+            let (na, nb) = (polar(-dz, a, dr).unit(), polar(-dz, b, dr).unit())
+            let (pa, pb, qa, qb) = (polar(p.0, a, p.1), polar(p.0, b, p.1), polar(q.0, a, q.1), polar(q.0, b, q.1))
+            f.face(pa, pb, qb, na, nb, nb)
+            f.face(pa, qb, qa, na, nb, na)
+        }
+    }
+}
+
+pub fn Forge.ball(mut f: Forge, r: f64, n: u64, rows: u64, ribs: u64) {
+    let profile = [(r * std.f64.sin(TAU / 2.0 * i.to_f64() / rows.to_f64()), r * std.f64.cos(TAU / 2.0 * i.to_f64() / rows.to_f64())) for i in 0..rows + 1]
+    f.lathe(profile, 0.0, TAU, n, ribs)
+}
+
+/// A box by its middle and half its size.
+pub fn Forge.crate(mut f: Forge, m: V3, h: V3) {
+    let p = [v3(
+        m.x + (if i & 1 == 0 { -h.x } else { h.x })
+        m.y + (if i & 2 == 0 { -h.y } else { h.y })
+        m.z + (if i & 4 == 0 { -h.z } else { h.z })
+    ) for i in 0u64..8]
+    for i in 0u64..8 {
+        for bit in 0u64..3 {
+            let k = i ^ (1u64 << bit)
+            if k > i { f.line(p[i], p[k]) }
+        }
+    }
+    f.quad(p[0], p[1], p[3], p[2])
+    f.quad(p[4], p[6], p[7], p[5])
+    f.quad(p[0], p[4], p[5], p[1])
+    f.quad(p[2], p[3], p[7], p[6])
+    f.quad(p[0], p[2], p[6], p[4])
+    f.quad(p[1], p[5], p[7], p[3])
+}
+
+/// Skins outlines that all have the same number of points. `strings` picks the lines along it.
+pub fn Forge.loft(mut f: Forge, rows: Vec<Vec<V3>>, closed: bool, strings: u64) {
+    let n = rows[0].len()
+    let sides = if closed { n } else { n - 1 }
+    for r in rows { f.run(r, closed) }
+    for k in 1..rows.len() {
+        for i in 0..n { if i % strings == 0 || (!closed && i == n - 1) { f.line(rows[k - 1][i], rows[k][i]) } }
+        for i in 0..sides {
+            let j = (i + 1) % n
+            f.quad(rows[k - 1][i], rows[k - 1][j], rows[k][j], rows[k][i])
+        }
+    }
+}
+
+/// A spur gear from `z0` to `z1`, with a hole of radius `bore`.
+pub fn Forge.gear(mut f: Forge, teeth: u64, root: f64, tip: f64, bore: f64, z0: f64, z1: f64) {
+    let rim: Vec<(f64, f64)> = []
+    for i in 0..teeth {
+        let tooth: [(f64, f64); 5] = [(0.0, root), (0.22, root), (0.34, tip), (0.66, tip), (0.78, root)]
+        for s in tooth { rim.push(((i.to_f64() + s.0) / teeth.to_f64() * TAU, s.1)) }
+    }
+    for i in 0..rim.len() {
+        let (p, q) = (rim[i], rim[(i + 1) % rim.len()])
+        let (a, b, c, d) = (polar(p.1, p.0, z0), polar(q.1, q.0, z0), polar(q.1, q.0, z1), polar(p.1, p.0, z1))
+        f.line(a, b)
+        f.line(d, c)
+        if i % 5 == 2 || i % 5 == 3 { f.line(a, d) }
+        f.quad(a, b, c, d)
+        f.quad(polar(bore, p.0, z1), d, c, polar(bore, q.0, z1))
+        f.quad(polar(bore, p.0, z0), polar(bore, q.0, z0), b, a)
+    }
+    f.ring(bore, z0, 40)
+    f.ring(bore, z1, 40)
+}
+
+/// How one ring of blades is shaped, at the root and at the tip.
+@derive(Copy)
+pub struct Blades {
+    count: u64
+    r0: f64
+    r1: f64
+    z: f64 = 0.0
+    chord0: f64
+    chord1: f64
+    /// The angle to the axis, in radians.
+    lean0: f64
+    lean1: f64
+    sweep: f64 = 0.0
+    steps: u64 = 5
+}
+
+priv fn edge(b: Blades, a: f64, u: f64, side: f64) -> V3 {
+    let r = mix(b.r0, b.r1, u)
+    let half = mix(b.chord0, b.chord1, u) * 0.5 * side
+    let lean = mix(b.lean0, b.lean1, u)
+    polar(r, a + (half * std.f64.sin(lean)) / r + b.sweep * u * u, b.z + half * std.f64.cos(lean))
+}
+
+pub fn Forge.blades(mut f: Forge, b: Blades) {
+    for i in 0..b.count {
+        let a = i.to_f64() / b.count.to_f64() * TAU
+        for k in 0..b.steps {
+            let (u, w) = (k.to_f64() / b.steps.to_f64(), (k + 1).to_f64() / b.steps.to_f64())
+            let (p, q, r, s) = (edge(b, a, u, -1.0), edge(b, a, w, -1.0), edge(b, a, w, 1.0), edge(b, a, u, 1.0))
+            f.line(p, q)
+            f.line(s, r)
+            f.quad(p, q, r, s)
+        }
+        f.line(edge(b, a, 1.0, -1.0), edge(b, a, 1.0, 1.0))
+        f.line(edge(b, a, 0.0, -1.0), edge(b, a, 0.0, 1.0))
+    }
+}

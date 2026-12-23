@@ -13,7 +13,6 @@ pub struct Plan {
 pub enum Step {
     Style { request: val.Value }
     Project { request: val.Value }
-    Case { request: val.Value }
     Path { request: val.Value }
     Nearby { request: val.Value }
     Query { filter: val.Value }
@@ -28,7 +27,7 @@ pub enum Step {
     Layout { steps: u32, planar: bool }
 }
 
-const OPS: [str; 15] = ["style", "project", "case", "path", "nearby", "query", "measure", "ingest", "maritime", "terrain", "volume", "script", "timeline", "view", "layout"]
+const OPS: [str; 14] = ["style", "project", "path", "nearby", "query", "measure", "ingest", "maritime", "terrain", "volume", "script", "timeline", "view", "layout"]
 
 /// Reads a plan. Its own members are taken by name, so their order does not decide which error shows.
 pub fn Plan.from_value(v: val.Value) -> Plan fails { val.Fail } {
@@ -70,7 +69,6 @@ priv fn step_from(row: val.Value) -> Step fails { val.Fail } {
     match name {
         "style" => .Style { request: whole }
         "project" => .Project { request: whole }
-        "case" => .Case { request: whole }
         "path" => .Path { request: whole }
         "nearby" => .Nearby { request: whole }
         "query" => .Query { filter: whole }
@@ -88,7 +86,7 @@ priv fn step_from(row: val.Value) -> Step fails { val.Fail } {
 }
 
 priv fn takes_object(op: str) -> bool {
-    op == "timeline" || op == "layout" || op == "measure" || op == "project" || op == "style" || op == "case"
+    op == "timeline" || op == "layout" || op == "measure" || op == "project" || op == "style"
 }
 
 priv fn measure_from(v: val.Value) -> Step fails { val.Fail } {

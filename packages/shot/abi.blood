@@ -1,0 +1,74 @@
+/// What the page calls. It owns every buffer; a film is a checked handle.
+namespace shot
+
+/// What a frame needs besides its parts.
+@derive(Copy)
+@repr(C)
+pub struct Scene { space: [f32; 16], glass: [f32; 16], near: f32, draws: u32, sparks: u32, letters: u32 }
+
+@export("shot_open")
+pub fn shot_open() -> u64 { cells.hold<Film>(Film.new()) }
+
+@export("shot_length")
+pub fn shot_length() -> f64 { LENGTH }
+
+/// How many lines and corners the film's parts have.
+@export("shot_sizes")
+pub fn shot_sizes(film: u64, mut out: [u32]) {
+    cells.lend<Film, ()>(film) { f =>
+        out[0] = f.forge.lines.len().to_u32()
+        out[1] = f.forge.faces.len().to_u32()
+        out[2] = f.forge.parts.len().to_u32()
+    }
+}
+
+@export("shot_lines")
+pub fn shot_lines(film: u64, mut out: [Line]) { cells.lend<Film, ()>(film) { f => let _ = std.slice.copy_from(mut out[..], f.forge.lines) } }
+
+@export("shot_faces")
+pub fn shot_faces(film: u64, mut out: [Corner]) { cells.lend<Film, ()>(film) { f => let _ = std.slice.copy_from(mut out[..], f.forge.faces) } }
+
+/// Lays out the frame at `t` seconds, `passed` after the last, on a screen in CSS pixels.
+@export("shot_step")
+pub fn shot_step(film: u64, t: f64, passed: f64, wide: f64, high: f64, mut out: [Scene]) {
+    out[0] = cells.lend<Film, Scene>(film) { f =>
+        f.step(t, passed, wide, high)
+        let flat: [f32; 16] = [0.0; 16]
+        flat[0] = (2.0 / f.wide).to_f32()
+        flat[5] = (2.0 / f.high).to_f32()
+        flat[15] = 1.0
+        Scene {
+            space: f.space()
+            glass: flat
+            near: (f.far * 0.002).to_f32()
+            draws: f.draws.len().to_u32()
+            sparks: f.sparks.len().to_u32()
+            letters: f.glass.len().to_u32()
+        }
+    }
+}
+
+@export("shot_draws")
+pub fn shot_draws(film: u64, mut out: [Draw]) { cells.lend<Film, ()>(film) { f => let _ = std.slice.copy_from(mut out[..], f.draws) } }
+
+/// The frame's own lines: those in space, then those on the glass.
+@export("shot_sparks")
+pub fn shot_sparks(film: u64, mut out: [Line]) {
+    cells.lend<Film, ()>(film) { f =>
+        let n = f.sparks.len()
+        let _ = std.slice.copy_from(mut out[..n], f.sparks)
+        let _ = std.slice.copy_from(mut out[n..], f.glass)
+    }
+}
+
+@export("shot_turn")
+pub fn shot_turn(film: u64, dx: f64, dy: f64, held: u32) { cells.lend<Film, ()>(film) { f => f.turn(dx, dy, held != 0) } }
+
+/// Copies out shader number `which` and answers its length.
+@export("shot_shader")
+pub fn shot_shader(which: u32, mut out: [u8]) -> u32 {
+    let text: str = match which { 0 => LINE_VERTEX, 1 => LINE_PIXEL, 2 => FACE_VERTEX, 3 => FACE_PIXEL, 4 => SCREEN_VERTEX, 5 => SHRINK, 6 => SPREAD, _ => FINISH }
+    let bytes: [u8] = text
+    let _ = std.slice.copy_from(mut out[..bytes.len()], bytes)
+    bytes.len().to_u32()
+}

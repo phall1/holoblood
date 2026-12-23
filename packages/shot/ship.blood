@@ -1,0 +1,188 @@
+/// A container ship 340 m long, built around the hold the aircraft is made in. The sea is at y 0.
+namespace shot
+
+pub const DECK: f64 = 14.0
+pub const FLOOR: f64 = -8.0
+pub const HATCH_Z: f64 = 22.0
+priv const HALF: f64 = 170.0
+priv const BEAM: f64 = 24.0
+
+/// Half the ship's width at `z`, on deck and at the waterline.
+priv fn beam_at(z: f64) -> (f64, f64) {
+    let bow = unit((z - 85.0) / 85.0)
+    let stern = unit((-z - 125.0) / 45.0)
+    (BEAM * (1.0 - bow * bow * bow * 0.97) * (1.0 - stern * stern * 0.12), BEAM * (1.0 - bow * bow * 0.99).max(0.01) * (1.0 - stern * stern * 0.55))
+}
+
+priv fn hull_line(z: f64) -> Vec<V3> {
+    let (top, low) = beam_at(z)
+    let bow = unit((z - 100.0) / 70.0)
+    let rise = bow * bow * 6.0
+    let keel = -11.0 + unit((-z - 135.0) / 35.0) * 8.0
+    let half = [v3(top, DECK + 1.4 + rise, z + bow * 9.0), v3(mix(top, low, 0.35), 8.0, z + bow * 5.0), v3(low, 1.0, z), v3(low, -5.0, z), v3(low * 0.93, -9.0, z), v3(low * 0.7, keel, z)]
+    let line: Vec<V3> = []
+    for p in half { line.push(p) }
+    for i in 0u64..6 {
+        let p = half[5 - i]
+        line.push(v3(-p.x, p.y, p.z))
+    }
+    line
+}
+
+priv fn Forge.hull(mut f: Forge) {
+    for k in 0u64..4 {
+        f.begin(Part { host: .Ship, from: 19.2 + k.to_f64() * 0.35, take: 2.2, snap: 19.2, fill: 0.2, clear: true })
+        f.ink(BONE, 0.5)
+        let z0 = -HALF + k.to_f64() * 85.0
+        f.loft([hull_line(z0 + i.to_f64() * 8.5) for i in 0u64..11], false, 1)
+    }
+    f.begin(Part { host: .Ship, from: 19.6, take: 2.4, snap: 19.6 })
+    f.width = 1.8
+    f.ink(EMBER, 1.5)
+    let edge = [-HALF + i.to_f64() * 8.5 for i in 0u64..41]
+    for side in [0u64, 11u64] { f.run([hull_line(z)[side] for z in edge], false) }
+    // The screw, and the rudder behind it.
+    f.begin(Part { host: .Ship, rest: put(0.0, -6.5, -164.0), from: 21.0, snap: 21.6, burst: v3(0.0, 0.0, -40.0), spin: 0.25, fill: 0.8 })
+    f.blades(Blades { count: 6, r0: 0.8, r1: 4.6, chord0: 1.6, chord1: 2.6, lean0: 0.6, lean1: 1.2, sweep: 0.5, steps: 5 })
+}
+
+/// The deck round the hatch, and the two doors that slide off it.
+priv fn Forge.deck(mut f: Forge) {
+    f.begin(Part { host: .Ship, from: 19.4, take: 2.0, snap: 19.4, fill: 0.16 })
+    f.ink(BONE, 0.35)
+    let (z0, z1, w) = (HATCH_Z - 17.0, HATCH_Z + 17.0, 12.0f64)
+    for i in 0u64..39 {
+        let z = -165.0 + i.to_f64() * 8.0
+        let b = beam_at(z).0 - 0.6
+        let open = z > z0 && z < z1
+        if open {
+            f.line(v3(-b, DECK, z), v3(-w, DECK, z))
+            f.line(v3(w, DECK, z), v3(b, DECK, z))
+        } else { f.line(v3(-b, DECK, z), v3(b, DECK, z)) }
+    }
+    f.quad(v3(-BEAM, DECK, -160.0), v3(BEAM, DECK, -160.0), v3(BEAM, DECK, z0), v3(-BEAM, DECK, z0))
+    f.quad(v3(-BEAM, DECK, z1), v3(BEAM, DECK, z1), v3(BEAM * 0.6, DECK, 140.0), v3(-BEAM * 0.6, DECK, 140.0))
+    f.ink(AMBER, 1.6)
+    f.width = 1.7
+    f.run([v3(-w, DECK, z0), v3(w, DECK, z0), v3(w, DECK, z1), v3(-w, DECK, z1)], true)
+    f.ink(AMBER, 0.6)
+    for i in 0u64..17 {
+        let z = z0 + i.to_f64() * 2.0
+        for s in [-1.0f64, 1.0] { f.line(v3(s * w, DECK, z), v3(s * (w + 1.6), DECK, z + 1.4)) }
+    }
+}
+
+/// The shop in the hold: floor, frames, rails and lamps.
+priv fn Forge.shop(mut f: Forge) {
+    let (z0, z1, w) = (HATCH_Z - 19.0, HATCH_Z + 19.0, 14.0f64)
+    f.begin(Part { host: .Ship, from: 16.6, take: 1.6, snap: 16.6, fill: 0.2 })
+    f.ink(BONE, 0.28)
+    for i in 0u64..15 {
+        let x = -w + i.to_f64() * 2.0
+        f.line(v3(x, FLOOR, z0), v3(x, FLOOR, z1))
+    }
+    for i in 0u64..20 {
+        let z = z0 + i.to_f64() * 2.0
+        f.line(v3(-w, FLOOR, z), v3(w, FLOOR, z))
+    }
+    f.quad(v3(-w, FLOOR, z0), v3(w, FLOOR, z0), v3(w, FLOOR, z1), v3(-w, FLOOR, z1))
+    f.ink(AMBER, 0.9)
+    f.run([v3(-9.6, FLOOR + 0.02, HATCH_Z - 12.0), v3(9.6, FLOOR + 0.02, HATCH_Z - 12.0), v3(9.6, FLOOR + 0.02, HATCH_Z + 14.0), v3(-9.6, FLOOR + 0.02, HATCH_Z + 14.0)], true)
+    f.begin(Part { host: .Ship, from: 17.2, take: 1.8, snap: 17.2, sweep: v3(0.0, 1.0, 0.0), fill: 0.3 })
+    for i in 0u64..8 {
+        let z = z0 + i.to_f64() * 38.0 / 7.0
+        for s in [-1.0f64, 1.0] {
+            f.ink(BONE, 0.5)
+            f.crate(v3(s * w, 2.6, z), v3(0.35, 10.6, 0.35))
+            f.ink(AMBER, 2.2)
+            f.line(v3(s * (w - 0.5), 8.0, z - 1.4), v3(s * (w - 0.5), 8.0, z + 1.4))
+        }
+    }
+    f.ink(BONE, 0.45)
+    for s in [-1.0f64, 1.0] { for y in [-2.0f64, 4.0, 10.0] { f.line(v3(s * w, y, z0), v3(s * w, y, z1)) } }
+}
+
+/// Boxes on deck, in rows across the ship that come down one after another.
+priv fn Forge.cargo(mut f: Forge) {
+    let row: u64 = 0
+    for i in 0u64..20 {
+        let z = -146.0 + i.to_f64() * 14.4
+        let blocked = (z - HATCH_Z).abs() < 25.0 || (z + 88.0).abs() < 13.0
+        if blocked { continue }
+        let wide = ((beam_at(z + 6.0).0 - 1.6) / 2.56).to_u64().to_i64()
+        if wide < 2 { continue }
+        row += 1
+        f.begin(Part { host: .Ship, rest: put(0.0, DECK + 1.6, z), from: 21.2 + row.to_f64() * 0.16, take: 0.5, snap: 21.5 + row.to_f64() * 0.2, burst: v3(0.0, 90.0, 0.0), fill: 0.5 })
+        for across in -wide..wide {
+            let tall = 3 + (chance(i.to_f64() * 31.0 + across.to_f64()) * 3.6).to_u64()
+            for up in 0..tall {
+                let luck = chance(i.to_f64() * 71.0 + across.to_f64() * 7.0 + up.to_f64() * 13.0)
+                f.ink(if luck > 0.93 { AMBER } else if luck > 0.72 { BLOOD } else if luck > 0.5 { EMBER } else { BONE }, 0.42)
+                f.crate(v3((across.to_f64() + 0.5) * 2.56, 1.3 + up.to_f64() * 2.62, 0.0), v3(1.2, 1.26, 6.05))
+            }
+        }
+    }
+}
+
+priv fn Forge.bridge(mut f: Forge) {
+    f.begin(Part { host: .Ship, from: 21.6, snap: 22.6, burst: v3(0.0, 60.0, 0.0), sweep: v3(0.0, 1.0, 0.0), fill: 0.7 })
+    f.ink(BONE, 0.7)
+    f.crate(v3(0.0, 27.0, -88.0), v3(15.0, 13.0, 6.0))
+    f.crate(v3(0.0, 42.0, -88.0), v3(24.0, 2.0, 4.6))
+    f.ink(BONE, 0.35)
+    for i in 0u64..8 { f.run([v3(-15.0, 16.0 + i.to_f64() * 3.0, -82.0), v3(15.0, 16.0 + i.to_f64() * 3.0, -82.0), v3(15.0, 16.0 + i.to_f64() * 3.0, -94.0)], false) }
+    f.ink(AMBER, 2.4)
+    f.line(v3(-23.5, 42.6, -83.3), v3(23.5, 42.6, -83.3))
+    f.ink(BONE, 0.8)
+    f.run([v3(-2.0, 44.0, -88.0), v3(0.0, 58.0, -88.0), v3(2.0, 44.0, -88.0)], false)
+    f.line(v3(-4.0, 52.0, -88.0), v3(4.0, 52.0, -88.0))
+}
+
+/// One of the robots: a turntable, two arms and a torch. `link` 0 stands, the rest reach along z.
+priv fn Forge.robot(mut f: Forge, k: u64) {
+    let base = Part { from: 16.8 + k.to_f64() * 0.2, take: 0.8, snap: 16.8, until: 29.0, fill: 0.7 }
+    f.begin(Part { host: .Arm(k, 0), sweep: v3(0.0, 1.0, 0.0), ..base })
+    f.ink(BONE, 0.7)
+    f.crate(v3(0.0, 0.3, 0.0), v3(0.8, 0.3, 0.8))
+    f.crate(v3(0.0, 1.2, 0.0), v3(0.45, 0.6, 0.55))
+    for link in 1u64..3 {
+        f.begin(Part { host: .Arm(k, link), ..base })
+        let long = if link == 1 { UPPER } else { FORE }
+        let r = if link == 1 { 0.3 } else { 0.22 }
+        f.ink(EMBER, 0.8)
+        f.loft([[v3(r, r, 0.0), v3(-r, r, 0.0), v3(-r, -r, 0.0), v3(r, -r, 0.0)], [v3(r * 0.6, r * 0.6, long), v3(-r * 0.6, r * 0.6, long), v3(-r * 0.6, -r * 0.6, long), v3(r * 0.6, -r * 0.6, long)]], true, 1)
+        f.ink(BONE, 0.8)
+        for z in [0.0f64, long] { for x in [-0.34f64, 0.34] { f.run([v3(x, r * 1.3 * std.f64.cos(i.to_f64() / 12.0 * TAU), z + r * 1.3 * std.f64.sin(i.to_f64() / 12.0 * TAU)) for i in 0u64..12], true) } }
+        f.ink(BONE, 0.4)
+        for i in 0u64..5 { f.line(v3(r * 0.8, r * 0.8, long * i.to_f64() / 5.0), v3(-r * 0.8, r * 0.8, long * (i + 1).to_f64() / 5.0)) }
+    }
+}
+
+pub const UPPER: f64 = 4.6
+pub const FORE: f64 = 4.4
+
+/// The sea, as lines the shader moves.
+priv fn Forge.sea(mut f: Forge) {
+    f.begin(Part { host: .Sea, from: 21.0, take: 3.0, snap: 21.0, until: 43.0, fill: 0.0, wave: true, sweep: v3(0.0, 0.0, 1.0) })
+    for i in 0u64..150 {
+        let z = -900.0 + i.to_f64() * 12.0
+        for k in 0u64..120 {
+            let (a, b) = (-900.0 + k.to_f64() * 15.0, -885.0 + k.to_f64() * 15.0)
+            let away = std.f64.sqrt(z * z + a * a) / 900.0
+            let inside = z.abs() < HALF && (a.abs() < 26.0 || b.abs() < 26.0)
+            if away > 1.0 || inside { continue }
+            f.ink(if (i * 7 + k * 3) % 41 == 0 { EMBER } else { BLOOD }, (1.0 - away) * 0.42)
+            f.line(v3(a, 0.0, z), v3(b, 0.0, z))
+        }
+    }
+}
+
+pub fn Forge.ship(mut f: Forge) {
+    f.shop()
+    for k in 0u64..4 { f.robot(k) }
+    f.hull()
+    f.deck()
+    f.cargo()
+    f.bridge()
+    f.sea()
+}

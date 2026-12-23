@@ -9,7 +9,6 @@ pub fn guide() -> val.Value {
         ("run", val.str(operations.GUIDE))
         ("style", val.str(world.STYLE_GUIDE))
         ("project", val.str(projection.GUIDE))
-        ("case", val.str(evidence_case.GUIDE))
         ("frames", val.str("holo frames NEW_DIR --times 0,1.5,3 [--width 1600 --height 900 --clean]. A single stored revision, PNGs and manifest.json, one GPU device. holo show --linked or holo capture --linked FILE.png for linked atlas + graph."))
         ("path", val.str(traversal.GUIDE))
         ("nearby", val.str(spatial.GUIDE))

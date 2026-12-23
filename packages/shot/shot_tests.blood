@@ -1,0 +1,64 @@
+/// The promises the take makes, checked on the numbers it hands to the GPU.
+namespace shot
+
+/// Where the origin of drawn part `i` falls on the screen.
+priv fn middle(f: Film, i: u64) -> [f64; 2] {
+    let m = f.draws[i].view
+    [(m[12] / m[15]).to_f64(), (m[13] / m[15]).to_f64()]
+}
+
+test "the last picture is the first one" {
+    let f = Film.new()
+    f.step(0.0, 0.0, 1600.0, 900.0)
+    let first = [middle(f, i) for i in 0..f.draws.len()]
+    f.step(LENGTH - 0.000001, 0.0, 1600.0, 900.0)
+    assert f.draws.len() == first.len()
+    assert first.len() == BALLS + 3
+    for i in 0..first.len() {
+        assert (middle(f, i)[0] - first[i][0]).abs() < 0.001
+        assert (middle(f, i)[1] - first[i][1]).abs() < 0.001
+    }
+}
+
+test "every number is finite and every range is inside the film, all the way through" {
+    let f = Film.new()
+    let (lines, faces) = (f.forge.lines.len(), f.forge.faces.len())
+    for tick in 0u64..256 {
+        f.step(tick.to_f64() * 0.25, 0.25, 390.0, 844.0)
+        let bad: u64 = 0
+        for d in f.draws {
+            for n in d.view { if !(n.abs() < 1.0e30) { bad += 1 } }
+            if d.lines[0].to_u64() + d.lines[1].to_u64() > lines || d.faces[0].to_u64() + d.faces[1].to_u64() > faces { bad += 1 }
+        }
+        for l in f.sparks { if !(l.a[0].abs() < 1.0e30) || !(l.b[2].abs() < 1.0e30) { bad += 1 } }
+        for l in f.glass { if !(l.a[0].abs() < 1.0e30) || !(l.b[1].abs() < 1.0e30) { bad += 1 } }
+        assert bad == 0
+        assert f.draws.len() > 0
+    }
+}
+
+test "the alphabet has every letter the glass uses" {
+    let f = Film.new()
+    f.step(40.0, 0.0, 1600.0, 900.0)
+    for n in f.said() {
+        for i in 0..n.head.len() { assert n.head.byte(i) == ' ' || strokes(n.head.byte(i)) != "" }
+        for i in 0..n.tail.len() { assert n.tail.byte(i) == ' ' || strokes(n.tail.byte(i)) != "" }
+    }
+}
+
+test "a robot's torch meets the skin" {
+    for tick in 0u64..40 {
+        let t = 18.0 + tick.to_f64() * 0.25
+        for k in 0u64..4 {
+            let tip = robot_at(t, k, 2, jet_at(t)).point(v3(0.0, 0.0, FORE))
+            assert tip.sub(robot_target(t, k, jet_at(t))).size() < 0.02
+        }
+    }
+}
+
+test "lengths are short to read" {
+    assert length_text(0.011) == "1.1 CM"
+    assert length_text(0.0046) == "4.6 MM"
+    assert length_text(340.0) == "340 M"
+    assert length_text(12_031_000.0) == "12031 KM"
+}
