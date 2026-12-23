@@ -1,0 +1,9 @@
+/// `engine`: `.holo` numeric programs. The caller supplies time, inputs and maths:
+/// `needs { engine.Math }`, provided as `engine.Math.Host` with `real.Libm` natively, or as
+/// `engine.Math.Soft` in WebAssembly.
+Package {
+    name: "engine"
+    deps: [Dep { name: "real", allow_ffi: true }, Dep { name: "val" }]
+    /// Tests provide `real.Libm` themselves.
+    ffi: Ffi { symbols: ["sin", "cos", "exp", "log", "pow", "atan2"] }
+}

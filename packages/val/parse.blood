@@ -4,12 +4,17 @@ namespace val
 const DEPTH: u64 = 128
 
 @derive(Copy)
-struct Reader { at: u64, depth: u64 }
+struct Reader { at: u64, depth: u64, unique: bool = false }
 
 pub fn parse(text: str) -> Value fails { Fail } { parse_bytes(text)? }
 
-pub fn parse_bytes(src: [u8]) -> Value fails { Fail } {
-    let r = Reader { at: 0, depth: DEPTH }
+pub fn parse_bytes(src: [u8]) -> Value fails { Fail } { read_document(src, false)? }
+
+/// Refuses an object that names a key twice, before the first definition can be lost.
+pub fn parse_unique(src: [u8]) -> Value fails { Fail } { read_document(src, true)? }
+
+priv fn read_document(src: [u8], unique: bool) -> Value fails { Fail } {
+    let r = Reader { at: 0, depth: DEPTH, unique }
     let v = r.value(src)?
     r.space(src)
     if r.at < src.len() { fail stopped(src, "trailing characters", r.at + 1) }
@@ -108,6 +113,10 @@ priv fn Reader.object(mut r: Reader, src: [u8]) -> Value fails { Fail } {
         r.at += 1
         let key = r.text(src)?
         r.space(src)
+        if r.unique && f.knows(seen, key) {
+            let closed = r.at < src.len() && src[r.at] == '}'
+            fail stopped(src, "duplicate JSON key", if closed { r.at + 1 } else { r.at })
+        }
         if r.at >= src.len() { fail stopped(src, "EOF while parsing an object", r.at) }
         if src[r.at] != ':' { fail stopped(src, "expected `:`", r.at + 1) }
         r.at += 1
@@ -117,6 +126,10 @@ priv fn Reader.object(mut r: Reader, src: [u8]) -> Value fails { Fail } {
     r.at += 1
     r.depth += 1
     .Object(move f)
+}
+
+priv fn Fields.knows(f: Fields, seen: Map<str, u64>, key: str) -> bool {
+    if seen.len() == 0 { f.find(key).is_some() } else { seen.contains(key) }
 }
 
 priv fn Fields.set_indexed(mut f: Fields, mut seen: Map<str, u64>, move key: str, move v: Value) {

@@ -1,0 +1,52 @@
+namespace engine
+
+/// Length and range of every output.
+pub fn summarize(outputs: Table<Vec<f64>>) -> val.Value {
+    let f = val.Fields {}
+    for i in 0..outputs.len() { f.push(outputs.names[i], range_of(outputs.items[i])) }
+    .Object(move f)
+}
+
+/// `summarize` for the last good sample, without copying it.
+pub fn Engine.summary(e: Engine) -> val.Value {
+    let f = val.Fields {}
+    let names = e.output_names()
+    for i in 0..names.len() { f.push(names[i], range_of(e.output_at(i))) }
+    .Object(move f)
+}
+
+priv fn range_of(xs: [f64]) -> val.Value {
+    let len = val.uint(xs.len())
+    if xs.is_empty() { return val.object([("len", len), ("min", .Null), ("max", .Null)]) }
+    let (low, high) = (xs[0], xs[0])
+    for x in xs {
+        low = low.min(x)
+        high = high.max(x)
+    }
+    val.object([("len", len), ("min", val.num(low)), ("max", val.num(high))])
+}
+
+pub fn guide() -> val.Value {
+    val.object([
+        ("format", val.str(".holo")), ("version", val.uint(1)), ("operators_by_arity", arities()),
+        ("nodes", val.str("const(value), data(values of length size), time (seconds), input(name), state(name,value), or op with args referencing node IDs. u is inclusive 0..1, index starts at zero. Scalars broadcast.")),
+        ("cli", val.str("holo eval FILE --inputs '{}' --inspect; --png FILE for x/y/z, --wav FILE for audio. holo live takes one JSON request per line.")),
+        ("live", val.strs([
+            "load: revision + program", "inspect: definition addresses, execution order, recomputed IDs, state and inputs",
+            "patch: edit {expect:{id:address or null},nodes:{id:replacement or null}}",
+            "sample: time, inputs, advance (default false)", "export: program", "checkpoint: current state as initializers",
+        ])),
+        ("feedback", val.str("next maps every state slot name to a scalar node ID. frame previews; step advances simultaneously after sampling.")),
+        ("limits", val.object([
+            ("bytes", val.uint(1_048_576)), ("nodes", val.uint(512)), ("outputs", val.uint(32)),
+            ("size", val.uint(1_048_576)), ("vector_elements", val.uint(8_388_608)),
+        ])),
+        ("example", val.object([
+            ("version", val.uint(1)), ("size", val.uint(64)),
+            ("nodes", val.object([
+                ("a", val.object([("op", val.str("u"))])), ("w", val.object([("op", val.str("sin")), ("args", val.strs(["a"]))])),
+            ])),
+            ("outputs", val.object([("signal", val.str("w"))])),
+        ])),
+    ])
+}

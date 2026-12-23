@@ -1,0 +1,53 @@
+/// Values by name, kept sorted so that writing order never matters.
+namespace engine
+
+@derive(Eq)
+pub struct Table<T> { pub names: Vec<str> = [], pub items: Vec<T> = [] }
+
+pub fn Table.len<T>(t: Table<T>) -> u64 { t.names.len() }
+
+/// Where `name` is, or where it would go.
+priv fn Table.slot<T>(t: Table<T>, name: str) -> (u64, bool) {
+    let (low, high): (u64, u64) = (0, t.names.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        match t.names[mid].cmp(name) {
+            .Less => { low = mid + 1 }
+            .Equal => return (mid, true)
+            .Greater => { high = mid }
+        }
+    }
+    (low, false)
+}
+
+pub fn Table.find<T>(t: Table<T>, name: str) -> Option<u64> {
+    let (at, found) = t.slot(name)
+    if found { .Some(at) } else { .None }
+}
+
+pub fn Table.has<T>(t: Table<T>, name: str) -> bool { t.find(name).is_some() }
+
+pub fn Table.get<T>(t: Table<T>, name: str) -> Option<view T> {
+    let (at, found) = t.slot(name)
+    if found { .Some(t.items[at]) } else { .None }
+}
+
+/// Sets `name`; true when it is new.
+pub fn Table.put<T>(mut t: Table<T>, move name: str, move item: T) -> bool {
+    let (at, found) = t.slot(name)
+    if found {
+        t.items[at] = item
+        return false
+    }
+    let _ = try t.names.insert(at, move name)
+    let _ = try t.items.insert(at, move item)
+    true
+}
+
+/// Takes `name` out.
+pub fn Table.take<T>(mut t: Table<T>, name: str) -> Option<T> {
+    let (at, found) = t.slot(name)
+    if !found { return .None }
+    let _ = t.names.try_remove(at)
+    t.items.try_remove(at)
+}
