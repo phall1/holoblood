@@ -125,7 +125,7 @@ pub fn Density.from_value(v: val.Value) -> Density fails { val.Fail } {
 }
 
 pub fn Density.validate(d: Density) fails { val.Fail } {
-    val.ensure(!d.source.trim().is_empty() && d.source.len() <= 2048, "invalid density source")?
+    val.ensure(!val.is_blank(d.source) && d.source.len() <= 2048, "invalid density source")?
     val.ensure(d.status == "simulated" || d.status == "observed" || d.status == "predicted" || d.status == "inferred", "invalid density status")?
     val.ensure(d.seed.is_none() || d.status == "simulated", "seed requires simulated data")?
 }

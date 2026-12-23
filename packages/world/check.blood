@@ -36,7 +36,7 @@ pub fn valid_id(id: str) -> bool {
 priv fn metadata(e: Entity) fails { val.Fail } {
     if !contains(KINDS, e.kind) { fail val.Fail { message: "unknown kind: ${e.kind}" } }
     val.ensure(contains(STATUSES, e.status), "invalid evidence status")?
-    val.ensure(e.status != "observed" || !e.source.trim().is_empty(), "observation requires a source")?
+    val.ensure(e.status != "observed" || !val.is_blank(e.source), "observation requires a source")?
     val.ensure((e.label.len() <= 128 || e.label.char_count() <= 128) && e.source.len() <= 2048, "label or source too long")?
     if e.confidence is .Some(c) { val.ensure(c >= 0.0 && c <= 1.0, "confidence must be in [0,1]")? }
     if e.observed_at is .Some(t) { val.ensure(t.is_finite(), "nonfinite observation time")? }
