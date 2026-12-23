@@ -1,0 +1,125 @@
+/// Uses exactly the same evidence model in the local agent and browser.
+namespace observatory
+
+pub struct Args {
+    /// Directory containing ais, ports, registry and sanctions JSON snapshots.
+    data: str = "maritime/data"
+    /// Create a self-contained HTML workspace.
+    out: Option<str> = .None
+    /// Entity ID to inspect, e.g. imo: followed by seven digits.
+    from: Option<str> = .None
+    /// Find the shortest documentary path to this entity. Needs `from`.
+    to: Option<str> = .None
+    /// Restrict path evidence to effective time (Unix seconds).
+    at: Option<i64> = .None
+    /// Require evidence fetched by this time (Unix seconds).
+    known_at: Option<i64> = .None
+    /// Omit these sources from traversal: `registry`, `sanctions`.
+    exclude: Vec<str> = []
+    /// Allow paths through shared sanctions regimes.
+    include_regimes: bool = false
+    /// Add derived links to the nearest port within 25 km of each last AIS fix.
+    proximity: bool = false
+    /// Freeze a prefiltered export; never subscribe to a local feed. Needs `out`.
+    offline: bool = false
+}
+
+priv const KEYS: [str; 4] = ["ais", "registry", "sanctions", "ports"]
+priv const SNAPSHOT_BYTES: u64 = 33_554_432
+
+priv fn bad(message: str) -> val.Fail { val.Fail { message: message.clone() } }
+
+/// What the page and `observe` both run.
+priv fn model() -> str { "$PATHS\n$SPATIAL\n$WORLD" }
+
+/// This process's environment without the options that could change what Node.js runs.
+priv fn child_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for v in std.sys.Env.vars_bytes() {
+        let entry = v.key.clone()
+        entry.push_byte('=')
+        entry.push_bytes(v.value.view_of())
+        let text = std.bytes.Bytes.into_str_lossy(move entry)
+        if !text.starts_with("NODE_OPTIONS=") { out.push(move text) }
+    }
+    out
+}
+
+/// Runs the model over `bundle`. Whatever the model refuses is the error.
+priv fn inspect(bundle: str) -> val.Value needs { std.sys.Env, std.sys.Process } fails { val.Fail } {
+    let command = std.sys.command("node")
+    for a in ["--input-type=module", "-e", "${model()}\n$QUERY"] { std.sys.arg(mut command, a) }
+    command.env = .Some(child_env())
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = false
+    let child = try { std.sys.spawn_io(command, options)? } catch { e => fail store.io_fail(e).within("holo observe requires Node.js 20+ on PATH") }
+    // A model that stops early closes its input; what it says matters more.
+    let wrote = try child.write_all(bundle)
+    let done = try { child.close()? } catch { e => fail store.io_fail(e) }
+    let ok = done.status is .Code { code } && code == 0
+    if !ok { fail bad(done.stderr.trim()) }
+    if wrote is .Err(e) { fail store.io_fail(e) }
+    val.parse(done.stdout)?
+}
+
+priv fn page(bundle: str) -> str {
+    let data = bundle.replace("<", "\\u003c")
+    let app = "<script type=\"application/json\" id=\"bundle\">$data</script>\n<script type=\"module\">\n${model()}\n$MAP\n$GRAPH\n$HOST\nstartObservatory(JSON.parse(document.getElementById(\"bundle\").textContent),$COAST,$ATLAS);\n</script>"
+    PAGE.replace("<!--APP-->", app)
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { val.Fail } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { e => fail store.io_fail(e).within(path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let raw = std.bytes.Bytes.new()
+    try {
+        while raw.len() <= SNAPSHOT_BYTES { if std.sys.Fs.read_some_max(fd, mut raw, SNAPSHOT_BYTES + 1 - raw.len())? == 0 { break } }
+    } catch { e => fail store.io_fail(e) }
+    let text = (try std.text.from_utf8_slice(raw.view_range(0, raw.len()))).ok() ?? (fail bad("stream did not contain valid UTF-8"))
+    val.ensure(text.len() <= SNAPSHOT_BYTES, "input exceeds 32 MiB")?
+    text
+}
+
+/// The four maritime snapshots in a directory, by name.
+pub fn snapshots(directory: str) -> val.Value needs { std.sys.Fs } fails { val.Fail } {
+    let data = val.object([])
+    for key in KEYS {
+        let path = std.path.join(directory, "$key.json")
+        let text = try { read_text(path)? } catch { e => fail e.within("reading $path") }
+        data.set(key, try { val.parse_unique(text)? } catch { e => fail e.within("parsing $path") })
+    }
+    data
+}
+
+/// A withheld snapshot is exported as its placeholder.
+priv fn withhold(mut bundle: val.Value, report: val.Value) {
+    let .Some(sources) = report.get("sources") else { return }
+    let data = (bundle.get("data") ?? val.Value.Null).to_owned()
+    for key in KEYS {
+        if sources.get(key) is .Some(s) && s.is_true("withheld") { data.set(key, s.to_owned()) }
+    }
+    bundle.set("data", move data)
+}
+
+/// Whether the report counts none of these.
+priv fn none(report: val.Value, key: str) -> bool { report.get(key) is .Some(n) && n.as_u64() == .Some(0) }
+
+priv fn opt_int(n: Option<i64>) -> val.Value { match n { .Some(x) => val.int(x), .None => .Null } }
+
+pub fn run(args: Args) -> val.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { val.Fail } {
+    let query = val.object([
+        ("from", val.opt_str(args.from)), ("to", val.opt_str(args.to)), ("time", opt_int(args.at)), ("knownAt", opt_int(args.known_at)),
+        ("excludeSources", val.strs(args.exclude)), ("includeRegimes", val.bool(args.include_regimes)), ("proximity", val.bool(args.proximity)),
+        ("scoped", val.bool(args.offline)),
+    ])
+    let bundle = val.object([("data", snapshots(args.data)?), ("query", move query)])
+    let report = inspect(bundle.encode())?
+    let .Some(path) = args.out else { return report }
+    val.ensure(!none(report, "vessels") || (args.offline && !none(report, "ports")), "no records available for this cutoff")?
+    withhold(mut bundle, report)
+    let content = page(bundle.encode())
+    report.set("file", val.str(path))
+    report.set("bytes", val.uint(content.len()))
+    store.write_new(path, content)?
+    report
+}
