@@ -53,7 +53,8 @@ pictures, snapshots and plans. It opens no network port, and scripts can't reach
 
 ## Play it in a page
 
-The [player](player/README.md) is one small module that opens every file. Host `player/web/` once:
+The [player](player/README.md) is one small module. Today it plays meshes and paths; globes, particles,
+charts and `.holo` programs are being added. Host `player/web/` once:
 
 ```html
 <iframe src="player/?src=becoming.json"></iframe>

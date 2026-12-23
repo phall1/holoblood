@@ -1,0 +1,1104 @@
+Text, numbers and dates: full Unicode case and normal forms, halves of surrogate pairs kept whole
+through every method, exact digits for large and fractional numbers in any radix, en-US number text as
+Node.js writes it, and the date texts Node.js accepts.
+Applies with the other patches: they use each other's helpers.
+
+diff --git a/src/builtin/date.blood b/src/builtin/date.blood
+index a053765..84acb69 100644
+--- a/src/builtin/date.blood
++++ b/src/builtin/date.blood
+@@ -412,15 +412,6 @@ priv fn bi_date_is_alpha(b: u8) -> bool {
+     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+ }
+ 
+-/// The first index at or after `at` that is neither a space nor a tab.
+-priv fn bi_date_skip_spaces(s: str, at: u64) -> u64 {
+-    let i: u64 = at
+-    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') {
+-        i += 1u64
+-    }
+-    i
+-}
+-
+ /// Up to `maxd` decimal digits at `at`: the next index, the value and how many digits were read.
+ priv fn bi_date_scan_int(s: str, at: u64, maxd: u64) -> (u64, i64, u64) {
+     let i: u64 = at
+@@ -596,103 +587,222 @@ priv fn bi_date_parse_iso(s: str) -> Option<f64> {
+     return .Some(t)
+ }
+ 
+-/// RFC 2822: `[Mon, ]01 Jan 2024 00:00:00 GMT`.
+-priv fn bi_date_parse_rfc(s: str) -> Option<f64> {
+-    let n: u64 = s.len()
+-    if n == 0u64 { return .None }
+-    let at: u64 = 0u64
+-    if bi_date_is_alpha(s.byte(0u64)) {
+-        while at < n && bi_date_is_alpha(s.byte(at)) {
+-            at += 1u64
++/// What was read so far of a date that is not in the ECMAScript format.
++priv struct BiDateDraft {
++    /// Up to three numbers of the day, in the order they were written.
++    day: Vec<i64>,
++    month: Option<i64>,
++    /// Hours, minutes, seconds, and milliseconds.
++    time: Vec<i64>,
++    /// 0 for a.m., 12 for p.m.
++    half: Option<i64>,
++    sign: i64,
++    zone_hour: Option<i64>,
++    zone_minute: Option<i64>,
++}
++
++/// Whether n can be the next part of the time.
++priv fn bi_date_expects(d: BiDateDraft, n: i64) -> bool {
++    match d.time.len() {
++        1u64 => n < 60i64,
++        2u64 => n < 60i64,
++        3u64 => n < 1000i64,
++        _ => false,
++    }
++}
++
++/// The digits at `at`: where they end, their value (the first nine count), and how many there are.
++priv fn bi_date_number(s: str, at: u64) -> (u64, i64, u64) {
++    let i: u64 = at
++    while i < s.len() && s.byte(i) == '0' { i += 1u64 }
++    let v: i64 = 0i64
++    let used: u64 = 0u64
++    while i < s.len() && bi_date_is_digit(s.byte(i)) {
++        if used < 9u64 { v = v * 10i64 + (s.byte(i) - 48u8).to_i64() }
++        used += 1u64
++        i += 1u64
++    }
++    (i, v, i - at)
++}
++
++/// The decimals of a second as milliseconds.
++priv fn bi_date_decimals(v: i64, digits: u64) -> i64 {
++    if digits == 1u64 { return v * 100i64 }
++    if digits == 2u64 { return v * 10i64 }
++    let n: i64 = v
++    for _ in 3u64..std.num.min(digits, 9u64) { n = n / 10i64 }
++    n
++}
++
++/// Reads the number at `at`, which is a part of the day, the time, or the zone.
++priv fn bi_date_take_number(mut d: BiDateDraft, s: str, at: u64) -> Option<u64> {
++    let (next, n, _) = bi_date_number(s, at)
++    let sep: u8 = if next < s.len() { s.byte(next) } else { 0u8 }
++    if sep == ':' {
++        if d.time.len() >= 4u64 { return .None }
++        d.time.push(n)
++        if next + 1u64 < s.len() && s.byte(next + 1u64) == ':' {
++            if d.time.len() > 1u64 { return .None }
++            d.time.push(0i64)
++            return .Some(next + 2u64)
+         }
+-        if at < n && s.byte(at) == ',' { at += 1u64 }
+-        at = bi_date_skip_spaces(s, at)
++        return .Some(next + 1u64 + if next + 1u64 < s.len() && s.byte(next + 1u64) == '.' { 1u64 } else { 0u64 })
+     }
+-    let day_r: (u64, i64, u64) = bi_date_scan_int(s, at, 2u64)
+-    if day_r.2 == 0u64 { return .None }
+-    let day: i64 = day_r.1
+-    at = bi_date_skip_spaces(s, day_r.0)
+-    if at + 3u64 > n { return .None }
+-    let month_opt: Option<i64> = bi_date_month_at(s, at)
+-    if month_opt is .None { return .None }
+-    let month: i64 = if month_opt is .Some(v) { v } else { 0i64 }
+-    at += 3u64
+-    while at < n && bi_date_is_alpha(s.byte(at)) {
+-        at += 1u64
++    if sep == '.' && bi_date_expects(d, n) {
++        d.time.push(n)
++        if next + 1u64 >= s.len() || !bi_date_is_digit(s.byte(next + 1u64)) { return .None }
++        let (end, part, digits) = bi_date_number(s, next + 1u64)
++        d.time.push(bi_date_decimals(part, digits))
++        while d.time.len() < 4u64 { d.time.push(0i64) }
++        return .Some(end)
+     }
+-    at = bi_date_skip_spaces(s, at)
+-    let year_r: (u64, i64, u64) = bi_date_scan_int(s, at, 4u64)
+-    if year_r.2 == 0u64 { return .None }
+-    let year: i64 = if year_r.2 == 2u64 {
+-        if year_r.1 < 50i64 { 2000i64 + year_r.1 } else { 1900i64 + year_r.1 }
+-    } else if year_r.2 == 3u64 {
+-        1900i64 + year_r.1
+-    } else {
+-        year_r.1
++    let past: u64 = if sep == '.' { next + 1u64 } else { next }
++    if d.zone_hour is .Some(_) && d.zone_minute is .None && n < 60i64 {
++        d.zone_minute = .Some(n)
++        return .Some(past)
+     }
+-    at = bi_date_skip_spaces(s, year_r.0)
+-    let hours: i64 = 0i64
+-    let minutes: i64 = 0i64
+-    let seconds: i64 = 0i64
+-    let offset: i64 = 0i64
+-    if at < n && bi_date_is_digit(s.byte(at)) {
+-        let h_r: (u64, i64, u64) = bi_date_scan_int(s, at, 2u64)
+-        if h_r.2 == 0u64 { return .None }
+-        hours = h_r.1
+-        at = h_r.0
+-        if at >= n || s.byte(at) != ':' { return .None }
+-        at += 1u64
+-        let mi_r: (u64, i64, u64) = bi_date_scan_int(s, at, 2u64)
+-        if mi_r.2 == 0u64 { return .None }
+-        minutes = mi_r.1
+-        at = mi_r.0
+-        if at < n && s.byte(at) == ':' {
+-            at += 1u64
+-            let se_r: (u64, i64, u64) = bi_date_scan_int(s, at, 2u64)
+-            if se_r.2 == 0u64 { return .None }
+-            seconds = se_r.1
+-            at = se_r.0
++    if bi_date_expects(d, n) {
++        d.time.push(n)
++        while d.time.len() < 4u64 { d.time.push(0i64) }
++        let c: u8 = if past < s.len() { s.byte(past) } else { 32u8 }
++        let zed: bool = (c | 32u8) == 'z' && (past + 1u64 >= s.len() || !bi_date_is_word(s.byte(past + 1u64)))
++        if c > 32u8 && c != '+' && c != '-' && !zed { return .None }
++        return .Some(past)
++    }
++    if d.day.len() >= 3u64 { return .None }
++    d.day.push(n)
++    .Some(if past < s.len() && s.byte(past) == '-' { past + 1u64 } else { past })
++}
++
++/// Whether b belongs to a word: a letter, or anything above the letters.
++priv fn bi_date_is_word(b: u8) -> bool { b >= 'A' }
++
++/// Reads the word at `at`: a month, a.m. or p.m., a zone, or a word that is passed over while no
++/// number was read.
++priv fn bi_date_take_word(mut d: BiDateDraft, s: str, at: u64, counted: bool) -> Option<u64> {
++    let end: u64 = at
++    while end < s.len() && bi_date_is_word(s.byte(end)) { end += 1u64 }
++    if bi_date_month_at(s, at) is .Some(m) {
++        d.month = .Some(m)
++        return .Some(if end < s.len() && s.byte(end) == '-' { end + 1u64 } else { end })
++    }
++    let late: bool = bi_date_eq_token(s, at, end, "pm")
++    if (late || bi_date_eq_token(s, at, end, "am")) && d.time.len() > 0u64 {
++        d.half = .Some(if late { 12i64 } else { 0i64 })
++        return .Some(end)
++    }
++    if counted {
++        let zone: i64 = if bi_date_zone_at(s, at, end) is .Some(z) { z } else { return .None }
++        d.sign = if zone < 0i64 { -1i64 } else { 1i64 }
++        d.zone_hour = .Some(zone * d.sign / 60i64)
++        d.zone_minute = .Some(0i64)
++        return .Some(end)
++    }
++    if end < s.len() && bi_date_is_digit(s.byte(end)) { return .None }
++    .Some(end)
++}
++
++/// Reads the offset from UTC at `at`, after its sign.
++priv fn bi_date_take_offset(mut d: BiDateDraft, s: str, at: u64) -> Option<u64> {
++    d.sign = if s.byte(at) == '-' { -1i64 } else { 1i64 }
++    let (end, n, digits) = bi_date_number(s, at + 1u64)
++    if end < s.len() && s.byte(end) == ':' {
++        d.zone_hour = .Some(n)
++        d.zone_minute = .None
++        return .Some(end)
++    }
++    if digits == 0u64 || digits > 4u64 { return .None }
++    d.zone_hour = .Some(if digits < 3u64 { n } else { n / 100i64 })
++    d.zone_minute = .Some(if digits < 3u64 { 0i64 } else { n % 100i64 })
++    .Some(end)
++}
++
++/// The place after a parenthesis at `at` and all it holds.
++priv fn bi_date_past_note(s: str, at: u64) -> u64 {
++    let depth: u64 = 0u64
++    let i: u64 = at
++    while i < s.len() {
++        if s.byte(i) == '(' { depth += 1u64 }
++        if s.byte(i) == ')' { depth -= 1u64 }
++        i += 1u64
++        if depth == 0u64 { break }
++    }
++    i
++}
++
++/// A date in any other order, by the rules V8 uses: `Jan 5 2020 10:20 PM`, `1/2/2020`,
++/// `5 January 2020 10:20:30 GMT+0200`. Without a year it is 2001; without a zone it is UTC.
++priv fn bi_date_parse_free(s: str) -> Option<f64> {
++    let d: BiDateDraft = BiDateDraft { day: [], month: .None, time: [], half: .None, sign: 0i64, zone_hour: .None, zone_minute: .None }
++    let at: u64 = 0u64
++    let counted: bool = false
++    // A whole ECMAScript date keeps its order.
++    let iso: bool = false
++    if s.len() > 10u64 && s.byte(4u64) == '-' && s.byte(7u64) == '-' && bi_date_scan_int(s, 0u64, 4u64).2 == 4u64 {
++        let m: (u64, i64, u64) = bi_date_scan_int(s, 5u64, 2u64)
++        let n: (u64, i64, u64) = bi_date_scan_int(s, 8u64, 2u64)
++        if m.2 == 2u64 && n.2 == 2u64 && !bi_date_is_digit(s.byte(10u64)) && m.1 > 0i64 && m.1 < 13i64 && n.1 > 0i64 && n.1 < 32i64 {
++            // A `T` needs a time in the format, which was already refused.
++            if (s.byte(10u64) | 32u8) == 't' && !bi_date_is_word(if s.len() > 11u64 { s.byte(11u64) } else { 0u8 }) { return .None }
++            d.day = [bi_date_scan_int(s, 0u64, 4u64).1, m.1, n.1]
++            at = 10u64
++            counted = true
++            iso = true
+         }
+-        at = bi_date_skip_spaces(s, at)
+-        if at < n {
+-            let zb: u8 = s.byte(at)
+-            if zb == '+' || zb == '-' {
+-                let sgn: i64 = if zb == '-' { -1i64 } else { 1i64 }
+-                at += 1u64
+-                let zh_r: (u64, i64, u64) = bi_date_scan_int(s, at, 2u64)
+-                if zh_r.2 == 0u64 { return .None }
+-                at = zh_r.0
+-                if at < n && s.byte(at) == ':' { at += 1u64 }
+-                let zm_r: (u64, i64, u64) = bi_date_scan_int(s, at, 2u64)
+-                if zm_r.2 == 0u64 { return .None }
+-                at = zm_r.0
+-                offset = sgn * (zh_r.1 * 60i64 + zm_r.1)
+-            } else if bi_date_is_alpha(zb) {
+-                let zs: u64 = at
+-                while at < n && bi_date_is_alpha(s.byte(at)) {
+-                    at += 1u64
+-                }
+-                let zo: Option<i64> = bi_date_zone_at(s, zs, at)
+-                if zo is .None { return .None }
+-                offset = if zo is .Some(v) { v } else { 0i64 }
+-            }
++    }
++    while at < s.len() {
++        let c: u8 = s.byte(at)
++        let next: Option<u64> = if bi_date_is_digit(c) {
++            counted = true
++            bi_date_take_number(mut d, s, at)
++        } else if bi_date_is_word(c) {
++            bi_date_take_word(mut d, s, at, counted)
++        } else if (c == '+' || c == '-') && (d.time.len() > 0u64 || (d.zone_hour is .Some(0i64) && d.zone_minute is .Some(0i64))) {
++            counted = true
++            bi_date_take_offset(mut d, s, at)
++        } else if (c == '+' || c == '-' || c == ')') && counted {
++            .None
++        } else if c == '(' {
++            .Some(bi_date_past_note(s, at))
++        } else {
++            .Some(at + 1u64)
+         }
++        if next is .Some(n) { at = n } else { return .None }
+     }
+-    at = bi_date_skip_spaces(s, at)
+-    if at != n { return .None }
+-    if day < 1i64 || day > 31i64 || hours > 24i64 || minutes > 59i64 || seconds > 59i64 { return .None }
+-    let dayn: f64 = bi_date_make_day(year.to_f64(), month.to_f64(), day.to_f64())
+-    let t: f64 = bi_date_make_date(dayn, bi_date_make_time(hours.to_f64(), minutes.to_f64(), seconds.to_f64(), 0.0))
+-    return .Some(t - offset.to_f64() * 60000.0)
++    bi_date_settle(d, iso)
++}
++
++/// The time value of a finished draft.
++priv fn bi_date_settle(d: BiDateDraft, iso: bool) -> Option<f64> {
++    if d.day.len() == 0u64 { return .None }
++    let p: Vec<i64> = d.day.clone()
++    while p.len() < 3u64 { p.push(1i64) }
++    let first_is_day: bool = p[0] > 0i64 && p[0] < 32i64
++    let (year, month, day) = if d.month is .Some(m) {
++        if first_is_day { (p[1], m + 1i64, p[0]) } else { (p[0], m + 1i64, p[1]) }
++    } else if iso || !first_is_day { (p[0], p[1], p[2]) } else { (p[2], p[0], p[1]) }
++    if !iso && year < 50i64 { year += 2000i64 } else if !iso && year < 100i64 { year += 1900i64 }
++    if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 { return .None }
++    let t: Vec<i64> = d.time.clone()
++    while t.len() < 4u64 { t.push(0i64) }
++    if d.half is .Some(h) {
++        if t[0] > 12i64 { return .None }
++        t[0] = t[0] % 12i64 + h
++    }
++    let whole_day: bool = t[0] == 24i64 && t[1] == 0i64 && t[2] == 0i64 && t[3] == 0i64
++    if (t[0] > 23i64 || t[1] > 59i64 || t[2] > 59i64) && !whole_day { return .None }
++    let hour: i64 = if d.zone_hour is .Some(h) { h } else { 0i64 }
++    let minute: i64 = if d.zone_minute is .Some(m) { m } else { 0i64 }
++    let dayn: f64 = bi_date_make_day(year.to_f64(), (month - 1i64).to_f64(), day.to_f64())
++    let time: f64 = bi_date_make_time(t[0].to_f64(), t[1].to_f64(), t[2].to_f64(), t[3].to_f64())
++    .Some(bi_date_make_date(dayn, time) - (d.sign * (hour * 60i64 + minute)).to_f64() * 60000.0)
+ }
+ 
+-/// `Date.parse`: ISO 8601 or RFC 2822, `NaN` for anything else.
++/// `Date.parse`: the ECMAScript format, then the looser forms; `NaN` for anything else.
+ priv fn bi_date_parse_text(s: str) -> f64 {
+     let t: str = std.text.trim(s)
+-    let iso: Option<f64> = bi_date_parse_iso(t)
+-    if iso is .Some(v) { return bi_date_time_clip(v) }
+-    let rfc: Option<f64> = bi_date_parse_rfc(t)
+-    if rfc is .Some(v) { return bi_date_time_clip(v) }
++    if bi_date_parse_iso(t) is .Some(v) { return bi_date_time_clip(v) }
++    if bi_date_parse_free(t) is .Some(v) { return bi_date_time_clip(v) }
+     std.f64.NAN
+ }
+ 
+diff --git a/src/builtin/string.blood b/src/builtin/string.blood
+index ac246e7..d3b153a 100644
+--- a/src/builtin/string.blood
++++ b/src/builtin/string.blood
+@@ -328,6 +328,14 @@ priv fn bi_str_match_elem(vm: Vm, m: Slot, i: u64) -> Slot {
+     bi_str_array_get(vm, val_as_id(m), i)
+ }
+ 
++/// Where a search goes on after an empty match at `at`: a pair is one step under the u and v flags.
++priv fn bi_str_after_empty(vm: Vm, re_id: u32, hay: u32, at: u64) -> u64 {
++    if !bi_re_is_unicode(vm.heap.regexps[bi_re_payload(vm, re_id)].flags) || at + 1u64 >= str_len_utf16(vm.strs, hay) { return at + 1u64 }
++    let high: u16 = str_unit(vm.strs, hay, at)
++    let low: u16 = str_unit(vm.strs, hay, at + 1u64)
++    if high >= 0xd800u16 && high <= 0xdbffu16 && low >= 0xdc00u16 && low <= 0xdfffu16 { at + 2u64 } else { at + 1u64 }
++}
++
+ /// The `index` property of match array `m`, or `fallback`.
+ priv fn bi_str_match_start(vm: Vm, m: Slot, fallback: u64) -> u64 {
+     if !val_is_obj(m) { return fallback }
+@@ -711,8 +719,8 @@ priv fn bi_str_m_last_index_of(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> S
+     let pos: f64 = if args.len() <= 1u64 || val_is_undef(args[1]) {
+         std.f64.INFINITY
+     } else {
+-        let pos_opt: Option<f64> = bi_str_arg_int_d(mut vm, args, 1u64, "lastIndexOf")
+-        let p: f64 = match pos_opt { .Some(v) => v, .None => return SLOT_UNDEF }
++        if !bi_str_check_data(mut vm, args[1], "lastIndexOf", 2u64) { return SLOT_UNDEF }
++        let p: f64 = match ops_to_number(mut vm, args[1]) { .Some(v) => v, .None => return SLOT_UNDEF }
+         if std.f64.is_nan(p) { std.f64.INFINITY } else { p }
+     }
+     let at: u64 = bi_str_clamp_index(pos, n)
+@@ -795,7 +803,8 @@ priv fn bi_str_trim_id(mut vm: Vm, id: u32, left: bool, right: bool) -> u32 {
+     }
+ }
+ 
+-/// The simple case mapping of id (ASCII fast, UnicodeData.txt per scalar above it).
++/// The case mapping of id (ASCII fast, UnicodeData.txt per scalar above it, SpecialCasing.txt where
++/// a letter becomes several or a sigma ends a word).
+ priv fn bi_str_case_id(mut vm: Vm, id: u32, upper: bool) -> u32 {
+     let n: u64 = str_len_utf16(vm.strs, id)
+     if n == 0u64 { return ATOM_EMPTY }
+@@ -833,6 +842,20 @@ priv fn bi_str_case_id(mut vm: Vm, id: u32, upper: bool) -> u32 {
+             continue
+         }
+         let c: u32 = u.to_u32()
++        if upper && uni_push_upper(mut vm, c, mut out) {
++            i = i + 1u64
++            continue
++        }
++        if !upper && (c == 0x130u32 || c == 0x3a3u32) {
++            if c == 0x130u32 {
++                out.push(0x69u16)
++                out.push(0x307u16)
++            } else {
++                out.push(if uni_final_sigma(mut vm, units, i) { 0x3c2u16 } else { 0x3c3u16 })
++            }
++            i = i + 1u64
++            continue
++        }
+         let mapped: u32 = if upper {
+             std.text.upper_char(std.text.Char(c))
+         } else {
+@@ -1051,11 +1074,11 @@ priv fn bi_str_units_has_lone(units: Vec<u16>) -> bool {
+     false
+ }
+ 
+-/// A canonical property-key id for units: interned when well formed, allocated when not.
++/// The canonical property-key id for units.
+ priv fn bi_str_intern_units(mut vm: Vm, move units: Vec<u16>) -> u32 {
+     if units.len() == 0u64 { return ATOM_EMPTY }
+     if bi_str_units_has_lone(units) {
+-        return match vm_str_utf16_checked(mut vm, move units) { .Some(id) => id, .None => ATOM_EMPTY }
++        return match vm_str_utf16_checked(mut vm, move units) { .Some(id) => str_intern_id(mut vm.strs, id), .None => ATOM_EMPTY }
+     }
+     match vm_intern_key(mut vm, str_utf16_to_utf8_lossy(units)) {
+         .Some(id) => id,
+@@ -1143,13 +1166,28 @@ priv fn bi_str_push_slice(mut vm: Vm, arr: u32, hay_d: [u8], lo: u64, hi: u64) -
+     true
+ }
+ 
+-priv fn bi_str_replace_finish(mut vm: Vm, mut buf: std.bytes.Bytes, hay_s: str, from: u64, all_ascii: bool, max_bytes: u64) -> Option<u32> {
++/// Appends the matched piece `lo..hi` of a pattern's text, which may be spelled out in halves.
++priv fn bi_str_push_piece(mut vm: Vm, arr: u32, hay_d: [u8], lo: u64, hi: u64, halves: bool) -> bool {
++    if !halves || lo >= hi { return bi_str_push_slice(mut vm, arr, hay_d, lo, hi) }
++    let sid: u32 = match bi_re_text_id(mut vm, hay_d[lo..hi], true) { .Some(v) => v, .None => return false }
++    bi_str_array_push(mut vm, arr, val_str(sid))
++    if vm.limits.has_max_heap_bytes { let _: bool = gc_meter_charge(mut vm.meter, HEAP_ELEMENT_BYTES) }
++    true
++}
++
++priv fn bi_str_replace_finish(mut vm: Vm, mut buf: std.bytes.Bytes, hay_s: str, from: u64, all_ascii: bool, max_bytes: u64, halves: bool) -> Option<u32> {
+     let tail: u64 = if hay_s.len() > from { hay_s.len() - from } else { 0u64 }
+     if tail > max_bytes - buf.len() {
+         vm_throw_range(mut vm, "Invalid string length")
+         return .None
+     }
+     if tail > 0u64 { buf.push_str_range(hay_s, from, tail) }
++    if halves {
++        if !bi_str_charge(mut vm, buf.len() * 2u64) { return .None }
++        let units: Vec<u16> = bi_re_unspell(buf.view_of())
++        if bi_str_too_long(mut vm, units) { return .None }
++        return vm_str_utf16_checked(mut vm, units)
++    }
+     if !all_ascii && buf.len() > MAX_STRING_LEN && bi_str_utf8_u16_len(buf.view_of()) > MAX_STRING_LEN {
+         vm_throw_range(mut vm, "Invalid string length")
+         return .None
+@@ -1165,8 +1203,8 @@ priv fn bi_str_split_regex_fast(mut vm: Vm, hay_id: u32, re_id: u32, lim: u64, a
+     let pidx: u64 = bi_re_payload(vm, re_id)
+     let pat_id: u32 = vm.heap.regexps[pidx].pattern
+     let flags: u8 = vm.heap.regexps[pidx].flags
+-    let source: str = str_get_utf8(vm.strs, pat_id)
+-    let hay: str = str_get_utf8(vm.strs, hay_id)
++    let source: str = bi_re_pattern_text(vm.strs, pat_id)
++    let (hay, halves) = bi_re_hay_text(vm.strs, hay_id, flags)
+     let hay_d: [u8] = hay
+     let n: u64 = hay.len()
+     let count: u64 = 0u64
+@@ -1177,92 +1215,50 @@ priv fn bi_str_split_regex_fast(mut vm: Vm, hay_id: u32, re_id: u32, lim: u64, a
+             if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, count) { return false }
+             let nl: u64 = std.bytes.find_byte(hay_d, p, n, 10u8)
+             if nl >= n {
+-                return bi_str_push_slice(mut vm, arr, hay_d, p, n)
++                return bi_str_push_piece(mut vm, arr, hay_d, p, n, halves)
+             }
+             let pe: u64 = if strip_cr && nl > p && hay.byte(nl - 1u64) == 13u8 { nl - 1u64 } else { nl }
+-            if !bi_str_push_slice(mut vm, arr, hay_d, p, pe) { return false }
++            if !bi_str_push_piece(mut vm, arr, hay_d, p, pe, halves) { return false }
+             count = count + 1u64
+             if count >= lim { return true }
+             p = nl + 1u64
+         }
+         return true
+     }
+-    let no_caps: bool = !source.contains("(")
+-    if no_caps {
+-        let mode: u8 = BI_RE_MODE_FIND
+-        let est: u64 = std.u64.MAX
+-        let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, false, mut mode, mut est) { .Some(v) => v, .None => return false }
+-        let sc: regex.PcreScratch = m.scratch()
+-        let p: u64 = 0u64
+-        let q: u64 = 0u64
+-        let iter: u64 = 0u64
+-        while q < n {
+-            if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, iter) { return false }
+-            iter = iter + 1u64
+-            let hit_opt: Option<regex.Span> = try {
+-                m.try_find_at_scratch(hay_d, q, mut sc)?
+-            } catch {
+-                regex.MatchLimitExceeded { .. } => {
+-                    vm_throw_range(mut vm, "Regular expression match limit exceeded.")
+-                    return false
+-                },
+-            }
+-            let sp: regex.Span = match hit_opt { .Some(v) => v, .None => break }
+-            if sp.lo >= n { break }
+-            let e: u64 = if sp.hi > n { n } else { sp.hi }
+-            if e == p {
+-                q = bi_str_utf8_step(hay, q, n)
+-                continue
+-            }
+-            if !bi_str_push_slice(mut vm, arr, hay_d, p, sp.lo) { return false }
+-            count = count + 1u64
+-            if count >= lim { bi_re_put_cached(mut vm, source, flags, mode, est, move m); return true }
+-            p = e
+-            q = p
+-        }
+-        bi_re_put_cached(mut vm, source, flags, mode, est, move m)
+-        return bi_str_push_slice(mut vm, arr, hay_d, p, n)
+-    }
+-    let mode: u8 = BI_RE_MODE_CAP
+     let est: u64 = std.u64.MAX
+-    let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, true, mut mode, mut est) { .Some(v) => v, .None => return false }
++    let m: Rx = match bi_re_acquire_src(mut vm, source, flags, mut est) { .Some(v) => v, .None => return false }
++    let work: RxWork = rx_work()
+     let p: u64 = 0u64
+     let q: u64 = 0u64
+     let iter: u64 = 0u64
+     while q < n {
+         if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, iter) { return false }
+         iter = iter + 1u64
+-        let caps: Vec<Option<regex.Span>> = match m.captures_at(hay_d, q) {
+-            .Some(v) => v,
+-            .None => {
+-                let _: Option<regex.Span> = try {
+-                    m.try_find_at(hay_d, q)?
+-                } catch {
+-                    regex.MatchLimitExceeded { .. } => {
+-                        vm_throw_range(mut vm, "Regular expression match limit exceeded.")
+-                        return false
+-                    },
+-                }
+-                break
++        let hit_opt: Option<regex.Span> = try {
++            rx_find(m, hay_d, q, false, mut work)?
++        } catch {
++            regex.MatchLimitExceeded { .. } => {
++                vm_throw_range(mut vm, "Regular expression match limit exceeded.")
++                return false
+             },
+         }
+-        if caps.len() == 0u64 { break }
+-        let first: regex.Span = match caps[0] { .Some(sp) => sp, .None => break }
++        let first: regex.Span = match hit_opt { .Some(sp) => sp, .None => break }
++        let caps: Vec<Option<regex.Span>> = rx_groups(m, work)
+         if first.lo >= n { break }
+         let e: u64 = if first.hi > n { n } else { first.hi }
+         if e == p {
+             q = bi_str_utf8_step(hay, q, n)
+             continue
+         }
+-        if !bi_str_push_slice(mut vm, arr, hay_d, p, first.lo) { return false }
++        if !bi_str_push_piece(mut vm, arr, hay_d, p, first.lo, halves) { return false }
+         count = count + 1u64
+-        if count >= lim { bi_re_put_cached(mut vm, source, flags, mode, est, move m); return true }
++        if count >= lim { bi_re_put_cached(mut vm, source, flags, est, move m); return true }
+         let ci: u64 = 1u64
+         while ci < caps.len() {
+             match caps[ci] {
+                 .Some(sp) => {
+                     let ce: u64 = if sp.hi > n { n } else { sp.hi }
+-                    if !bi_str_push_slice(mut vm, arr, hay_d, sp.lo, ce) { return false }
++                    if !bi_str_push_piece(mut vm, arr, hay_d, sp.lo, ce, halves) { return false }
+                 },
+                 .None => {
+                     bi_str_array_push(mut vm, arr, SLOT_UNDEF)
+@@ -1270,14 +1266,14 @@ priv fn bi_str_split_regex_fast(mut vm: Vm, hay_id: u32, re_id: u32, lim: u64, a
+                 },
+             }
+             count = count + 1u64
+-            if count >= lim { bi_re_put_cached(mut vm, source, flags, mode, est, move m); return true }
++            if count >= lim { bi_re_put_cached(mut vm, source, flags, est, move m); return true }
+             ci = ci + 1u64
+         }
+         p = e
+         q = p
+     }
+-    bi_re_put_cached(mut vm, source, flags, mode, est, move m)
+-    bi_str_push_slice(mut vm, arr, hay_d, p, n)
++    bi_re_put_cached(mut vm, source, flags, est, move m)
++    bi_str_push_piece(mut vm, arr, hay_d, p, n, halves)
+ }
+ 
+ /// Splits this string on RegExp matches, including capturing groups, up to limit pieces.
+@@ -1291,7 +1287,7 @@ priv fn bi_str_split_regex(mut vm: Vm, hay: u32, re_id: u32, limit: u32, arr: u3
+         if val_is_null(m) { bi_str_array_push(mut vm, arr, val_str(hay)) }
+         return true
+     }
+-    if bi_re_is_obj(vm, val_obj(re_id)) && str_is_well_formed(vm.strs, hay) {
++    if bi_re_is_obj(vm, val_obj(re_id)) {
+         return bi_str_split_regex_fast(mut vm, hay, re_id, lim, arr)
+     }
+     let sticky: bool = bi_re_is_obj(vm, val_obj(re_id))
+@@ -1476,19 +1472,25 @@ priv fn bi_str_replace_regex_inner(mut vm: Vm, hay: u32, re_id: u32, repl: Slot,
+     }
+     bi_re_set_last(mut vm, val_obj(re_id), 0.0f64)
+     if vm.has_fatal || vm.has_exception { return .None }
+-    if !is_fn && bi_re_is_obj(vm, val_obj(re_id)) && str_is_well_formed(vm.strs, hay) && str_is_well_formed(vm.strs, repl_id) {
++    if !is_fn && bi_re_is_obj(vm, val_obj(re_id)) {
+         let repl_str: str = str_get_utf8(vm.strs, repl_id)
+         if !repl_str.contains("$") {
+             let pidx: u64 = bi_re_payload(vm, re_id)
+             let pat_id: u32 = vm.heap.regexps[pidx].pattern
+             let flags: u8 = vm.heap.regexps[pidx].flags
+             if (flags & BI_RE_FLAG_Y) == 0u8 {
+-                let source: str = str_get_utf8(vm.strs, pat_id)
+-                let hay_s: str = str_get_utf8(vm.strs, hay)
++                let source: str = bi_re_pattern_text(vm.strs, pat_id)
++                let (hay_s, spelled) = bi_re_hay_text(vm.strs, hay, flags)
++                // Text put in by the replacement is spelled the same way, or not at all.
++                let halves: bool = spelled || !str_is_well_formed(vm.strs, repl_id)
++                if halves {
++                    repl_str = bi_re_spell(vm.strs, repl_id, true)
++                    if !spelled { hay_s = bi_re_spell(vm.strs, hay, !bi_re_is_unicode(flags)) }
++                }
+                 let hay_d: [u8] = hay_s
+                 let hn: u64 = hay_s.len()
+                 let all_ascii: bool = str_is_ascii_fast(vm.strs, hay) && str_is_ascii_fast(vm.strs, repl_id)
+-                let max_bytes: u64 = if all_ascii { MAX_STRING_LEN } else { MAX_STRING_LEN * 3u64 }
++                let max_bytes: u64 = if all_ascii { MAX_STRING_LEN } else { MAX_STRING_LEN * 4u64 }
+                 let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(hn)
+                 if source == "\\r\\n" {
+                     let crlf_pat: [u8] = "\r\n"
+@@ -1513,15 +1515,14 @@ priv fn bi_str_replace_regex_inner(mut vm: Vm, hay: u32, re_id: u32, repl: Slot,
+                         pos = hit + 2u64
+                     }
+                     if pos == 0u64 { return .Some(hay) }
+-                    return bi_str_replace_finish(mut vm, mut buf, hay_s, pos, all_ascii, max_bytes)
++                    return bi_str_replace_finish(mut vm, mut buf, hay_s, pos, all_ascii, max_bytes, halves)
+                 }
+-                let mode: u8 = BI_RE_MODE_FIND
+                 let est: u64 = std.u64.MAX
+-                let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, source.contains("("), mut mode, mut est) {
++                let m: Rx = match bi_re_acquire_src(mut vm, source, flags, mut est) {
+                     .Some(v) => v,
+                     .None => return .None,
+                 }
+-                let sc: regex.PcreScratch = m.scratch()
++                let sc: RxWork = rx_work()
+                 let last_b: u64 = 0u64
+                 let scan_b: u64 = 0u64
+                 let it: u64 = 0u64
+@@ -1530,7 +1531,7 @@ priv fn bi_str_replace_regex_inner(mut vm: Vm, hay: u32, re_id: u32, repl: Slot,
+                     if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, it) { return .None }
+                     it = it + 1u64
+                     let hit_opt: Option<regex.Span> = try {
+-                        m.try_find_at_scratch(hay_d, scan_b, mut sc)?
++                        rx_find(m, hay_d, scan_b, false, mut sc)?
+                     } catch {
+                         regex.MatchLimitExceeded { .. } => {
+                             vm_throw_range(mut vm, "Regular expression match limit exceeded.")
+@@ -1560,9 +1561,9 @@ priv fn bi_str_replace_regex_inner(mut vm: Vm, hay: u32, re_id: u32, repl: Slot,
+                         scan_b = se
+                     }
+                 }
+-                bi_re_put_cached(mut vm, source, flags, mode, est, move m)
++                bi_re_put_cached(mut vm, source, flags, est, move m)
+                 if !changed { return .Some(hay) }
+-                return bi_str_replace_finish(mut vm, mut buf, hay_s, last_b, all_ascii, max_bytes)
++                return bi_str_replace_finish(mut vm, mut buf, hay_s, last_b, all_ascii, max_bytes, halves)
+             }
+         }
+     }
+@@ -1592,7 +1593,7 @@ priv fn bi_str_replace_regex_inner(mut vm: Vm, hay: u32, re_id: u32, repl: Slot,
+         if ok is .None { return .None }
+         if bi_str_too_long(mut vm, out) { return .None }
+         last = mstart + mlen
+-        let next_s: u64 = if mlen == 0u64 { mstart + 1u64 } else { last }; scan = if next_s <= scan { scan + 1u64 } else { next_s }
++        let next_s: u64 = if mlen == 0u64 { bi_str_after_empty(vm, re_id, hay, mstart) } else { last }; scan = if next_s <= scan { scan + 1u64 } else { next_s }
+         if scan > n { going = false }
+     }
+     bi_str_units_append_range(vm.strs, hay, last, n, mut out)
+@@ -1678,22 +1679,21 @@ priv fn bi_str_m_match(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot need
+     if vm.has_fatal || vm.has_exception { vm.stack.truncate(root_mark); return SLOT_UNDEF }
+     let arr: u32 = bi_str_new_array(mut vm)
+     vm.stack.push(val_obj(arr))
+-    if bi_re_is_obj(vm, val_obj(re_id)) && str_is_well_formed(vm.strs, this_id) && (vm.heap.regexps[bi_re_payload(vm, re_id)].flags & BI_RE_FLAG_Y) == 0u8 {
++    if bi_re_is_obj(vm, val_obj(re_id)) && (vm.heap.regexps[bi_re_payload(vm, re_id)].flags & BI_RE_FLAG_Y) == 0u8 {
+         let pidx: u64 = bi_re_payload(vm, re_id)
+         let pat_id: u32 = vm.heap.regexps[pidx].pattern
+         let flags: u8 = vm.heap.regexps[pidx].flags
+-        let source: str = str_get_utf8(vm.strs, pat_id)
+-        let mode: u8 = BI_RE_MODE_FIND
++        let source: str = bi_re_pattern_text(vm.strs, pat_id)
+         let est: u64 = std.u64.MAX
+-        let m: regex.PcreMatcher = match bi_re_acquire_src(mut vm, source, flags, source.contains("("), mut mode, mut est) {
++        let m: Rx = match bi_re_acquire_src(mut vm, source, flags, mut est) {
+             .Some(v) => v,
+             .None => {
+                 vm.stack.truncate(root_mark)
+                 return SLOT_UNDEF
+             },
+         }
+-        let sc: regex.PcreScratch = m.scratch()
+-        let hay_s: str = str_get_utf8(vm.strs, this_id)
++        let sc: RxWork = rx_work()
++        let (hay_s, halves) = bi_re_hay_text(vm.strs, this_id, flags)
+         let hay_d: [u8] = hay_s
+         let hn: u64 = hay_s.len()
+         let scan_b: u64 = 0u64
+@@ -1702,7 +1702,7 @@ priv fn bi_str_m_match(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot need
+             if !vm_check_limits(mut vm, 1u64) || !vm_budget_point(mut vm, miter_f) { vm.stack.truncate(root_mark); return SLOT_UNDEF }
+             miter_f = miter_f + 1u64
+             let hit_opt: Option<regex.Span> = try {
+-                m.try_find_at_scratch(hay_d, scan_b, mut sc)?
++                rx_find(m, hay_d, scan_b, false, mut sc)?
+             } catch {
+                 regex.MatchLimitExceeded { .. } => {
+                     vm.stack.truncate(root_mark)
+@@ -1713,7 +1713,7 @@ priv fn bi_str_m_match(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot need
+             let sp: regex.Span = match hit_opt { .Some(v) => v, .None => break }
+             let se: u64 = if sp.hi > hn { hn } else { sp.hi }
+             let sl: u64 = if sp.lo > se { se } else { sp.lo }
+-            if !bi_str_push_slice(mut vm, arr, hay_d, sl, se) { vm.stack.truncate(root_mark); return SLOT_UNDEF }
++            if !bi_str_push_piece(mut vm, arr, hay_d, sl, se, halves) { vm.stack.truncate(root_mark); return SLOT_UNDEF }
+             if se == sl {
+                 if se >= hn { break }
+                 scan_b = bi_str_utf8_step(hay_s, se, hn)
+@@ -1721,7 +1721,7 @@ priv fn bi_str_m_match(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot need
+                 scan_b = se
+             }
+         }
+-        bi_re_put_cached(mut vm, source, flags, mode, est, move m)
++        bi_re_put_cached(mut vm, source, flags, est, move m)
+         vm.stack.truncate(root_mark)
+         if vm.has_fatal || vm.has_exception { return SLOT_UNDEF }
+         if bi_str_array_len(vm, arr) == 0u64 { return SLOT_NULL }
+@@ -1743,7 +1743,7 @@ priv fn bi_str_m_match(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot need
+         if vm.limits.has_max_heap_bytes { let _: bool = gc_meter_charge(mut vm.meter, HEAP_ELEMENT_BYTES) }
+         let mlen: u64 = bi_str_match_text_len(vm, m)
+         let mstart: u64 = bi_str_match_start(vm, m, scan)
+-        let next_s: u64 = if mlen == 0u64 { mstart + 1u64 } else { mstart + mlen }; scan = if next_s <= scan { scan + 1u64 } else { next_s }
++        let next_s: u64 = if mlen == 0u64 { bi_str_after_empty(vm, re_id, this_id, mstart) } else { mstart + mlen }; scan = if next_s <= scan { scan + 1u64 } else { next_s }
+         if scan > n { going = false }
+     }
+     vm.stack.truncate(root_mark)
+@@ -1800,7 +1800,7 @@ priv fn bi_str_m_match_all_inner(mut vm: Vm, this_id: u32, args: Vec<Slot>) -> S
+         if vm.limits.has_max_heap_bytes { gc_meter_charge(mut vm.meter, HEAP_OBJECT_BYTES + 3u64 * HEAP_PROPERTY_BYTES + HEAP_ELEMENT_BYTES) }
+         let mlen: u64 = bi_str_match_text_len(vm, m)
+         let mstart: u64 = bi_str_match_start(vm, m, scan)
+-        let next_s: u64 = if mlen == 0u64 { mstart + 1u64 } else { mstart + mlen }; scan = if next_s <= scan { scan + 1u64 } else { next_s }
++        let next_s: u64 = if mlen == 0u64 { bi_str_after_empty(vm, re_id, this_id, mstart) } else { mstart + mlen }; scan = if next_s <= scan { scan + 1u64 } else { next_s }
+         if scan > n { going = false }
+     }
+     let proto: i32 = vm.protos.iter_proto.to_i32()
+@@ -1856,9 +1856,11 @@ priv fn bi_str_m_case(mut vm: Vm, this_val: Slot, _args: Vec<Slot>, name: str, u
+     val_str(bi_str_case_id(mut vm, this_id, upper))
+ }
+ 
+-/// String.prototype.normalize: the form is validated, the text is returned unchanged.
++/// String.prototype.normalize.
+ priv fn bi_str_m_normalize(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
+     let this_id: u32 = match bi_str_this_id(mut vm, this_val, "normalize") { .Some(v) => v, .None => return SLOT_UNDEF }
++    let compose: bool = true
++    let compat: bool = false
+     if args.len() > 0u64 && !val_is_undef(args[0]) {
+         if !bi_str_check_data(mut vm, args[0], "normalize", 1u64) { return SLOT_UNDEF }
+         let form_opt: Option<u32> = ops_to_string(mut vm, args[0])
+@@ -1868,8 +1870,11 @@ priv fn bi_str_m_normalize(mut vm: Vm, this_val: Slot, args: Vec<Slot>) -> Slot
+             vm_throw_range(mut vm, "String.normalize expects the form \"NFC\", \"NFD\", \"NFKC\", or \"NFKD\" (got \"$text\").")
+             return SLOT_UNDEF
+         }
++        let chosen: str = str_get_utf8(vm.strs, form)
++        compose = chosen.ends_with("C")
++        compat = chosen.contains("K")
+     }
+-    val_str(this_id)
++    if uni_normalize(mut vm, this_id, compose, compat) is .Some(made) { val_str(made) } else { SLOT_UNDEF }
+ }
+ 
+ /// String.prototype.repeat.
+diff --git a/src/builtin/unicode.blood b/src/builtin/unicode.blood
+new file mode 100644
+index 0000000..ccbe2de
+--- /dev/null
++++ b/src/builtin/unicode.blood
+@@ -0,0 +1,290 @@
++namespace ps
++
++// Unicode text forms: `normalize`, and the case mappings that are not one character to one.
++//
++// The tables are Unicode 17, in base 36 and in code point order: each item starts at a distance from
++// the one before, and `*n` repeats it for n characters. UNI_FORMS maps a character to its targets:
++// `=` a pair that composes again, `:` a canonical form that does not, `~` a compatible form, `^` an
++// upper case of several letters. UNI_MARKS holds combining classes. UNI_LETTERS says what a letter
++// next to a sigma is: 1 has case, 2 is looked past.
++
++priv const UNI_FORMS: str = "4g~w 8~w.lk 2~2p 5~w.lg 3*2~1e 2~w.ld 1~qk 3~w.mf 1~1d 1~33 2~1d.6dg.1g 1~1d.6dg.1e 1~1f.6dg.1g 2=1t.lc 1=1t.ld 1=1t.le 1=1t.lf 1=1t.lk 1=1t.lm 2=1v.mf 1=1x.lc 1=1x.ld 1=1x.le 1=1x.lk 1=21.lc 1=21.ld 1=21.le 1=21.lk 2=26.lf 1=27.lc 1=27.ld 1=27.le 1=27.lf 1=27.lk 3=2d.lc 1=2d.ld 1=2d.le 1=2d.lk 1=2h.ld 2^2b.2b 1=2p.lc 1=2p.ld 1=2p.le 1=2p.lf 1=2p.lk 1=2p.lm 2=2r.mf 1=2t.lc 1=2t.ld 1=2t.le 1=2t.lk 1=2x.lc 1=2x.ld 1=2x.le 1=2x.lk 2=32.lf 1=33.lc 1=33.ld 1=33.le 1=33.lf 1=33.lk 3=39.lc 1=39.ld 1=39.le 1=39.lk 1=3d.ld 2=3d.lk 1=1t.lg 1=2p.lg 1=1t.li 1=2p.li 1=1t.mg 1=2p.mg 1=1v.ld 1=2r.ld 1=1v.le 1=2r.le 1=1v.lj 1=2r.lj 1=1v.lo 1=2r.lo 1=1w.lo 1=2s.lo 3=1x.lg 1=2t.lg 1=1x.li 1=2t.li 1=1x.lj 1=2t.lj 1=1x.mg 1=2t.mg 1=1x.lo 1=2t.lo 1=1z.le 1=2v.le 1=1z.li 1=2v.li 1=1z.lj 1=2v.lj 1=1z.mf 1=2v.mf 1=20.le 1=2w.le 3=21.lf 1=2x.lf 1=21.lg 1=2x.lg 1=21.li 1=2x.li 1=21.mg 1=2x.mg 1=21.lj 2~21.22 1~2x.2y 1=22.le 1=2y.le 1=23.mf 1=2z.mf 2=24.ld 1=30.ld 1=24.mf 1=30.mf 1=24.lo 1=30.lo 1~24.53 1~30.53 3=26.ld 1=32.ld 1=26.mf 1=32.mf 1=26.lo 1=32.lo 1^jg.26 0~jg.32 3=27.lg 1=33.lg 1=27.li 1=33.li 1=27.ln 1=33.ln 3=2a.ld 1=36.ld 1=2a.mf 1=36.mf 1=2a.lo 1=36.lo 1=2b.ld 1=37.ld 1=2b.le 1=37.le 1=2b.mf 1=37.mf 1=2b.lo 1=37.lo 1=2c.mf 1=38.mf 1=2c.lo 1=38.lo 3=2d.lf 1=39.lf 1=2d.lg 1=39.lg 1=2d.li 1=39.li 1=2d.lm 1=39.lm 1=2d.ln 1=39.ln 1=2d.mg 1=39.mg 1=2f.le 1=3b.le 1=2h.le 1=3d.le 1=2h.lk 1=2i.ld 1=3e.ld 1=2i.lj 1=3e.lj 1=2i.lo 1=3e.lo 1~37 x=27.m3 1=33.m3 e=2d.m3 1=39.m3 k~1w.2i.lo 1~1w.3e.lo 1~2s.3e.lo 1~24.22 1~24.2y 1~30.2y 1~26.22 1~26.2y 1~32.2y 1=1t.lo 1=2p.lo 1=21.lo 1=2x.lo 1=27.lo 1=33.lo 1=2d.lo 1=39.lo 1=64.lg 1=70.lg 1=64.ld 1=70.ld 1=64.lo 1=70.lo 1=64.lc 1=70.lc 2=5g.lg 1=6c.lg 1=fa.lg 1=fb.lg 1=5i.lg 1=6e.lg 3=1z.lo 1=2v.lo 1=23.lo 1=2z.lo 1=27.mg 1=33.mg 1=dm.lg 1=dn.lg 1=c7.lo 1=ia.lo 1^22.lo 0=2y.lo 1~1w.2i 1~1w.3e 1~2s.3e 1=1z.ld 1=2v.ld 3=26.lc 1=32.lc 1=5h.ld 1=6d.ld 1=5i.ld 1=6e.ld 1=60.ld 1=6w.ld 1=1t.lr 1=2p.lr 1=1t.lt 1=2p.lt 1=1x.lr 1=2t.lr 1=1x.lt 1=2t.lt 1=21.lr 1=2x.lr 1=21.lt 1=2x.lt 1=27.lr 1=33.lr 1=27.lt 1=33.lt 1=2a.lr 1=36.lr 1=2a.lt 1=36.lt 1=2d.lr 1=39.lr 1=2d.lt 1=39.lt 1=2b.me 1=37.me 1=2c.me 1=38.me 3=20.lo 1=2w.lo 7=1t.lj 1=2p.lj 1=1x.mf 1=2t.mf 1=5y.lg 1=6u.lg 1=5x.lg 1=6t.lg 1=27.lj 1=33.lj 1=fi.lg 1=fj.lg 1=2h.lg 1=3d.lg 3h~2w 1~h2 1~2y 1~36 1~hl 1~hn 1~ht 1~3b 1~3d w~w.li 1~w.lj 1~w.lm 1~w.mg 1~w.lf 1~w.ln 3~gz 1~30 1~37 1~3c 1~id 2k*2:lc 3:lv 1:lk.ld 1c:jd 6~w.n9 4:1n 6~w.ld 1=4o.ld 1=pd.ld 1:53 1=ph.ld 1=pj.ld 1=pl.ld 2=pr.ld 2=px.ld 1=q1.ld 1^pl.lk.ld 0=qy.ld q=pl.lk 1=px.lk 1=q9.ld 1=qd.ld 1=qf.ld 1=qh.ld 1^px.lk.ld 0=qz.ld q=qh.lk 1=qt.lk 1=qn.ld 1=qt.ld 1=qx.ld 2~qa 1~qg 1~px 1=r6.ld 1=r6.lk 1~qu 1~qo q~qi 1*2~qp 3~pk 1~qd 4~pv 7=t1.lc 1=t1.lk 2=sz.ld 4=sm.lk 5=t6.ld 1=t4.lc 1=tf.li b=t4.li w=u0.li n=tx.lc 1=tx.lk 2=tv.ld 4=uu.lk 5=u2.ld 1=u0.lc 1=ub.li o=vo.lr 1=vp.lr 22=t2.li 1=ty.li e=sw.li 1=ts.li 1=sw.lk 1=ts.lk 3=t1.li 1=tx.li 3=yg.lk 1=yh.lk 1=t2.lk 1=ty.lk 1=t3.lk 1=tz.lk 3=t4.lg 1=u0.lg 1=t4.lk 1=u0.lk 1=ta.lk 1=u6.lk 3=yw.lk 1=yx.lk 1=tp.lk 1=ul.lk 1=tf.lg 1=ub.lg 1=tf.lk 1=ub.lk 1=tf.ln 1=ub.ln 1=tj.lk 1=uf.lk 3=tn.lk 1=uj.lk 3y^111.11u 0~12d.136 4b=17r.18z 1=17r.190 1=18o.190 1=17r.191 1=18q.190 27~17r.19w 1~18o.19w 1~1c7.19w 1~18q.19w 20=1cl.190 2=1c1.190 h=1ci.190 gm=1t4.1to 8=1tc.1to 3=1tf.1to 10:1sl.1to 1:1sm.1to 1:1sn.1to 1:1ss.1to 1:1sx.1to 1:1sy.1to 1:1t7.1to 1:1tb.1to 30=1xj.1xa 1=1xj.1xz g:1wh.1x8 1:1wi.1x8 2:1wv.1x8 2c:20i.20s 3:20o.20s z:1zq.20s 1:1zr.20s 1:1zw.20s 3:20b.20s 6i=287.28m 3=287.27y 1=287.28n g:275.27w 1:276.27w 1j=2aa.2c7 1i=2bq.2bi 1=2br.2bi 1=2bq.2c7 3g=2fa.2fq 3c=2in.2j9 7=2iu.2j9 1=2iu.2ja 2=2iu.2iq 1=2iy.2j9 3j=2me.2m6 1=2mf.2m6 1=2me.2mv 3y=2qh.2q2 2=2qh.2q7 1=2qk.2q2 1=2qh.2qn 2d~2tp.2sy 3k~2x9.2wi 15~2wb.2vt 1~2wb.2w1 1b~2yz 1j:30i.33r a:30s.33r 5:30x.33r 5:312.33r 5:317.33r d:30g.33p a:31t.31u 2:31t.31w 1:33m.328 1~33m.31t.328 1:33n.328 1~33n.31t.328 8:31t.328 i:32q.33r a:330.33r 5:335.33r 5:33a.33r 5:33f.33r d:32o.33p 31=36t.372 5y~3bw 1ze=5c5.5dh 2=5c7.5dh 2=5c9.5dh 2=5cb.5dh 2=5cd.5dh 4=5ch.5dh 15=5dm.5dh 2=5do.5dh 3=5dq.5dh 1=5dr.5dh 2=5du.5dh dl~1t 1~5i 1~1u 2*2~1w 2~b2 1*8~1z 9~27 1~f6 1~28 1~2a 1*2~2c 2~2f 1~2p 1*2~gg 2~5qa 1~2q 1*2~2s 2~gp 1*2~gr 2~2v 2~2z 1~31 1~97 1~33 1~gk 1*2~5qu 2~34 1*2~38 2~5r1 1~hb 1~3a 1~5r9 1*3~qa 3*2~qu 2~2x 1~36 1*2~39 2*2~qa 2~qp 1*2~qu f~u5 z~gi 1~2r 1~gl 1~6o 1~gs 1~2u 1~gv 1~gx 1~h1 1*3~h4 3~5tn 1~il 1~h9 1~5tx 1~in 1~hd 1~hc 1*4~he 4~hk 1*2~hu 2~bv 1*2~i1 2~5r0 1*2~i3 2~3e 1*3~i8 3~qg 1t=1t.md 1=2p.md 1=1u.lj 1=2q.lj 1=1u.mb 1=2q.mb 1=1u.mp 1=2q.mp 1=5j.ld 1=6f.ld 1=1w.lj 1=2s.lj 1=1w.mb 1=2s.mb 1=1w.mp 1=2s.mp 1=1w.mf 1=2s.mf 1=1w.ml 1=2s.ml 1=7m.lc 1=7n.lc 1=7m.ld 1=7n.ld 1=1x.ml 1=2t.ml 1=1x.mo 1=2t.mo 1=fc.li 1=fd.li 1=1y.lj 1=2u.lj 1=1z.lg 1=2v.lg 1=20.lj 1=2w.lj 1=20.mb 1=2w.mb 1=20.lk 1=2w.lk 1=20.mf 1=2w.mf 1=20.mm 1=2w.mm 1=21.mo 1=2x.mo 1=5r.ld 1=6n.ld 1=23.ld 1=2z.ld 1=23.mb 1=2z.mb 1=23.mp 1=2z.mp 1=24.mb 1=30.mb 1=5yu.lg 1=5yv.lg 1=24.mp 1=30.mp 1=24.ml 1=30.ml 1=25.ld 1=31.ld 1=25.lj 1=31.lj 1=25.mb 1=31.mb 1=26.lj 1=32.lj 1=26.mb 1=32.mb 1=26.mp 1=32.mp 1=26.ml 1=32.ml 1=5x.ld 1=6t.ld 1=5x.lk 1=6t.lk 1=98.lc 1=99.lc 1=98.ld 1=99.ld 1=28.ld 1=34.ld 1=28.lj 1=34.lj 1=2a.lj 1=36.lj 1=2a.mb 1=36.mb 1=5zu.lg 1=5zv.lg 1=2a.mp 1=36.mp 1=2b.lj 1=37.lj 1=2b.mb 1=37.mb 1=9m.lj 1=9n.lj 1=9s.lj 1=9t.lj 1=602.lj 1=603.lj 1=2c.lj 1=38.lj 1=2c.mb 1=38.mb 1=2c.mp 1=38.mp 1=2c.ml 1=38.ml 1=2d.mc 1=39.mc 1=2d.mo 1=39.mo 1=2d.ml 1=39.ml 1=a0.ld 1=a1.ld 1=a2.lk 1=a3.lk 1=2e.lf 1=3a.lf 1=2e.mb 1=3a.mb 1=2f.lc 1=3b.lc 1=2f.ld 1=3b.ld 1=2f.lk 1=3b.lk 1=2f.lj 1=3b.lj 1=2f.mb 1=3b.mb 1=2g.lj 1=3c.lj 1=2g.lk 1=3c.lk 1=2h.lj 1=3d.lj 1=2i.le 1=3e.le 1=2i.mb 1=3e.mb 1=2i.mp 1=3e.mp 1^20.mp 0=2w.mp 1^2c.lk 0=38.lk 1^2f.lm 0=3b.lm 1^2h.lm 0=3d.lm 1^1t.ji 0~2p.ji 1=an.lj 5=1t.mb 1=2p.mb 1=1t.ll 1=2p.ll 1=5e.ld 1=6a.ld 1=5e.lc 1=6a.lc 1=5e.ll 1=6a.ll 1=5e.lf 1=6a.lf 1=61s.le 1=61t.le 1=76.ld 1=77.ld 1=76.lc 1=77.lc 1=76.ll 1=77.ll 1=76.lf 1=77.lf 1=61s.li 1=61t.li 1=1x.mb 1=2t.mb 1=1x.ll 1=2t.ll 1=1x.lf 1=2t.lf 1=5m.ld 1=6i.ld 1=5m.lc 1=6i.lc 1=5m.ll 1=6i.ll 1=5m.lf 1=6i.lf 1=62g.le 1=62h.le 1=21.ll 1=2x.ll 1=21.mb 1=2x.mb 1=27.mb 1=33.mb 1=27.ll 1=33.ll 1=5w.ld 1=6s.ld 1=5w.lc 1=6s.lc 1=5w.ll 1=6s.ll 1=5w.lf 1=6s.lf 1=630.le 1=631.le 1=bk.ld 1=bl.ld 1=bk.lc 1=bl.lc 1=bk.ll 1=bl.ll 1=bk.lf 1=bl.lf 1=bk.mb 1=bl.mb 1=2d.mb 1=39.mb 1=2d.ll 1=39.ll 1=bz.ld 1=c0.ld 1=bz.lc 1=c0.lc 1=bz.ll 1=c0.ll 1=bz.lf 1=c0.lf 1=bz.mb 1=c0.mb 1=2h.lc 1=3d.lc 1=2h.mb 1=3d.mb 1=2h.ll 1=3d.ll 1=2h.lf 1=3d.lf 7=q9.lv 1=q9.lw 1=64g.lc 1=64h.lc 1=64g.ld 1=64h.ld 1=64g.n6 1=64h.n6 1=pd.lv 1=pd.lw 1=64o.lc 1=64p.lc 1=64o.ld 1=64p.ld 1=64o.n6 1=64p.n6 1=qd.lv 1=qd.lw 1=64w.lc 1=64x.lc 1=64w.ld 1=64x.ld 3=ph.lv 1=ph.lw 1=654.lc 1=655.lc 1=654.ld 1=655.ld 3=qf.lv 1=qf.lw 1=65c.lc 1=65d.lc 1=65c.ld 1=65d.ld 1=65c.n6 1=65d.n6 1=pj.lv 1=pj.lw 1=65k.lc 1=65l.lc 1=65k.ld 1=65l.ld 1=65k.n6 1=65l.n6 1=qh.lv 1=qh.lw 1=65s.lc 1=65t.lc 1=65s.ld 1=65t.ld 1=65s.n6 1=65t.n6 1=pl.lv 1=pl.lw 1=660.lc 1=661.lc 1=660.ld 1=661.ld 1=660.n6 1=661.n6 1=qn.lv 1=qn.lw 1=668.lc 1=669.lc 1=668.ld 1=669.ld 3=pr.lv 1=pr.lw 1=66g.lc 1=66h.lc 1=66g.ld 1=66h.ld 3^px.lv 0=qt.lv 1=qt.lw 1^px.lv.lc 0=66o.lc 1=66p.lc 1^px.lv.ld 0=66o.ld 1=66p.ld 1^px.lv.n6 0=66o.n6 1=66p.n6 2=px.lw 2=66x.lc 2=66x.ld 2=66x.n6 1=qx.lv 1=qx.lw 1=674.lc 1=675.lc 1=674.ld 1=675.ld 1=674.n6 1=675.n6 1=q1.lv 1=q1.lw 1=67c.lc 1=67d.lc 1=67c.ld 1=67d.ld 1=67c.n6 1=67d.n6 1=q9.lc 1:q9.ld 1=qd.lc 1:qd.ld 1=qf.lc 1:qf.ld 1=qh.lc 1:qh.ld 1=qn.lc 1:qn.ld 1=qt.lc 1:qt.ld 1=qx.lc 1:qx.ld 3^64o.pl 0=64g.n9 1^64p.pl 0=64h.n9 1^64q.pl 0=64i.n9 1^64r.pl 0=64j.n9 1^64s.pl 0=64k.n9 1^64t.pl 0=64l.n9 1^64u.pl 0=64m.n9 1^64v.pl 0=64n.n9 1^64o.pl 0=64o.n9 1^64p.pl 0=64p.n9 1^64q.pl 0=64q.n9 1^64r.pl 0=64r.n9 1^64s.pl 0=64s.n9 1^64t.pl 0=64t.n9 1^64u.pl 0=64u.n9 1^64v.pl 0=64v.n9 1^65k.pl 0=65c.n9 1^65l.pl 0=65d.n9 1^65m.pl 0=65e.n9 1^65n.pl 0=65f.n9 1^65o.pl 0=65g.n9 1^65p.pl 0=65h.n9 1^65q.pl 0=65i.n9 1^65r.pl 0=65j.n9 1^65k.pl 0=65k.n9 1^65l.pl 0=65l.n9 1^65m.pl 0=65m.n9 1^65n.pl 0=65n.n9 1^65o.pl 0=65o.n9 1^65p.pl 0=65p.n9 1^65q.pl 0=65q.n9 1^65r.pl 0=65r.n9 1^67c.pl 0=674.n9 1^67d.pl 0=675.n9 1^67e.pl 0=676.n9 1^67f.pl 0=677.n9 1^67g.pl 0=678.n9 1^67h.pl 0=679.n9 1^67i.pl 0=67a.n9 1^67j.pl 0=67b.n9 1^67c.pl 0=67c.n9 1^67d.pl 0=67d.n9 1^67e.pl 0=67e.n9 1^67f.pl 0=67f.n9 1^67g.pl 0=67g.n9 1^67h.pl 0=67h.n9 1^67i.pl 0=67i.n9 1^67j.pl 0=67j.n9 1=q9.li 1=q9.lg 1^69m.pl 0=67k.n9 1^pd.pl 0=q9.n9 1^p2.pl 0=q4.n9 2^pd.n6 0=q9.n6 1^pd.n6.pl 0=69i.n9 1=pd.li 1=pd.lg 1=pd.lc 1:pd.ld 1^pd.pl 0=pd.n9 1~w.lv 1:qh 1~w.lv 1~w.n6 1=4o.n6 1^6a2.pl 0=67o.n9 1^pj.pl 0=qf.n9 1^p5.pl 0=q6.n9 2^pj.n6 0=qf.n6 1^pj.n6.pl 0=69y.n9 1=ph.lc 1:ph.ld 1=pj.lc 1:pj.ld 1^pj.pl 0=pj.n9 1=69r.lc 1=69r.ld 1=69r.n6 1=qh.li 1=qh.lg 1^pl.lk.lc 0=qy.lc 1^pl.lk.ld 0:qh.lk.ld 3^pl.n6 0=qh.n6 1^pl.lk.n6 0=qy.n6 1=pl.li 1=pl.lg 1=pl.lc 1:pl.ld 2=6bi.lc 1=6bi.ld 1=6bi.n6 1=qt.li 1=qt.lg 1^px.lk.lc 0=qz.lc 1^px.lk.ld 0:qt.lk.ld 1^pt.lv 0=qp.lv 1=qp.lw 1^px.n6 0=qt.n6 1^px.lk.n6 0=qz.n6 1=px.li 1=px.lg 1=px.lc 1:px.ld 1=pt.lw 1=4o.lc 1:4o.ld 1:2o 3^6be.pl 0=67w.n9 1^q1.pl 0=qx.n9 1^pb.pl 0=r2.n9 2^q1.n6 0=qx.n6 1^q1.n6.pl 0=6ba.n9 1=pr.lc 1:pr.ld 1=q1.lc 1:q1.ld 1^q1.pl 0=q1.n9 1:50 1~w.lw 2*2:6bm 2~w 1~w 1~w 1~w 1~w 1~w 1~w 1~w 1~w 7~6c0 6~w.mr d~1a 1~1a.1a 1~1a.1a.1a 9~w 4~6cy.6cy 1~6cy.6cy.6cy 2~6d1.6d1 1~6d1.6d1.6d1 5~x.x 2~w.lh 9~1r.1r 1~1r.x 1~x.1r e~6cy.6cy.6cy.6cy 8~w h~1c 1~2x 3*6~1g 6~17 1~6qa 1~1p 1*2~14 2~32 1*a~1c a~17 1~6qa 1~1p 1*2~14 3~2p 1~2t 1~33 1~3c 1~gp 1~2w 1*4~2z 4~34 1*2~37 d~2a.37 2g~2p.1b.2r 1~2p.1b.37 1~1v 1~4w.1v 2~2r.1b.33 1~2r.1b.39 1~b4 2~4w.1y 1~2v 1~20 1~20 1~20 1~2w 1~87 1~21 1~21 1~24 1~30 2~26 1~26.33 3*3~28 3~2a 1~2a 3~2b.25 1~2c.1x.24 1~2c.25 2~2i 2:q1 2~2i 2:23 1:1t.lm 1*2~1u 3~2t 1*2~1x 3~25 1~33 1*4~15c 4~2x 2~1y.1t.2g 1~qo 1~qb 1~pf 1~ps 1~6q9 5~1w 1*2~2s 2*2~2x 8~1d.6dg.1j 1~1d.6dg.1l 1~1d.6dg.1d.1c 1~1d.6dg.1f 1~1e.6dg.1f 1~1d.6dg.1h 1~1e.6dg.1h 1~1f.6dg.1h 1~1g.6dg.1h 1~1d.6dg.1i 1~1h.6dg.1i 1~1d.6dg.1k 1~1f.6dg.1k 1~1h.6dg.1k 1~1j.6dg.1k 1~1d.6dg 1~21 1~21.21 1~21.21.21 1~21.2e 1~2e 1~2e.21 1~2e.21.21 1~2e.21.21.21 1~21.2g 1~2g 1~2g.21 1~2g.21.21 1~24 1*2~1v 2~25 1~2x 1~2x.2x 1~2x.2x.2x 1~2x.3a 1~3a 1~3a.2x 1~3a.2x.2x 1~3a.2x.2x.2x 1~2x.3c 1~3c 1~3c.2x 1~3c.2x.2x 1~30 1*2~2r 2~31 a~1c.6dg.1f h=6mo.mw 1=6mq.mw j=6ms.mw v=6og.mw 1=6ok.mw 1=6oi.mw 1h=6pv.mw 5=6q0.mw 3=6q3.mw o=6qr.mw 2=6qt.mw 6~6qz.6qz 1~6qz.6qz.6qz 2~6r2.6r2 1~6r2.6r2.6r2 h=6rg.mw 3=6rn.mw 3=6rp.mw 2=6rs.mw n=1p.mw 2=6sh.mw b=6rx.mw 1=1o.mw 1=1q.mw 1=6sk.mw 1=6sl.mw 3=6sy.mw 1=6sz.mw 3=6t2.mw 1=6t3.mw 7=6t6.mw 1=6t7.mw 3=6te.mw 1=6tf.mw 3=6ti.mw 1=6tj.mw z=6ua.mw 1=6ug.mw 1=6uh.mw 1=6uj.mw 1d=6t8.mw 1=6t9.mw 1=6tt.mw 1=6tu.mw 7=6uq.mw 1=6ur.mw 1=6us.mw 1=6ut.mw 1o*2:9hk 8n*9~1d 9~1d.1c 1~1d.1d 1~1d.1e 1~1d.1f 1~1d.1g 1~1d.1h 1~1d.1i 1~1d.1j 1~1d.1k 1~1d.1l 1~1e.1c 1~14.1d.15 1~14.1e.15 1~14.1f.15 1~14.1g.15 1~14.1h.15 1~14.1i.15 1~14.1j.15 1~14.1k.15 1~14.1l.15 1~14.1d.1c.15 1~14.1d.1d.15 1~14.1d.1e.15 1~14.1d.1f.15 1~14.1d.1g.15 1~14.1d.1h.15 1~14.1d.1i.15 1~14.1d.1j.15 1~14.1d.1k.15 1~14.1d.1l.15 1~14.1e.1c.15 1~1d.1a 1~1e.1a 1~1f.1a 1~1g.1a 1~1h.1a 1~1i.1a 1~1j.1a 1~1k.1a 1~1l.1a 1~1d.1c.1a 1~1d.1d.1a 1~1d.1e.1a 1~1d.1f.1a 1~1d.1g.1a 1~1d.1h.1a 1~1d.1i.1a 1~1d.1j.1a 1~1d.1k.1a 1~1d.1l.1a 1~1e.1c.1a 1~14.2p.15 1~14.2q.15 1~14.2r.15 1~14.2s.15 1~14.2t.15 1~14.2u.15 1~14.2v.15 1~14.2w.15 1~14.2x.15 1~14.2y.15 1~14.2z.15 1~14.30.15 1~14.31.15 1~14.32.15 1~14.33.15 1~14.34.15 1~14.35.15 1~14.36.15 1~14.37.15 1~14.38.15 1~14.39.15 1~14.3a.15 1~14.3b.15 1~14.3c.15 1~14.3d.15 1~14.3e.15 1*q~1t q*q~2p q~1c 10i~6qz.6qz.6qz.6qz 2w~1m.1m.1p 1~1p.1p 1~1p.1p.1p 2u:8gt.mw bk~2y 1~2e 6q~8yp 8g~lal 2c~vj3 d~feo 1~ffs 1~fg6 1~fgf 1~fh5 1~fid 1~fik 1~fj4 1~fju 1~g1r 1~g2t 1~g2z 1~g3m 1~g46 1~g4r 1~g68 1~g6t 1~g74 1~gbf 1~ge1 1~get 1~gey 1~gfs 1~gg1 1~ggs 1~gh5 1~ghu 1~gja 1~gjs 1~gkj 1~h5j 1~h7j 1~hkb 1~hky 1~hl6 1~hlh 1~hlz 1~ho3 1~i1c 1~i2o 1~i60 1~i6n 1~i76 1~i7s 1~i9a 1~i9d 1~ijf 1~ijp 1~ik1 1~ike 1~inm 1~inu 1~inz 1~ir8 1~iri 1~irv 1~is3 1~its 1~iu9 1~iur 1~iwz 1~jd4 1~jee 1~jez 1~jzj 1~jzo 1~k1z 1~k2f 1~k2s 1~k3d 1~k4g 1~k4l 1~kc0 1~kco 1~kdk 1~l5s 1~l7m 1~l89 1~l9v 1~laj 1~las 1~laz 1~lcf 1~lck 1~ldg 1~m7f 1~mju 1~mk6 1~mkb 1~mkf 1~mkn 1~ml5 1~ml7 1~mng 1~mtg 1~mtl 1~n30 1~n3a 1~n4o 1~n4v 1~n54 1~n5c 1~n7v 1~n82 1~nee 1~nel 1~nfy 1~ngf 1~nhq 1~nob 1~noi 1~noz 1~ny2 1~o1k 1~o1q 1~o6s 1~o97 1~oah 1~okz 1~ooo 1~p4m 1~p5d 1~p6y 1~p8d 1~pa9 1~pak 1~paq 1~pbn 1~pdr 1~pe1 1~pnn 1~pnu 1~po3 1~poc 1~pos 1~pp7 1~ppb 1~pri 1~prm 1~prs 1~qj1 1~qjv 1~qww 1~qx8 1~qxv 1~r5q 1~r63 1~r82 1~r9c 1~rp3 1~rpi 1~rpx 1~rqw 1~rrx 1~rxg 1~rxs 1~rzn 1~s6j 1~s7e 1~sd7 1~sds 1~sdx 1~sk1 1~sp5 1~ssm 1~sss 1~ssx 1~tiv 1~tj4 1~tng 1~trq 1~trt 1~tt4 1~tw1 1~twe 1~twi 1~twp 1~tzf 1~u0d 1~u0j 1~u0x 1~u5k 1~u6z 1~u73 1~uc6 1~uc9 1~ucs 1~ujs 1~ul4 1~ulb 1~un9 1~unj 1~unm 1~unw 1~uoq 1~uzp 1~vat 1~vb3 1~vc5 1~vcr 1~vcz 1~vd9 1~vdd 1~veh 1~vel 1~vf2 1~vf7 1~vfk 1~vgb 1~vgq 1~vgy 1~vil 1~vj0 1~vj4 17~w 1i~9hu 2~gg1 1*2~gg4 j=9jf.9ll 2=9jh.9ll 2=9jj.9ll 2=9jl.9ll 2=9jn.9ll 2=9jp.9ll 2=9jr.9ll 2=9jt.9ll 2=9jv.9ll 2=9jx.9ll 2=9jz.9ll 2=9k1.9ll 3=9k4.9ll 2=9k6.9ll 2=9k8.9ll 7=9kf.9ll 1=9kf.9lm 2=9ki.9ll 1=9ki.9lm 2=9kl.9ll 1=9kl.9lm 2=9ko.9ll 1=9ko.9lm 2=9kr.9ll 1=9kr.9lm n=9ja.9ll 7~w.9ll 1~w.9lm 2=9lp.9ll 1~9l4.9l6 d=9m3.9ll 2=9m5.9ll 2=9m7.9ll 2=9m9.9ll 2=9mb.9ll 2=9md.9ll 2=9mf.9ll 2=9mh.9ll 2=9mj.9ll 2=9ml.9ll 2=9mn.9ll 2=9mp.9ll 3=9ms.9ll 2=9mu.9ll 2=9mw.9ll 7=9n3.9ll 1=9n3.9lm 2=9n6.9ll 1=9n6.9lm 2=9n9.9ll 1=9n9.9lm 2=9nc.9ll 1=9nc.9lm 2=9nf.9ll 1=9nf.9lm n=9ly.9ll 3=9nz.9ll 1=9o0.9ll 1=9o1.9ll 1=9o2.9ll 4=9od.9ll 1~9mb.9mw 1e*2~3cw 2~3hm 1~3cy 1*2~3ho 2*3~3cz 3*6~3hs 6~3dm 1*3~3d2 3~3dt 1*a~3d5 a*l~3fl l~3fk 1*2~3dg 2*2~3if 2~3ik 1~3im 1~3ir 1~3iv 1~3ix 1~3do 1~3j1 1~3j3 1*2~3dp 2~3ds 1*2~3du 2~3dz 1~3e1 1*5~3e3 5~3ea 1~3ee 1~3eo 1~3ev 1~3f0 1*2~3jl 2*3~3fb 3*2~3gk 2~3go 1*2~3gx 2~3h0 1~3ha 1~3hd 4~feo 1~fik 1~fex 1~h5n 1~fey 1~ffx 1~fez 1~n5e 1~fh5 1~ffd 1~fep 1~hm1 1~h80 1~fju 2p~14.3cw.15 1~14.3cy.15 1~14.3cz.15 1~14.3d1.15 1~14.3d2.15 1~14.3d3.15 1~14.3d5.15 1~14.3d7.15 1~14.3d8.15 1~14.3da.15 1~14.3db.15 1~14.3dc.15 1~14.3dd.15 1~14.3de.15 1~14.3cw.3fl.15 1~14.3cy.3fl.15 1~14.3cz.3fl.15 1~14.3d1.3fl.15 1~14.3d2.3fl.15 1~14.3d3.3fl.15 1~14.3d5.3fl.15 1~14.3d7.3fl.15 1~14.3d8.3fl.15 1~14.3da.3fl.15 1~14.3db.3fl.15 1~14.3dc.3fl.15 1~14.3dd.3fl.15 1~14.3de.3fl.15 1~14.3d8.3fy.15 1~14.3d7.3ft.3d8.3fp.3hn.15 1~14.3d7.3ft.3de.3fy.15 2~14.feo.15 1~14.fik.15 1~14.fex.15 1~14.h5n.15 1~14.fis.15 1~14.g31.15 1~14.fer.15 1~14.g2z.15 1~14.fh9.15 1~14.gg1.15 1~14.kco.15 1~14.m7f.15 1~14.ldg.15 1~14.kdk.15 1~14.ssx.15 1~14.h7j.15 1~14.k4l.15 1~14.kkq.15 1~14.kcp.15 1~14.ny6.15 1~14.glp.15 1~14.mm1.15 1~14.rs1.15 1~14.nz1.15 1~14.gc4.15 1~14.fkz.15 1~14.gos.15 1~14.i1y.15 1~14.nhf.15 1~14.flt.15 1~14.rt3.15 1~14.ggk.15 1~14.nzh.15 1~14.fm9.15 1~14.pnu.15 1~14.po3.15 1~gun 1~inw 1~k1z 1~oen 9~28.2c.1x 1~1e.1d 1~1e.1e 1~1e.1f 1~1e.1g 1~1e.1h 1~1e.1i 1~1e.1j 1~1e.1k 1~1e.1l 1~1f.1c 1~1f.1d 1~1f.1e 1~1f.1f 1~1f.1g 1~1f.1h 1~3cw 1*2~3cy 2*3~3d1 3~3d5 1*2~3d7 2*5~3da 5~3cw.3fl 1~3cy.3fl 1~3cz.3fl 1~3d1.3fl 1~3d2.3fl 1~3d3.3fl 1~3d5.3fl 1~3d7.3fl 1~3d8.3fl 1~3da.3fl 1~3db.3fl 1~3dc.3fl 1~3dd.3fl 1~3de.3fl 1~3da.3fl.3hz.3cw.3ft 1~3d8.3fy.3d7.3g4 1~3d7.3fy 2~feo 1~fik 1~fex 1~h5n 1~fis 1~g31 1~fer 1~g2z 1~fh9 1~gg1 1~kco 1~m7f 1~ldg 1~kdk 1~ssx 1~h7j 1~k4l 1~kkq 1~kcp 1~ny6 1~glp 1~mm1 1~rs1 1~nz1 1~gc4 1~o2g 1~n5j 1~ho3 1~six 1~g16 1~ghc 1~lig 1~u11 1~fm9 1~g49 1~l7n 1~fey 1~ffx 1~fez 1~ijq 1~gkz 1~gfv 1~i3b 1~i1y 1~nhf 1~flt 1~rt3 1~ggk 1~hlo 1~1f.1i 1~1f.1j 1~1f.1k 1~1f.1l 1~1g.1c 1~1g.1d 1~1g.1e 1~1g.1f 1~1g.1g 1~1g.1h 1~1g.1i 1~1g.1j 1~1g.1k 1~1g.1l 1~1h.1c 1~1d.kco 1~1e.kco 1~1f.kco 1~1g.kco 1~1h.kco 1~1i.kco 1~1j.kco 1~1k.kco 1~1l.kco 1~1d.1c.kco 1~1d.1d.kco 1~1d.1e.kco 1~20.2v 1~2t.36.2v 1~2t.2e 1~24.2c.1w 1~9lu 1~9lw 1~9ly 1~9m0 1*2~9m2 2~9m5 1~9m7 1~9m9 1~9mb 1~9md 1~9mf 1~9mh 1~9mj 1~9ml 1~9mn 1~9mp 1~9ms 1~9mu 1~9mw 1*6~9my 6~9n6 1~9n9 1~9nc 1~9nf 1*5~9ni 5~9no 1~9nq 1*6~9ns 6*4~9nz 4~fl0.gp8 1~9lu.9n3.9lm.9oc.9mw 1~9lu.9nv.9n9.9lt 1~9lu.9o3.9nc.9lm.9lu 1~9lu.9oc.9nv 1~9lw.9mz.9o3.9m7.9ll 1~9lw.9o3.9mp 1~9ly.9m1.9o3 1~9m0.9mh.9m7.9oc.9mw.9ll 1~9m0.9oc.9m3.9oc 1~9m2.9o3.9mh 1~9m2.9oc.9nk 1~9m3.9lw.9nu 1~9m3.9nt.9mr.9mw 1~9m3.9nx.9nu.9oc 1~9m3.9ll.9nx.9o3 1~9m3.9ll.9o3.9ni 1~9m5.9ll.9m3.9ll 1~9m5.9ll.9mz.9oc 1~9m5.9np.9nu.9oc 1~9m5.9ll.9nv.9mn.9ll.9oc 1~9m5.9nx 1~9m5.9nx.9m7.9ll.9nt.9nk 1~9m5.9nx.9nl.9oc.9mw.9nv 1~9m5.9nx.9nz.9mr.9mw 1~9m7.9ll.9nt.9nk 1~9m7.9ll.9nt.9nk.9mw.9o3 1~9m7.9nv.9mj.9ll.9lw.9nx 1~9m7.9nx.9oc.9n1 1~9m9.9oc.9mh 1~9mb.9nv.9my 1~9mb.9oc.9nf.9lm 1~9md.9lw.9m7.9nv 1~9md.9o3.9mp.9oc.9nk 1~9mf.9nu.9o3.9m7.9ll 1~9mj.9o3.9mp 1~9mj.9o3.9mw 1~9mn.9ll.9oc.9mh 1~9mu.9ll.9mf 1~9mw.9ll.9nv 1~9mw.9o3 1~9my.9n2 1~9n2.9mr.9mw 1~9n3.9lw.9ms 1~9n3.9lm.9oc.9mj.9o3.9mw 1~9n3.9lm.9oc.9ms 1~9n3.9ll.9oc.9nw.9nv 1~9n6.9lm.9lu.9mh.9mw.9nv 1~9n6.9lm.9m7.9nv 1~9n6.9lm.9mb 1~9n6.9ll.9nv 1~9n9.9lt.9nt.9mr.9mw.9ll 1~9n9.9lv.9oc.9mw 1~9n9.9ll.9mr.9mf.9lz.9nv 1~9n9.9nt.9o3 1~9nc.9m7.9mn.9oc.9nv 1~9nc.9lm.9ml 1~9nc.9lm.9mz.9n6 1~9nc.9nv.9ms 1~9nc.9lm.9o3.9mh 1~9nc.9lm.9oc.9mf.9ll 1~9nc.9ll.9oc.9mn 1~9nf.9lm.9lw.9o3.9mw 1~9nf.9ll.9nv.9mw 1~9nf.9o3 1~9nf.9lm.9o3.9mw.9ll 1~9nf.9oc.9nv 1~9nf.9oc.9o3 1~9ni.9lw.9m7.9nx 1~9ni.9lw.9nv 1~9ni.9mr.9n3 1~9ni.9nv.9m7 1~9ni.9o3.9mf.9nr.9o3 1~9nj.9m7.9nx.9o3 1~9nj.9nu 1~9nj.9nu.9n3.9ll.9oc.9nv 1~9nl.9m3.9ll 1~9nl.9m3.9ll.9mw.9o3 1~9nl.9oc.9mw.9nv 1~9no.9oc.9mw.9ll 1~9no.9oc.9nv 1~9nq.9lu.9o3 1~9nu.9mr.9mw.9nv 1~9nu.9nt 1~9nv.9n6.9lm.9oc 1~9nv.9oc.9n9.9ll.9nv 1~9nw.9nk 1~9nw.9o3.9mw.9m9.9ll.9o3 1~9nz.9mr.9mw 1~1c.m9l 1~1d.m9l 1~1e.m9l 1~1f.m9l 1~1g.m9l 1~1h.m9l 1~1i.m9l 1~1j.m9l 1~1k.m9l 1~1l.m9l 1~1d.1c.m9l 1~1d.1d.m9l 1~1d.1e.m9l 1~1d.1f.m9l 1~1d.1g.m9l 1~1d.1h.m9l 1~1d.1i.m9l 1~1d.1j.m9l 1~1d.1k.m9l 1~1d.1l.m9l 1~1e.1c.m9l 1~1e.1d.m9l 1~1e.1e.m9l 1~1e.1f.m9l 1~1e.1g.m9l 1~2w.28.2p 1~2s.2p 1~1t.2d 1~2q.2p.36 1~33.2e 1~34.2r 1~2s.31 1~2s.31.1e 1~2s.31.1f 1~21.2d 1~inn.jdc 1~k6l.gp8 1~hlz.l7n 1~k5q.lh7 1~kkq.irz.fmi.ny6 1~34.1t 1~32.1t 1~qk.1t 1~31.1t 1~2z.1t 1~23.1u 1~25.1u 1~1z.1u 1~2r.2p.30 1~2z.2r.2p.30 1~34.1y 1~32.1y 1~qk.1y 1~qk.2v 1~31.2v 1~2z.2v 1~20.3e 1~2z.20.3e 1~25.20.3e 1~1z.20.3e 1~2c.20.3e 1~qk.30 1~31.30 1~2s.30 1~2z.30 1~2u.31 1~32.31 1~qk.31 1~31.31 1~2r.31 1~2z.31 1~31.31.1e 1~2r.31.1e 1~31.1e 1~2z.31.1e 1~31.31.1f 1~2r.31.1f 1~31.1f 1~2z.31.1f 1~31.6qd.37 1~31.6qd.37.1e 1~28.2p 1~2z.28.2p 1~25.28.2p 1~1z.28.2p 1~36.2p.2s 1~36.2p.2s.6qd.37 1~36.2p.2s.6qd.37.1e 1~34.37 1~32.37 1~qk.37 1~31.37 1~34.2e 1~32.2e 1~qk.2e 1~31.2e 1~2z.2e 1~25.2e 1~34.2f 1~32.2f 1~qk.2f 1~31.2f 1~2z.2f 1~25.2f 1~2z.q1 1~25.q1 1~2p.1a.31.1a 1~1u.35 1~2r.2r 1~2r.2s 1~1v.6qd.2z.2v 1~1v.33.1a 1~2s.1u 1~1z.3d 1~2w.2p 1~20.28 1~2x.32 1~23.23 1~23.25 1~2z.38 1~30.31 1~30.32 1~30.33.2v 1~30.3c 1~31.2q 1~31.2x.30 1~31.33.30 1~28.20 1~34.1a.31.1a 1~28.28.25 1~28.2a 1~37.36 1~2b.3a 1~2f.2q 1~2e.6qd.31 1~1t.6qd.31 1~1d.k4l 1~1e.k4l 1~1f.k4l 1~1g.k4l 1~1h.k4l 1~1i.k4l 1~1j.k4l 1~1k.k4l 1~1l.k4l 1~1d.1c.k4l 1~1d.1d.k4l 1~1d.1e.k4l 1~1d.1f.k4l 1~1d.1g.k4l 1~1d.1h.k4l 1~1d.1i.k4l 1~1d.1j.k4l 1~1d.1k.k4l 1~1d.1l.k4l 1~1e.1c.k4l 1~1e.1d.k4l 1~1e.1e.k4l 1~1e.1f.k4l 1~1e.1g.k4l 1~1e.1h.k4l 1~1e.1i.k4l 1~1e.1j.k4l 1~1e.1k.k4l 1~1e.1l.k4l 1~1f.1c.k4l 1~1f.1d.k4l 1~2v.2p.30 mn1~ui 1~uk 5v~x2n 3l~2b 1~1v 1~1y 1~29 4~86 1~9f o3~x0n 1~xtj 1~h7 1~xua a~i5 fbr:rpk 1:kc4 1:s7e 1:rt4 1:lw1 1:fg2 1:gkl 1:vj0 1:vj0 1:hn5 1:ssx 1:gw7 1:hmw 1:jcm 1:ne1 1:p6t 1:qin 1:qt6 1:r20 1:sjz 1:kxu 1:ljv 1:mah 1:mvy 1:q4d 1:sq2 1:uep 1:fia 1:ghh 1:l50 1:mjf 1:qi5 1:v8e 1:ifk 1:m3v 1:qfh 1:r50 1:jih 1:pnc 1:qvz 1:iq2 1:kd3 1:lm2 1:mpo 1:slq 1:fpi 1:g53 1:gda 1:jwk 1:l3n 1:mj4 1:nhj 1:pa9 1:qh2 1:qjg 1:s1b 1:tv6 1:upb 1:v7e 1:nt8 1:nzz 1:otc 1:q15 1:t1g 1:vb3 1:rfa 1:hjz 1:iro 1:okg 1:pdq 1:mle 1:nuy 1:rsy 1:ttj 1:hjs 1:i8y 1:kyb 1:lp6 1:lxr 1:oq7 1:oxj 1:tor 1:gcy 1:pe3 1:g64 1:g5o 1:o4c 1:ou6 1:q29 1:tpx 1:rk0 1:jin 1:kxu 1:rge 1:fg9 1:i5j 1:iz6 1:mtj 1:n74 1:gev 1:nwb 1:fr3 1:iw9 1:ff1 1:lho 1:k1k 1:opu 1:gjn 1:hge 1:ni9 1:q4p 1:re2 1:la2 1:sds 1:lfs 1:jjy 1:put 1:jog 1:n6t 1:fji 1:g2x 1:g5l 1:kn5 1:oo7 1:prj 1:rf6 1:ssv 1:gdx 1:gn6 1:ho3 1:ir0 1:k3p 1:m4e 1:nxm 1:tkd 1:ui2 1:vbr 1:vda 1:gbf 1:kau 1:l87 1:sbm 1:ino 1:j9s 1:jcw 1:jve 1:lyb 1:mdl 1:n0p 1:o22 1:ovo 1:pdb 1:s9y 1:q9a 1:sgz 1:t3e 1:g7r 1:gbn 1:gql 1:ma0 1:r0i 1:re2 1:iq1 1:iyd 1:jnf 1:l9q 1:oji 1:mt1 1:fl0 1:h6h 1:i5j 1:iii 1:izg 1:muq 1:mzt 1:p7e 1:pc6 1:svo 1:tti 1:tvs 1:u1k 1:fpn 1:o1a 1:ss4 1:trs 1:j4x 1:fie 1:fyy 1:i5q 1:i7z 1:k2h 1:kxu 1:mha 1:ncy 1:q9o 1:sjg 1:vil 1:k94 1:tny 1:gax 1:kfv 1:kj7 1:lkx 1:luk 1:mx5 1:n6h 1:nsb 1:opc 1:u3i 1:g31 1:je6 1:tq0 1:fu3 1:ie1 1:lpm 1:sa2 1:ivf 1:j7o 1:kk7 1:mtj 1:tqe 1:g89 1:glr 1:i91 1:k5v 1:kem 1:ko8 1:lid 1:mx2 1:naa 1:p6h 1:r0v 1:r1d 1:sss 1:tsy 1:gfz 1:lve 1:gm5 1:mhc 1:n14 1:qgq 1:tr7 1:uvr 1:vbz 1:kgn 1:lor 1:pns 1:o97 1:obk 1:olu 1:mo0 1:m8p 1:riw 1:fk0 1:px2 1:g8q 1:g7b 1:ip2 1:jir 1:onq 1:i2t 1:ljy 1:kac 1:saj 1:qx8 1:tot 1:r63 1:iqb 1:g1s 1:gxs 3:hga 2:k8k 3:g66 1:mqy 1:ngq 1:ny4 1:nz2 1:nz9 1:o0f 1:tw6 1:on2 1:p8d 2:qhe 2:rg8 3:shk 1:sn1 4:u7j 1:u7w 1:u94 1:v5g 1:sm6 1:trr 1:fqm 1:fzb 1:g25 1:gcp 1:gdg 1:ggh 1:gwt 1:gzq 1:h2g 1:hfk 1:hig 1:i90 1:i9a 1:j2s 1:j8o 1:j9q 1:jci 1:k0f 1:k4i 1:k9d 1:kn9 1:lmf 1:lqy 1:lya 1:mem 1:mjv 1:mxu 1:ntd 1:ny6 1:nyh 1:nyg 1:nyo 1:nyu 1:nz1 1*2:o0d 2:o5c 1:o75 1:og0 1:ovo 1:ow9 1:oxt 1:p6a 1:pad 1:pnx 1:prt 1:prt 1:q53 1:r2o 1:r6e 1:rgh 1:ri1 1:rtf 1:ruw 1:sdy 1:shk 1:tsz 1:u0v 1:u2j 1:j1x 1:36cu 1:pp4 3:ffq 1:g51 1:g2w 1:fpc 1:g1x 1:g3k 1:gcn 1:ge2 1:gwt 1:gut 1:gwp 1:gyq 1:hga 1:hir 1:hms 1:hn8 1:huq 1:i08 1:iqa 1:iqh 1:iuh 1:iwd 1:j4o 1:j7y 1:j60 1:j9q 1:j8g 1:jci 1:jec 1:jpg 1:jrw 1:jte 1:k0m 1:k8k 1:kd3 1:kd7 1:keu 1:l89 1:la2 1:lkx 1:lwb 1:lvv 1:lya 1:m5a 1:mem 1:nmv 1:mk5 1:mnj 1:mqy 1:n01 1:n46 1:n5n 1:nbx 1:nbz 1:ngq 1:nh7 1:nhw 1:nka 1:nk0 1:nv0 1:o8h 1:og0 1:ol7 1:orf 1:ovo 1:p4u 1:pad 1:pxu 1:q27 1:qrd 1:r41 1:r5y 1:r6e 1:ren 1:rg8 1:rez 1:rgh 1:rge 1:rfx 1:ri1 1:rka 1:ruw 1:sag 1:sj6 1:srd 1:sxi 1:tq4 1:tsz 1:tw6 1:tzv 1:u0v 1:u17 1:u2j 1:umq 1:vj0 1:313e 1:3138 1:33dh 1:brx 1:cns 1:cop 1:39e1 1:3bgw 1:3i6r 1:vgj 1:vim 13^1y.1y 0~2u.2u 1^1y.21 0~2u.2x 1^1y.24 0~2u.30 1^1y.1y.21 0~2u.2u.2x 1^1y.1y.24 0~2u.2u.30 1^2b.2c 0~37.38 1^2b.2c 0~37.38 d^11g.11i 0~12s.12u 1^11g.111 0~12s.12d 1^11g.117 0~12s.12j 1^11q.11i 0~132.12u 1^11g.119 0~12s.12l 6:15l.14k 2:16a.14n 1~15u 1~15c 1*2~15f 2*3~15n 3~160 1~162 1~17 1:161.14x 1:161.14y 1:161.14s.14x 1:161.14s.14y 1:15c.14n 1:15c.14o 1:15c.14s 1:15d.14s 1:15e.14s 1:15f.14s 1:15g.14s 1:15h.14s 1:15i.14s 2:15k.14s 1:15l.14s 1:15m.14s 1:15n.14s 1:15o.14s 2:15q.14s 2:15s.14s 1:15t.14s 2:15v.14s 1:15w.14s 2:15y.14s 1:15z.14s 1:160.14s 1:161.14s 1:162.14s 1:15h.14p 1:15d.14v 1:15n.14v 1:15w.14v 1~15c.15o 1~19t 1~19t 1~1a3 1~1a3 1~1a3 1~1a3 1~1a6 1~1a6 1~1a6 1~1a6 1~1a8 1~1a8 1~1a8 1~1a8 1~1a2 1~1a2 1~1a2 1~1a2 1~1a7 1~1a7 1~1a7 1~1a7 1~1a1 1~1a1 1~1a1 1~1a1 1~1b8 1~1b8 1~1b8 1~1b8 1~1ba 1~1ba 1~1ba 1~1ba 1~1ac 1~1ac 1~1ac 1~1ac 1~1ab 1~1ab 1~1ab 1~1ab 1~1ae 1~1ae 1~1ae 1*2~1ae 2~1af 1~1af 1~1af 1~1al 1~1al 1~1ak 1~1ak 1~1am 1~1am 1~1ag 1~1ag 1~1aw 1~1aw 1~1ap 1~1ap 1~1bd 1~1bd 1~1bd 1~1bd 1~1bj 1~1bj 1~1bj 1~1bj 1~1bn 1~1bn 1~1bn 1~1bn 1~1bl 1~1bl 1~1bl 1~1bl 1~1bu 1*2~1bu 2~1bv 1~1bv 1~1bv 1~1cl.190 1~1cl.190 1~1c1 1~1c1 1~1c1 1~1c1 1~1by 1~1by 1~1by 1~1by 1~1ci 1~1ci 1~1ci.190 1~1ci.190 y~1bh 1~1bh 1~1bh 1~1bh 1~1c7 1~1c7 1~1c6 1~1c6 1~1c8 1~1c8 1~1c7.19w 1~1cb 1~1cb 1~1c5 1~1c5 1~1c9 1~1c9 1~1cg 1~1cg 1~1cg 1~1cg 1~18p 1~18p 1~18q.190.17r 1~18q.190.17r 1~18q.190.1cl 1~18q.190.1cl 1~18q.190.18o 1~18q.190.18o 1~18q.190.1c7 1~18q.190.1c7 1~18q.190.1c6 1~18q.190.1c6 1~18q.190.1c8 1~18q.190.1c8 1~18q.190.1cg 1~18q.190.1cg 1~18q.190.1cg 1~18q.190.18p 1~18q.190.18p 1~18q.190.18p 1~1cc 1~1cc 1~1cc 1~1cc 1~18q.190.17w 1~18q.190.17x 1~18q.190.18l 1~18q.190.18p 1~18q.190.18q 1~17s.17w 1~17s.17x 1~17s.17y 1~17s.18l 1~17s.18p 1~17s.18q 1~17u.17w 1~17u.17x 1~17u.17y 1~17u.18l 1~17u.18p 1~17u.18q 1~17v.17w 1~17v.18l 1~17v.18p 1~17v.18q 1~17w.17x 1~17w.18l 1~17x.17w 1~17x.18l 1~17y.17w 1~17y.17x 1~17y.18l 1~183.17w 1~183.17x 1~183.17y 1~183.18l 1~185.17x 1~185.18l 1~186.17w 1~186.17x 1~186.17y 1~186.18l 1~187.17x 1~187.18l 1~188.18l 1~189.17w 1~189.18l 1~18a.17w 1~18a.18l 1~18h.17w 1~18h.17x 1~18h.17y 1~18h.18l 1~18h.18p 1~18h.18q 1~18i.17x 1~18i.18l 1~18i.18p 1~18i.18q 1~18j.17r 1~18j.17w 1~18j.17x 1~18j.17y 1~18j.18k 1~18j.18l 1~18j.18p 1~18j.18q 1~18k.17w 1~18k.17x 1~18k.17y 1~18k.18l 1~18k.18p 1~18k.18q 1~18l.17w 1~18l.17x 1~18l.17y 1~18l.18l 1~18l.18p 1~18l.18q 1~18m.17w 1~18m.17x 1~18m.17y 1~18m.18l 1~18m.18p 1~18m.18q 1~18n.17w 1~18n.18l 1~18n.18p 1~18n.18q 1~18q.17w 1~18q.17x 1~18q.17y 1~18q.18l 1~18q.18p 1~18q.18q 1~180.19s 1~181.19s 1~18p.19s 1~w.18s.18x 1~w.18t.18x 1~w.18u.18x 1~w.18v.18x 1~w.18w.18x 1~w.18x.19s 1~18q.190.181 1~18q.190.182 1~18q.190.18l 1~18q.190.18m 1~18q.190.18p 1~18q.190.18q 1~17s.181 1~17s.182 1~17s.18l 1~17s.18m 1~17s.18p 1~17s.18q 1~17u.181 1~17u.182 1~17u.18l 1~17u.18m 1~17u.18p 1~17u.18q 1~17v.181 1~17v.182 1~17v.18l 1~17v.18m 1~17v.18p 1~17v.18q 1~18h.18p 1~18h.18q 1~18i.18p 1~18i.18q 1~18j.17r 1~18j.18k 1~18j.18l 1~18j.18p 1~18j.18q 1~18k.18l 1~18k.18p 1~18k.18q 1~18l.17r 1~18l.18l 1~18m.181 1~18m.182 1~18m.18l 1~18m.18m 1~18m.18p 1~18m.18q 1~18p.19s 1~18q.181 1~18q.182 1~18q.18l 1~18q.18m 1~18q.18p 1~18q.18q 1~18q.190.17w 1~18q.190.17x 1~18q.190.17y 1~18q.190.18l 1~18q.190.18n 1~17s.17w 1~17s.17x 1~17s.17y 1~17s.18l 1~17s.18n 1~17u.17w 1~17u.17x 1~17u.17y 1~17u.18l 1~17u.18n 1~17v.18l 1~17w.17x 1~17w.18l 1~17x.17w 1~17x.18l 1~17y.17w 1~17y.18l 1~183.17w 1~183.17x 1~183.17y 1~183.18l 1~185.17x 1~185.17y 1~185.18l 1~186.17w 1~186.17x 1~186.17y 1~186.18l 1~187.17x 1~188.18l 1~189.17w 1~189.18l 1~18a.17w 1~18a.18l 1~18h.17w 1~18h.17x 1~18h.17y 1~18h.18l 1~18i.17x 1~18i.18l 1~18j.17w 1~18j.17x 1~18j.17y 1~18j.18k 1~18j.18l 1~18k.17w 1~18k.17x 1~18k.17y 1~18k.18l 1~18k.18n 1~18l.17w 1~18l.17x 1~18l.17y 1~18l.18l 1~18m.17w 1~18m.17x 1~18m.17y 1~18m.18l 1~18m.18n 1~18n.17w 1~18n.18l 1~18n.19s 1~18q.17w 1~18q.17x 1~18q.17y 1~18q.18l 1~18q.18n 1~18q.190.18l 1~18q.190.18n 1~17s.18l 1~17s.18n 1~17u.18l 1~17u.18n 1~17v.18l 1~17v.18n 1~183.18l 1~183.18n 1~184.18l 1~184.18n 1~18j.18k 1~18j.18l 1~18k.18l 1~18m.18l 1~18m.18n 1~18q.18l 1~18q.18n 1~18g.18u.18x 1~18g.18v.18x 1~18g.18w.18x 1~187.18p 1~187.18q 1~189.18p 1~189.18q 1~18a.18p 1~18a.18q 1~183.18p 1~183.18q 1~184.18p 1~184.18q 1~17x.18p 1~17x.18q 1~17w.18p 1~17w.18q 1~17y.18p 1~17y.18q 1~185.18p 1~185.18q 1~186.18p 1~186.18q 1~184.17w 1~184.17x 1~184.17y 1~184.18l 1~184.181 1~183.181 1~185.181 1~186.181 1~187.18p 1~187.18q 1~189.18p 1~189.18q 1~18a.18p 1~18a.18q 1~183.18p 1~183.18q 1~184.18p 1~184.18q 1~17x.18p 1~17x.18q 1~17w.18p 1~17w.18q 1~17y.18p 1~17y.18q 1~185.18p 1~185.18q 1~186.18p 1~186.18q 1~184.17w 1~184.17x 1~184.17y 1~184.18l 1~184.181 1~183.181 1~185.181 1~186.181 1~184.17w 1~184.17x 1~184.17y 1~184.18l 1~183.18n 1~184.18n 1~187.18l 1~183.17w 1~183.17x 1~183.17y 1~184.17w 1~184.17x 1~184.17y 1~187.18l 1~188.18l 1~17r.18r 1~17r.18r j~17u.17w.18l 1~17u.17x.17w 1~17u.17x.17w 1~17u.17x.18l 1~17u.17y.18l 1~17u.18l.17w 1~17u.18l.17x 1~17u.18l.17y 1~17w.18l.17x 1~17w.18l.17x 1~17x.18l.18q 1~17x.18l.18p 1~183.17x.17w 1~183.17w.17x 1~183.17w.18p 1~183.18l.17x 1~183.18l.17x 1~183.18l.17w 1~183.18l.18l 1~183.18l.18l 1~185.17x.17x 1~185.17x.17x 1~185.18l.18l 1~184.17x.18l 1~184.17x.18l 1~184.17w.18q 1~184.18l.17y 1~184.18l.17y 1~184.18l.18l 1~184.18l.18l 1~186.17x.18p 1~186.17y.18l 1~186.17y.18l 1~187.18l.17x 1~187.18l.17x 1~187.18l.18l 1~187.18l.18q 1~189.17w.18l 1~189.18l.18l 1~189.18l.18l 1~189.18l.18p 1~18a.18l.18l 1~18a.18l.18q 1~18a.18l.18p 1~18h.17y.18l 1~18h.17y.18l 1~18i.18l.17x 1~18i.18l.18l 1~18k.17x.18l 1~18k.17x.18q 1~18k.17x.18p 1~18k.17w.17w 1~18k.17w.17w 1~18k.17y.18l 1~18k.17y.18l 1~18k.18l.17x 1~18k.18l.17x 1~18l.17x.17w 1~18l.17x.18l 1~18l.17x.18q 1~18l.17w.17x 1~18l.17w.18l 1~18l.17y.17w 1~18l.17y.18l 3~18l.17w.17y 1~18n.18l.17w 1~18n.18l.18l 1~18m.17x.18l 1~18m.17x.18p 1~18m.17w.18l 1~18m.17w.18l 1~18m.17w.18p 1~18m.18l.18q 1~18m.18l.18p 1~18q.18l.18l 1~18q.18l.18l 1~17s.17y.18q 1~17u.17w.18q 1~17u.17w.18p 1~17u.17y.18q 1~17u.17y.18p 1~17u.18l.18q 1~17u.18l.18p 1~17w.18l.18q 1~17w.17x.18p 1~17w.18l.18p 1~183.17y.18p 1~185.17x.18q 1~184.17x.18q 1~186.17x.18q 1~18k.17w.18q 1~18k.18l.18q 1~18q.17x.18q 1~18q.17w.18q 1~18q.18l.18q 1~18l.18l.18q 1~18i.18l.18q 1~18m.17x.18q 1~18i.18l.17x 1~18k.17x.18l 1~189.18l.18q 1~18j.18l.18q 1~18m.17w.17x 1~18l.17y.18q 1~18k.17w.18l 1~18j.18l.18l 1~18k.17w.18l 1~18m.17w.17x 1~17w.17x.18q 1~17x.17w.18q 1~18l.17w.18q 1~18h.18l.18q 1~17s.17x.18q 1~18j.18l.18l 1~189.17w.18l 1~185.18l.18l 1~183.17y.18q 1~18m.17w.18q 15~185.18k.1ci 1~18i.18k.1ci 1~17r.18k.18k.18n 1~17r.18j.17s.181 1~18l.17x.18l.17z 1~185.18k.189.18l 1~181.183.18o.18k 1~189.18k.18q.18n 1~18o.183.18k.18l 1~185.18k.18p 1~185.18k.18p.w.17r.18k.18k.18n.w.189.18k.18q.18n.w.18o.183.18k.18l 1~17w.18k.w.17w.18k.17r.18k.18n 1~181.1cc.17r.18k k~18 1*2~9hd 2*2~1m 2~x 1~1r 1*2~9hy 2~1a.1a.1a n~1a.1a 1~6c4 1~6c3 1~2n 1~2n 1*2~14 2~3f 1~3h 1*2~9hw 2*2~9hs 2*2~9hm 2*2~9hk 2*4~9ho 6~2j 1~2l 1~w.lh 1~w.lh 1~w.lh 1~w.lh 1~2n 1~2n 1~2n 1~18 1~9hd 1~1a 2~1n 1~1m 1~1r 1~x 1~6c4 1*2~14 2~3f 1~3h 1*2~9hw 2~z 1~12 1*2~16 2~19 1~1o 1~1q 1~1p 2~2k 1*2~10 2~1s 5~w.18r 1~18g.18r 1~w.18s 2~w.18t 2~w.18u 1~18g.18u 1~w.18v 1~18g.18v 1~w.18w 1~18g.18w 1~w.18x 1~18g.18x 1~w.18y 1~18g.18y 1~17l 1~17r.18z 1~17r.18z 1~17r.190 1~17r.190 1~18o.190 1~18o.190 1~17r.191 1~17r.191 1~18q.190 1~18q.190 1~18q.190 1~18q.190 1~17r 1*2~17r 2~17s 1~17s 1*2~17s 2*2~17t 2~17u 1~17u 1*2~17u 2~17v 1~17v 1*2~17v 2~17w 1~17w 1*2~17w 2~17x 1~17x 1*2~17x 2~17y 1~17y 1*2~17y 2*2~17z 2*2~180 2*2~181 2*2~182 2~183 1~183 1*2~183 2~184 1~184 1*2~184 2~185 1~185 1*2~185 2~186 1~186 1*2~186 2~187 1~187 1*2~187 2~188 1~188 1*2~188 2~189 1~189 1*2~189 2~18a 1~18a 1~18a 1~18h 1~18h 1~18h 1*2~18h 2~18i 1~18i 1*2~18i 2~18j 1~18j 1*2~18j 2~18k 1~18k 1*2~18k 2~18l 1~18l 1*2~18l 2~18m 1~18m 1*2~18m 2~18n 1~18n 1*2~18n 2*2~18o 2*2~18p 2~18q 1~18q 1~18q 1~18k.17r.18z 1~18k.17r.18z 1~18k.17r.190 1~18k.17r.190 1~18k.17r.191 1~18k.17r.191 1~18k.17r 1~18k.17r 5*2m~x 2m*2~879 2~9he 1*2~9ho 2~9hd 1~9ob 1~9o2 1~9lt 1~9lv 1~9lx 1~9lz 1~9m1 1~9nn 1~9np 1~9nr 1~9mr 1~9oc 1~9lu 1~9lw 1~9ly 1~9m0 1*2~9m2 2~9m5 1~9m7 1~9m9 1~9mb 1~9md 1~9mf 1~9mh 1~9mj 1~9ml 1~9mn 1~9mp 1~9ms 1~9mu 1~9mw 1*6~9my 6~9n6 1~9n9 1~9nc 1~9nf 1*5~9ni 5~9no 1~9nq 1*6~9ns 6~9nz 1~9o3 1*2~9ll 2~3fk 1*2~3cw 2~3hm 1~3cy 1*2~3ho 2*3~3cz 3*6~3hs 6~3dm 1*3~3d2 3~3dt 1*a~3d5 d*6~3fl 8*6~3fr 8*6~3fx 8*3~3g3 6*2~4i 2~4s 1~w.lg 1~4m 1~4l 1~6g9 2~7b6 1*4~6mo 4~7fk 1~7gr 15n=1fpu.lj r=1fq2.lj bh*2~k0 2~6e 1~ih 1~gj 2~ir 1~xuu 1~it 1~is 1*2~gm 2~5u9 1~go 1~gu 1~ix 1~h0 1~gy 1~gw 1~ij 1~87 1~ik 1~h3 1~hw 1*2~iy 2~h8 1~2mmc 1~x3i 1~ha 1~2mmd 1~i6 1~2mme 1~6w 1*2~hi 2~35 1~hm 1~2mmg 1*2~hp 2~hs 1~iw 1~iu 1~xuv 1~iv 1~i0 1~8s1 2~i7 1*2~ip 2~ig 1*3~cg 3~2mmi 1~2mn2 1r4=1huh.1hve 2=1huj.1hve f=1hut.1hve 3n=1hyp.1hyf 1=1hyq.1hyf f0=1idj.1ida 1=1idj.1idz 1j=1if6.1ih5 2=1if8.1igr 9=1iff.1igy 3=1ifk.1ih5 1g=1igy.1igy 2=1igy.1igo 1=1igy.1ih5 6r=1int.1inu 1=1int.1ink 2=1int.1inx 70=1iuw.1iun 1=1iux.1iun ot=1jjp.1jjk e7d=1xr2.1xr2 1=1xr2.1xrd 1=1xr2.1xr3 1=1xrd.1xr3 1=1xr2.1xr4 1=1xr5.1xr3 1=1xr6.1xr3 1=1xr5.1xr4 2f4=206f.206f 1=206b.206f 1=206h.206f iuk*q~1t q*a~1c vi:2jx3.2jxh 1:2jx4.2jxh 1:2jx4.2jxh.2jxq 1:2jx4.2jxh.2jxr 1:2jx4.2jxh.2jxs 1:2jx4.2jxh.2jxt 1:2jx4.2jxh.2jxu 2f:2jzt.2jxh 1:2jzu.2jxh 1:2jzt.2jxh.2jxq 1:2jzu.2jxh.2jxq 1:2jzt.2jxh.2jxr 1:2jzu.2jxh.2jxr g0*q~1t q*q~2p q*q~1t q*7~2p 8*i~2x i*q~1t q*q~2p q~1t 2*2~1v 4~1z 3*2~22 4*4~26 5*8~2b 8*4~2p 5~2u 2*7~2w 8*b~34 b*q~1t q*q~2p q*2~1t 3*4~1w 6*8~22 9*7~2b 8*q~2p q*2~1t 3*4~1w 5*5~21 6~27 4*7~2b 8*q~2p q*q~1t q*q~2p q*q~1t q*q~2p q*q~1t q*q~2p q*q~1t q*q~2p q*q~1t q*q~2p q*q~1t q*q~2p q~8h 1~fr 3*h~pd h~pk 1*7~pv 7~6pz 1*p~q9 p~6pu 1~qd 1~qg 1~qi 1~qu 1~qp 1~qo 1*h~pd h~pk 1*7~pv 7~6pz 1*p~q9 p~6pu 1~qd 1~qg 1~qi 1~qu 1~qp 1~qo 1*h~pd h~pk 1*7~pv 7~6pz 1*p~q9 p~6pu 1~qd 1~qg 1~qi 1~qu 1~qp 1~qo 1*h~pd h~pk 1*7~pv 7~6pz 1*p~q9 p~6pu 1~qd 1~qg 1~qi 1~qu 1~qp 1~qo 1*h~pd h~pk 1*7~pv 7~6pz 1*p~q9 p~6pu 1~qd 1~qg 1~qi 1~qu 1~qp 1~qo 1*2~rg 4*a~1c a*a~1c a*a~1c a*a~1c a*a~1c 1mi*9~ts 9*3~u2 3*b~u6 b~uj 1*2~ul 2~ww9 1~yh 1~uu 1~uw 1~yx 1~xb 1~y7 1*9~ts 9*2~u2 2*2~u6 2~u9 1*6~ub 6*2~ui 2~wh 1~uu 1~ut 1~v3 1~x7 1~wup 1~xd 2oj*2~17r 2~17w 1~17z 2~18o 1~182 1~17x 1~187 1~18q 1*4~18j 4~183 1~189 1~18h 1~185 1~18i 1~181 1~184 1*2~17u 2~17y 1~180 1~186 1~188 1~18a 1~19q 1~1bu 1~1b5 1~19r 2~17s 1~17w 2~18n 3~17x 2~18q 1*4~18j 4~183 1~189 1~18h 1~185 1~18i 2~184 1*2~17u 2~17y 2~186 2~18a 7~17w 5~17x 2~18q 2~18k 2~18m 1~183 1~189 2~185 1~18i 2~184 3~17y 2~186 2~18a 2~1bu 2~19r 2~17s 1~17w 2~18n 3~17x 1~187 1~18q 1~18j 2*2~18l 2~183 1~189 1~18h 1~185 1~18i 2~184 1*2~17u 2~17y 2~186 1~188 1~18a 1~19q 2~1b5 2*2~17r 2~17w 1~17z 1*2~18n 2~182 1~17x 1~187 1~18q 2*3~18k 3~183 1~189 1~18h 1~185 1~18i 1~181 1~184 1*2~17u 2~17y 1~180 1~186 1~188 1~18a 6~17s 1~17w 1~17z 2~18o 1~182 1~17x 1~187 1~18q 2*3~18k 3~183 1~189 1~18h 1~185 1~18i 1~181 1~184 1*2~17u 2~17y 1~180 1~186 1~188 1~18a g5~1c.1a 1~1c.18 1~1d.18 1~1e.18 1~1f.18 1~1g.18 1~1h.18 1~1i.18 1~1j.18 1~1k.18 1~1l.18 6~14.1t.15 1~14.1u.15 1~14.1v.15 1~14.1w.15 1~14.1x.15 1~14.1y.15 1~14.1z.15 1~14.20.15 1~14.21.15 1~14.22.15 1~14.23.15 1~14.24.15 1~14.25.15 1~14.26.15 1~14.27.15 1~14.28.15 1~14.29.15 1~14.2a.15 1~14.2b.15 1~14.2c.15 1~14.2d.15 1~14.2e.15 1~14.2f.15 1~14.2g.15 1~14.2h.15 1~14.2i.15 1~9hw.2b.9hx 1~1v 1~2a 1~1v.1w 1~2f.2i 2*q~1t q~20.2e 1~25.2e 1~2b.1w 1~2b.2b 1~28.28.2e 1~2f.1v r~25.1v 1~25.1w 1~25.2a 10~1w.22 34~9kr.9jf 1~9mb.9mb 1~9md e~jez 1~i1j 1~gjw 1~9mu.9ll 1~fik 1~hlm 1~r8j 1~hm1 1~fj8 1~k68 1~mch 1~k2h 1~g99 1~ivg 1~g3x 1~k34 1~g7x 1~oqq 1~n4v 1~rs9 1~hkg 1~gmx 1~lxw 1~jh1 1~jmd 1~feo 1~fex 1~si2 1~ijq 1~ffx 1~gkz 1~jk7 1~rxs 1~jf7 1~o01 1~o6y 1~glk 1~lts 1~kcp 1~kco 1~n5f 1~gaa 1~gxi 1~sp9 5~9hw.kdo.9hx 1~9hw.fex.9hx 1~9hw.fik.9hx 1~9hw.i2x.9hx 1~9hw.m9l.9hx 1~9hw.jf7.9hx 1~9hw.nh3.9hx 1~9hw.gd9.9hx 1~9hw.k0n.9hx 8~ivr 1~gkv 1wf*a~1c 1dsg:fgd 1:fg8 1:fgh 1:2tcy 1:fog 1:fqm 1:fqz 1:fsy 1:fwa 1:fx5 1:fzb 1:fyn 1:ae6 1:2ud6 1:g25 1:g2c 1:g2s 1:g3b 1:2u58 1:aex 1:g2v 1:g3x 1:2u6j 1:g47 1:g4k 1:fkc 1:g4s 1:g51 1:3ly7 1:g6t 1:g77 1:afz 1:g8r 1:g92 1:gaa 1:gaf 1:ahh 1:gcn 1:gcp 1:gdg 1:ge2 1*2:ged 2:gev 1:gg9 1:ggh 1:ggq 1:ghf 1:ghp 1:ghr 1:ghr 1:ghr 1:2v58 1:m7k 1:gju 1:gkf 1:2vdv 1:gkr 1:gkx 1:gli 1:gpq 1:gmw 1:gnc 1:go8 1:gpu 1:gs6 1:gsw 1:gur 1:gv7 1:gw4 1:gw4 1:gwp 1:gx7 1:gxf 1:gxu 1:h7a 1:gzq 1:h7b 1:h1t 1:h2s 1:g7b 1:hke 1:hce 1:hdg 1:he5 1:haj 1:hf6 1:hf5 1:hik 1:2x9g 1:hki 1:hkn 1:hl2 1:hlm 1:hlu 1:hnm 1:2xm0 1:2xnu 1:hrg 1:hsr 1:ht3 1:hqw 1:huu 1:aum 1:av0 1:hzc 1:i0u 1:i0u 1:2y88 1:i4j 1:i54 1:i5j 1:i5v 1:2yhk 1:i67 1:i6e 1:itv 1:i76 1:ayp 1:i8w 1:i9a 1:ibk 1:ia5 1:2z1g 1:if7 1:2z1i 1:ige 1:igb 1:igs 1*2:ijl 2:b3j 1:ikd 1:ilk 1:im5 1:ind 1:b4y 1:2zr7 1:b5o 1:ipc 1:ipf 1:ipi 1:iq2 1:3pg2 1:iri 1:3035 1:3035 1:poh 1:isi 1:isi 1:b7r 1:335k 1:3cgq 1:iua 1:iuj 1:b8j 1:ivu 1:ix9 1:ixj 1:iyh 1:j29 1:bay 1:ba4 1:j2s 1:30t0 1:j47 1:j7s 1:j7w 1:j7y 1:j7w 1:j96 1:j9q 1:jaq 1:jac 1:jan 1:jby 1:jci 1:jcm 1:jdc 1:jdn 1:jfh 1:jht 1:jis 1:jm8 1:31n0 1:jlp 1:jjw 1:jmw 1:jnn 1:jqc 1:31td 1:js2 1:jph 1:jop 1:bhq 1:ju1 1:jum 1:jvh 1:juf 1:bjg 1:k0f 1:k18 1:32mi 1:k4j 1:kc8 1:k7d 1:bo9 1:k9d 1:bns 1:bms 1:g42 1:g45 1:kcg 1:k9o 1:pf1 1:deh 1:kd3 1:kd7 1:kdd 1:kf2 1:ker 1:33cz 1:bpl 1:kje 1:kg5 1:klu 1:kn9 1:33hp 1:kni 1:kkf 1:kr8 1:brx 1:ksi 1:kv7 1:kx6 1:l2g 1:33xf 1:l3v 1:bvc 1:l5t 1:34br 1:l78 1:bwu 1:l82 1:l9b 1*2:la2 2:34p9 1:2yvf 1:34sa 1:le6 1:354s 1:lhb 1:lhp 1:lev 1:ljq 1:lku 1:lmf 1:lkx 1:lm1 1:lmg 1:lmt 1:357i 1:lkk 1:lrj 1:lta 1:c37 1:lvv 1:lvr 1:35jl 1:lq1 1:m0e 1:35ni 1:35ou 1:m2u 1:m61 1:m5a 1:m57 1:c5y 1:m6i 1:m7x 1:m7r 1:m99 1:2u5h 1:mdh 1:368z 1:mfw 1:36i3 1:mjs 1:mk5 1:mkw 1:36yw 1:mm8 1:mmt 1:3779 1:37dg 1:mt6 1:mtn 1:cdo 1:mud 1:ce0 1:ce0 1:myv 1:mzg 1:n01 1:n0l 1:n2i 1:cgr 1:n50 1:386u 1:n5q 1:389e 1:n74 1:2zrz 1:nbk 1:38v5 1:38vs 1:38zo 1:cn0 1:cnc 1:nhw 1:394j 1:394i 1:395l 1:396b 1*2:nj2 2:nj3 1:nka 1:cop 1:nm3 1:cp2 1:cra 1:39r1 1:nri 1:nt8 1:nv0 1:ctf 1:3a5i 1:nyu 1:3a8q 1:3a9x 1:o0f 1:o2z 1:cvj 1:o5c 1:o5m 1:o5r 1:3at8 1:3b1j 1:3b1j 1:oa6 1:d1e 1:3b8r 1:og6 1:og9 1:d2f 1:3beo 1:onm 1:d5s 1:oo8 1:oo3 1:oow 1:3c06 1:orn 1:d8h 1:ouf 1:ow2 1:oxx 1:d9w 1:3ciw 1:3cjr 1:dax 1:3cnt 1:p6i 1:3cqm 1:p79 1:pa2 1:pad 1:3d22 1:3d43 1:pcw 1:3d7s 1:pdc 1:33a7 1:ded 1:pf6 1:phf 1:dfv 1:pj2 1:hx1 1:3dlz 1:3dmd 1:33bn 1:33bw 1:poh 1:pok 1:sda 1:dij 1:psh 1:psb 1:pst 1:gc3 1:ptd 1:ptf 1:ptp 1:puu 1:3ebg 1:put 1:pwd 1:pyb 1:q0d 1:pwj 1:q0t 1:q1z 1:q53 1:pxv 1:q16 1:q18 1:q1o 1:3eie 1:3eqz 1:3emt 1:dnv 1:q9d 1:q9f 1:qae 1:3g0a 1:qck 1:3f3g 1:dp9 1:dpd 1:3f75 1:3ff6 1:dpn 1:qj4 1:qjg 1:qjr 1:qjt 1:qll 1:qko 1:qoe 1:qn6 1:qrd 1:qp4 1:qqz 1:qrq 1:dsn 1:qu9 1:qv5 1:dtl 1:qxs 1:qxv 1:3giv 1:r13 1:r1a 1:dv9 1:r22 1:aez 1:3gz2 1:3h46 1:dz2 1:dzb 1:rds 1:rfx 1:rka 1:rpx 1:3hrc 1:rsb 1:rsx 1:rvf 1:rxz 1:3i9b 1:2upw 1:s0b 1:rzw 1:s1c 1:2uvy 1:s7o 1:sag 1:3jki 1:3jl9 1:sk4 1:smp 1:snl 1:3ju6 1:snv 1:svs 1*2:t07 2:sxo 1:t89 1:t91 1:3ksa 1:tjf 1:ej9 1:tkn 1:3l2v 1:eli 1:ts3 1:iia 1:tur 1:3ltx 1:3lzu 1:epa 1:epi 1:u00 1:3mdm 1:er6 1:3mhi 1:u17 1:u17 1:u21 1:3mpi 1:u76 1:eur 1:u95 1:ucn 1:ude 1:uf2 1:ez2 1:3nsg 1:umq 1:uv4 1:v0d 1:f66 1:f71 1:v3b 1:3owe 1:f7c 1:3oxx 1:3p5a 1:3p8x 1:vcr 1:f9y 1:veh 1:vem 1:vet 1:vf3 1:vfa 1:vgb 1:3pxc"
++priv const UNI_MARKS: str = "lc*l:6e l*1:6g 1*4:64 4*1:6g 1*1:60 1*5:64 5*2:5m 2*4:64 4*2:5m 2*b:64 b*5:1 5*4:64 4*8:6e 8*1:6o 1*1:6e 1*3:64 3*3:6e 3*2:64 3*3:6e 3*4:64 4*1:6e 1*1:6g 1*2:64 2*1:6e 1*1:6h 1*2:6i 2*1:6h 1*2:6i 2*1:6h 1*d:6e 80*5:6e 7i*1:64 1*4:6e 4*1:64 1*3:6e 3*1:66 1*1:64 1*6:6e 6*6:64 6*2:6e 2*1:64 1*2:6e 2*1:66 1*1:6c 1*1:6e 1*1:a 1*1:b 1*1:c 1*1:d 1*1:e 1*1:f 1*1:g 1*1:h 1*1:i 1*2:j 2*1:k 1*1:l 1*1:m 2*1:n 2*1:o 1*1:p 2*1:6e 1*1:64 2*1:i 21*8:6e 8*1:u 1*1:v 1*1:w 1d*1:r 1*1:s 1*1:t 1*1:u 1*1:v 1*1:w 1*1:x 1*1:y 1*2:6e 2*2:64 2*5:6e 5*1:64 1*2:6e 2*1:64 h*1:z 2u*7:6e 9*4:6e 4*1:64 1*1:6e 3*2:6e 3*1:64 1*2:6e 2*1:64 10*1:10 v*1:6e 1*1:64 1*2:6e 2*1:64 1*2:6e 2*3:64 3*1:6e 1*2:64 2*1:6e 1*1:64 1*3:6e 3*1:64 1*1:6e 1*1:64 1*1:6e 1*1:64 1*1:6e 1*1:64 1*2:6e 4i*7:6e 7*1:64 1*1:6e a*1:64 p*4:6e 5*9:6e a*3:6e 4*5:6e 1c*3:64 1q*2:6e 2*3:64 3*4:6e 1a*5:6e 5*5:64 5*e:6e f*1:64 1*2:6e 2*1:64 1*2:6e 2*1:64 1*3:6e 3*3:64 3*1:r 1*1:s 1*1:t 1*3:6e 3*1:64 1*2:6e 2*2:64 2*5:6e 1t*1:7 h*1:9 4*1:6e 1*1:64 1*2:6e 2x*1:7 h*1:9 1d*1:6e 1q*1:7 h*1:9 33*1:7 h*1:9 33*1:7 h*1:9 3k*1:9 33*1:7 h*1:9 8*1:2c 1*1:2j 2u*1:7 h*1:9 32*2:9 i*1:9 3h*1:9 32*2:2v 2*1:9 e*4:2z 34*2:3a 2*1:9 e*4:3e 28*2:64 t*1:64 2*1:64 2*1:60 1k*1:3l 1*1:3m 2*1:3o 6*4:3m 6*1:3m 2*2:6e 2*1:9 2*2:6e 1s*1:64 35*1:7 2*2:9 2c*1:64 k0*3:6e qf*2:9 w*1:9 4e*1:9 b*1:6e 5o*1:6c 40*1:66 1*1:6e 1*1:64 64*1:6e 1*1:64 20*1:9 l*8:6e a*1:64 1d*5:6e 5*6:64 6*2:6e 2*1:64 2*2:64 2*2:6e 2*2:64 2*5:6e 5*1:64 1*i:6e i*1:64 3*6:6e 6*1:64 1*4:6e 4*1:6i 21*1:7 g*1:9 13*1:6e 1*1:64 1*7:6e 1p*2:9 1o*1:7 c*2:9 1x*1:7 49*3:6e 4*1:1 1*5:64 5*2:6e 2*4:64 4*1:6e 2*7:1 b*1:64 7*1:6e 4*2:6e 5k*2:6e 2*1:64 1*7:6e 7*1:64 1*2:6e 2*1:6i 1*1:5y 1*1:64 1*1:5m 1*11:6e 11*1:6g 1*2:6c 2*1:64 1*1:62 1*1:6e 1*1:6h 1*1:64 1*1:6e 1*1:64 k1*2:6e 2*2:1 2*4:6e 4*3:1 3*2:6e 6*1:6e 4*2:1 2*1:6e 1*1:64 1*1:6e 1*2:1 2*4:64 4*1:6e 2db*3:6e 40*1:9 2p*w:6e ga*1:62 1*1:6c 1*1:6g 1*1:66 1*2:68 2z*2:8 n9y*1:6e 5*a:6e 16*2:6e 2a*2:6e 7q*1:9 12*1:9 48*1:9 s*i:6e 23*3:64 14*1:9 2o*1:7 d*1:9 6o*1:6e 2*2:6e 2*1:64 3*2:6e 7*2:6e 3*1:6e 1h*1:9 6v*1:9 fn5*1:q le*7:6e 7*7:64 7*2:6e r3*1:64 6b*1:64 46*5:6e 1av*1:64 2*1:6e 15*1:6e 1*1:1 1*1:64 5*1:9 4m*1:6e 1*1:64 fy*4:6e 1x*5:6e 8y*2:6e 27*2:64 3*3:64 21*2:64 2*3:6e 3*1:64 1*1:6e 1*4:64 1h*1:6e 1*1:64 1*1:6e 1*1:64 5d*1:9 16*1:9 f*1:9 1m*1:9 1*1:7 1y*3:6e 1f*2:9 1s*1:7 25*1:9 a*1:7 2z*1:9 1*1:7 4z*1:7 1*1:9 29*2:7 i*1:9 p*7:6e a*5:6e 2m*3:9 38*1:9 4*1:7 o*1:6e 2s*1:9 1*1:7 70*1:9 1*1:7 3j*1:9 3b*1:9 1*1:7 38*1:9 7i*1:9 1*1:7 77*2:9 6*1:7 4d*1:9 2c*1:9 j*1:9 2a*1:9 bq*1:9 77*1:7 2*2:9 2b*1:9 bu*2:9 d0u*1:9 1xd*5:1 1s*7:6e xs*2:6 f5a*1:1 43r*2:60 2*3:1 6*1:6a 1*5:60 d*8:64 a*5:6e 5*2:64 w*4:6e 48*3:6e 2pq*7:6e 8*h:6e j*7:6e 8*2:6e 3*5:6e 2x*1:6e 4h*7:6e am*1:6e 1q*4:6e e8*2:6g 2*1:64 1*1:6e 73*1:6e 1*1:64 6s*1:6e 3*1:6e 8*2:6e 7*1:6e d7*7:64 38*6:6e 6*1:7"
++priv const UNI_LETTERS: str = "13*1:2 7*1:2 c*1:2 7*q:1 t*1:2 2*1:2 1*q:1 1z*1:2 2*1:1 3*1:2 2*1:2 5*1:2 1*1:1 2*2:2 3*1:1 6*n:1 o*v:1 w*5f:1 5g*4:1 8*5s:1 5u*q:1 q*5c:2 5c*4:1 4*2:2 2*2:1 4*1:2 1*3:1 4*1:1 5*2:2 2*1:1 1*1:2 1*3:1 4*1:1 2*k:1 l*2b:1 2c*3v:1 3w*7:2 7*4m:1 4n*12:1 14*1:2 6*1:2 1*15:1 1d*19:2 1a*1:2 2*2:2 3*2:2 3*1:2 19*1:2 c*6:2 g*b:2 c*1:2 10*1:2 b*l:2 11*1:2 2u*8:2 9*a:2 b*4:2 11*1:2 2*1:2 v*r:2 3a*b:2 1x*b:2 f*1:2 3*1:2 p*o:2 1v*3:2 1b*1:2 8*2:2 7*9:2 1e*1m:2 35*1:2 2*1:2 5*8:2 c*1:2 4*7:2 h*2:2 f*1:2 g*1:2 1n*1:2 5*4:2 c*1:2 l*2:2 s*1:2 3*2:2 1n*1:2 5*2:2 6*2:2 4*3:2 6*1:2 v*2:2 5*1:2 c*2:2 1n*1:2 5*5:2 6*2:2 6*1:2 l*2:2 o*6:2 7*1:2 1n*1:2 3*1:2 2*4:2 c*1:2 8*2:2 d*2:2 w*1:2 1q*1:2 d*1:2 1f*1:2 4*1:2 1k*1:2 2*3:2 8*3:2 4*4:2 b*2:2 d*2:2 v*1:2 1n*1:2 3*1:2 7*1:2 6*2:2 m*2:2 u*2:2 1n*2:2 6*4:2 c*1:2 l*2:2 v*1:2 21*1:2 8*3:2 4*1:2 2j*1:2 3*7:2 i*9:2 2z*1:2 3*9:2 i*1:2 2*7:2 28*2:2 t*1:2 2*1:2 2*1:2 1k*e:2 f*5:2 6*2:2 7*b:2 c*10:2 19*1:2 2v*4:2 5*6:2 7*2:2 4*2:2 r*2:2 6*3:2 j*4:2 h*1:2 3*2:2 8*1:2 g*1:2 3*12:1 13*1:1 6*1:1 3*17:1 18*1:2 1*3:1 gw*3:2 1v*2e:1 2g*6:1 m2*3:2 w*2:2 w*2:2 w*2:2 1u*2:2 3*7:2 f*1:2 3*b:2 e*1:2 6*1:2 1a*5:2 1k*1:2 1u*2:2 10*1:2 3b*3:2 7*2:2 b*1:2 7*3:2 66*2:2 4*1:2 1n*1:2 2*7:2 8*1:2 2*1:2 3*8:2 e*a:2 c*1:2 14*1:2 9*1a:2 1c*c:2 w*4:2 1g*1:2 2*5:2 6*1:2 6*1:2 15*9:2 l*2:2 y*4:2 6*2:2 3*3:2 1n*1:2 2*2:2 5*1:2 2*3:2 1p*8:2 a*2:2 1u*6:2 8*b:1 g*17:1 19*3:1 j*3:2 4*d:2 e*7:2 b*1:2 7*1:2 4*2:2 8*18:1 18*1r:2 1r*d:1 d*1:2 1*y:1 y*2t:2 2t*7q:1 7s*6:1 8*12:1 14*6:1 8*8:1 9*1:1 2*1:1 2*1:1 2*v:1 x*1h:1 1i*7:1 7*1:2 1*1:1 1*3:2 3*3:1 4*7:1 7*3:2 3*4:1 6*6:1 7*3:2 3*d:1 d*3:2 5*3:1 4*7:1 7*2:2 e*5:2 d*2:2 c*1:2 3*1:2 3*5:2 1i*5:2 6*a:2 b*1:2 e*1:2 h*d:2 1s*x:2 1e*1:1 5*1:1 3*a:1 b*1:1 4*5:1 b*1:1 2*1:1 2*1:1 2*4:1 5*6:1 a*1:1 3*4:1 9*5:1 9*1:1 i*w:1 z*2:1 mr*1g:1 1fu*3g:1 3g*2:2 2*2v:1 31*4:1 4*3:2 3*2:1 e*12:1 13*1:1 6*1:1 1u*1:2 g*1:2 2p*w:2 27*1:2 d2*1:2 11*4:2 7*5:2 a*1:2 2m*6:2 2r*3:2 ly1*1:2 yr*6:2 7o*1:2 1g*1a:1 1b*4:2 5*a:2 b*1:2 1*s:1 s*4:2 2c*2:2 g*y:2 y*26:1 26*1:2 1*n:1 n*3:2 3*4:1 5*25:1 2p*4:2 4*2:1 3*2:2 2*1:1 8*1:2 4*1:2 5*1:2 q*2:2 7*1:2 48*2:2 s*i:2 v*1:2 13*8:2 x*b:2 1l*3:2 1f*1:2 3*4:2 6*2:2 j*1:2 m*2:2 1w*6:2 8*2:2 4*2:2 e*1:2 9*1:2 10*1:2 c*1:2 1g*1:2 2*3:2 5*2:2 7*2:2 3*1:2 s*1:2 f*2:2 7*2:2 3*1:2 1m*17:1 17*5:2 5*9:1 9*3:2 7*28:1 39*1:2 3*1:2 5*1:2 fmb*7:1 j*5:1 b*1:2 44*h:2 ge*g:2 j*1:2 d*g:2 1e*1:2 3*1:2 4q*1:2 8*1:2 7*1:2 c*1:2 7*q:1 t*1:2 2*1:2 1*q:1 1b*1:2 1a*2:2 1x*1:2 m*3:2 ec*1:2 6b*1:2 46*5:2 3u*28:1 4w*10:1 14*10:1 48*b:1 c*f:1 g*7:1 8*2:1 3*b:1 c*f:1 g*7:1 8*2:1 cl*6:2 7*16:2 17*9:2 gf*3:2 4*2:2 7*4:2 18*3:2 7*1:2 4m*2:2 bf*1f:1 1s*1f:1 2s*4:2 16*1:2 2*m:1 p*5:2 6*1:2 1*m:1 8r*2:2 q*1:2 1h*6:2 24*b:2 1o*4:2 3j*1:2 1j*f:2 1k*1:2 3*2:2 c*3:2 1g*4:2 6*2:2 4*1:2 5*1:2 b*1:2 1f*3:2 13*5:2 6*8:2 1y*1:2 d*2:2 1i*9:2 j*4:2 6*1:2 2o*3:2 5*1:2 2*2:2 8*1:2 3*1:2 4e*1:2 4*8:2 t*2:2 1n*2:2 5*1:2 12*7:2 a*5:2 23*6:2 j*1:2 2*1:2 2*1:2 f*2:2 2f*8:2 a*3:2 4*1:2 o*1:2 2d*6:2 7*1:2 5*2:2 3*2:2 6o*4:2 a*2:2 3*2:2 t*2:2 2f*8:2 a*1:2 2*2:2 30*1:2 2*1:2 3*6:2 7*1:2 2u*1:2 2*1:2 3*4:2 5*5:2 7c*9:2 a*2:2 2v*1s:1 4b*2:2 3*1:2 5*1:2 41*4:2 6*2:2 6*1:2 x*a:2 1e*6:2 8*4:2 c*1:2 a*6:2 8*3:2 1d*d:2 e*2:2 5k*1:2 2*3:2 4*1:2 5m*7:2 8*6:2 7*1:2 2b*m:2 o*7:2 8*2:2 3*2:2 3g*6:2 9*1:2 2*2:2 3*7:2 8*1:2 21*2:2 5*1:2 2*1:2 1u*1:2 7u*2:2 d*2:2 1i*5:2 a*1:2 2*1:2 o*1:2 446*h:2 n*f:2 8uv*c:2 f*3:2 1xf*5:2 1s*7:2 g*4:2 e8*3:2 17*2:2 5x*1s:1 2o*p:1 r*p:1 44*1:2 1s*h:2 29*2:2 3*2:2 f*2:2 cn2*4:2 5*7:2 8*2:2 2hs*2:2 3*4:2 3mo*1a:2 1c*n:2 fr*3:2 c*g:2 i*7:2 11*4:2 48*3:2 ce*2d:1 2e*1z:1 20*2:1 4*1:1 3*2:1 4*4:1 5*c:1 d*1:1 2*7:1 8*1t:1 1u*4:1 6*8:1 9*7:1 8*s:1 t*4:1 5*5:1 6*1:1 4*7:1 8*9g:1 9i*p:1 q*p:1 q*v:1 w*p:1 q*v:1 w*p:1 q*v:1 w*p:1 q*v:1 w*p:1 q*8:1 fw*1j:2 1n*1e:2 1m*1:2 f*1:2 n*5:2 6*f:2 v3*a:1 b*k:1 q*6:1 63*7:2 8*h:2 j*7:2 8*2:2 3*5:2 a*1q:2 2n*1:2 4h*e:2 am*1:2 1q*4:2 e7*5:2 77*2:2 6t*1:2 3*1:2 8*2:2 7*1:2 a*1:2 cx*7:2 1c*1w:1 1w*8:2 1kc*q:1 w*q:1 w*q:1 i3*5:2 gx6u*1:2 v*2o:2 68*6o:2"
++
++priv const UNI_HANGUL: u32 = 0xac00u32
++priv const UNI_HANGUL_COUNT: u32 = 11172u32
++priv const UNI_ASCII_END: u32 = 128u32
++priv const UNI_NONE: u32 = 0xffff_ffffu32
++
++// The tables unpacked, once a program first needs them.
++priv struct UniTables {
++    ready: bool,
++    forms: Map<u32, u32>,
++    compat: Map<u32, u32>,
++    upper: Map<u32, u32>,
++    // Every target list, each after its length; the maps above hold where it starts.
++    targets: Vec<u32>,
++    // The composed character of a pair, keyed by both.
++    pairs: Map<u64, u32>,
++    marks: Map<u32, u8>,
++    letters: Map<u32, u8>,
++}
++
++priv fn uni_empty() -> UniTables {
++    UniTables {
++        ready: false,
++        forms: Map.new<u32, u32>(),
++        compat: Map.new<u32, u32>(),
++        upper: Map.new<u32, u32>(),
++        targets: Vec.new<u32>(),
++        pairs: Map.new<u64, u32>(),
++        marks: Map.new<u32, u8>(),
++        letters: Map.new<u32, u8>(),
++    }
++}
++
++@inline
++priv fn uni_pair(a: u32, b: u32) -> u64 { (a.to_u64() << 32u64) | b.to_u64() }
++
++// The base 36 number at i and the index after it.
++priv fn uni_number(d: [u8], i: u64) -> (u32, u64) {
++    let n: u32 = 0u32
++    let at: u64 = i
++    while at < d.len() {
++        let b: u8 = d[at]
++        let digit: u8 = if b >= 48u8 && b <= 57u8 { b - 48u8 } else if b >= 97u8 { b - 87u8 } else { 99u8 }
++        if digit > 35u8 { break }
++        n = n * 36u32 + digit.to_u32()
++        at += 1u64
++    }
++    (n, at)
++}
++
++// The start distance, the repeat count and the kind of the item at i, and the index after them.
++priv fn uni_item(d: [u8], i: u64) -> (u32, u32, u8, u64) {
++    let (gap, at) = uni_number(d, i)
++    if d[at] != 42u8 { return (gap, 1u32, d[at], at + 1u64) }
++    let (count, end) = uni_number(d, at + 1u64)
++    (gap, count, d[end], end + 1u64)
++}
++
++priv fn uni_load(mut u: UniTables) {
++    if u.ready { return }
++    u.ready = true
++    let forms: [u8] = UNI_FORMS
++    let i: u64 = 0u64
++    let cp: u32 = 0u32
++    while i < forms.len() {
++        let (gap, count, kind, next) = uni_item(forms, i)
++        cp += gap
++        i = next
++        let list: Vec<u32> = Vec.new<u32>()
++        while i < forms.len() && forms[i] != 32u8 {
++            let (target, end) = uni_number(forms, i)
++            list.push(target)
++            i = if end < forms.len() && forms[end] == 46u8 { end + 1u64 } else { end }
++        }
++        i += 1u64
++        for k in 0u32..count {
++            let at: u32 = u.targets.len().to_u32()
++            u.targets.push(list.len().to_u32())
++            for t in list { u.targets.push(t + k) }
++            if kind == 94u8 {
++                u.upper.insert(cp + k, at)
++            } else if kind == 126u8 {
++                u.compat.insert(cp + k, at)
++            } else {
++                u.forms.insert(cp + k, at)
++                if kind == 61u8 { u.pairs.insert(uni_pair(list[0], list[1]), cp + k) }
++            }
++        }
++    }
++    uni_load_ranges(UNI_MARKS, mut u.marks)
++    uni_load_ranges(UNI_LETTERS, mut u.letters)
++}
++
++priv fn uni_load_ranges(text: str, mut into: Map<u32, u8>) {
++    let d: [u8] = text
++    let i: u64 = 0u64
++    let cp: u32 = 0u32
++    while i < d.len() {
++        let (gap, count, _, next) = uni_item(d, i)
++        cp += gap
++        let (value, end) = uni_number(d, next)
++        for k in 0u32..count { into.insert(cp + k, value.to_u8()) }
++        i = end + 1u64
++    }
++}
++
++@inline
++priv fn uni_class(u: UniTables, cp: u32) -> u8 {
++    if cp < 0x300u32 { return 0u8 }
++    u.marks.get(cp) ?? 0u8
++}
++
++// The code point at i of UTF-16 text, a lone half being itself, and how many units it takes.
++priv fn uni_at(units: Vec<u16>, i: u64) -> (u32, u64) {
++    let u: u32 = units[i].to_u32()
++    if u < 0xd800u32 || u > 0xdbffu32 || i + 1u64 >= units.len() { return (u, 1u64) }
++    let lo: u32 = units[i + 1u64].to_u32()
++    if lo < 0xdc00u32 || lo > 0xdfffu32 { return (u, 1u64) }
++    (0x10000u32 + ((u & 1023u32) << 10u32) + (lo & 1023u32), 2u64)
++}
++
++// Appends the full decomposition of cp. A form can hold characters that have one themselves, at
++// most a few levels down.
++priv fn uni_decompose(u: UniTables, cp: u32, compat: bool, mut out: Vec<u32>) {
++    if cp < UNI_ASCII_END {
++        out.push(cp)
++        return
++    }
++    if cp >= UNI_HANGUL && cp < UNI_HANGUL + UNI_HANGUL_COUNT {
++        let s: u32 = cp - UNI_HANGUL
++        out.push(0x1100u32 + s / 588u32)
++        out.push(0x1161u32 + (s % 588u32) / 28u32)
++        if s % 28u32 != 0u32 { out.push(0x11a7u32 + s % 28u32) }
++        return
++    }
++    let at: u64 = (u.forms.get(cp) ?? if compat { u.compat.get(cp) ?? UNI_NONE } else { UNI_NONE }).to_u64()
++    if at == UNI_NONE.to_u64() {
++        out.push(cp)
++        return
++    }
++    for k in 1u64..u.targets[at].to_u64() + 1u64 { uni_decompose(u, u.targets[at + k], compat, mut out) }
++}
++
++// Puts each run of marks in the order of their classes, keeping equal ones as they are. Counting
++// keeps a very long run linear.
++priv fn uni_order(u: UniTables, mut cps: Vec<u32>) {
++    let i: u64 = 0u64
++    while i < cps.len() {
++        if uni_class(u, cps[i]) == 0u8 {
++            i += 1u64
++            continue
++        }
++        let end: u64 = i
++        let sorted: bool = true
++        let last: u8 = 0u8
++        while end < cps.len() {
++            let c: u8 = uni_class(u, cps[end])
++            if c == 0u8 { break }
++            if c < last { sorted = false }
++            last = c
++            end += 1u64
++        }
++        if !sorted {
++            let starts: Vec<u64> = Vec.filled(257u64, 0u64)
++            for k in i..end { starts[uni_class(u, cps[k]).to_u64() + 1u64] += 1u64 }
++            for c in 1u64..257u64 { starts[c] += starts[c - 1u64] }
++            let run: Vec<u32> = Vec.filled(end - i, 0u32)
++            for k in i..end {
++                let c: u64 = uni_class(u, cps[k]).to_u64()
++                run[starts[c]] = cps[k]
++                starts[c] += 1u64
++            }
++            for k in i..end { cps[k] = run[k - i] }
++        }
++        i = end
++    }
++}
++
++// What a and b compose to, or 0.
++priv fn uni_compose_pair(u: UniTables, a: u32, b: u32) -> u32 {
++    if a >= 0x1100u32 && a < 0x1113u32 && b >= 0x1161u32 && b < 0x1176u32 {
++        return UNI_HANGUL + ((a - 0x1100u32) * 21u32 + (b - 0x1161u32)) * 28u32
++    }
++    if a >= UNI_HANGUL && a < UNI_HANGUL + UNI_HANGUL_COUNT && (a - UNI_HANGUL) % 28u32 == 0u32 && b > 0x11a7u32 && b < 0x11c3u32 {
++        return a + (b - 0x11a7u32)
++    }
++    u.pairs.get(uni_pair(a, b)) ?? 0u32
++}
++
++// Composes ordered text in place.
++priv fn uni_compose(u: UniTables, mut cps: Vec<u32>) {
++    let kept: u64 = 0u64
++    let starter: u64 = cps.len()
++    let last: u8 = 0u8
++    for i in 0u64..cps.len() {
++        let cp: u32 = cps[i]
++        let class: u8 = uni_class(u, cp)
++        // Blocked by a mark of the same class or higher, or by another starter in between.
++        let open: bool = starter < kept && (starter + 1u64 == kept || (last != 0u8 && last < class))
++        let made: u32 = if open { uni_compose_pair(u, cps[starter], cp) } else { 0u32 }
++        if made != 0u32 {
++            cps[starter] = made
++            continue
++        }
++        if class == 0u8 { starter = kept }
++        last = class
++        cps[kept] = cp
++        kept += 1u64
++    }
++    cps.truncate(kept)
++}
++
++/// The text of `id` in a normal form; `.None` once an exception or a limit is recorded.
++priv fn uni_normalize(mut vm: Vm, id: u32, compose: bool, compat: bool) -> Option<u32> needs { std.sys.Clock } {
++    if !str_entry_ok(vm.strs, id) || vm.strs.entries[id].is_ascii { return .Some(id) }
++    uni_load(mut vm.uni)
++    let units: Vec<u16> = str_to_utf16(vm.strs, id)
++    if !bi_str_charge(mut vm, units.len() * 6u64) { return .None }
++    let cps: Vec<u32> = Vec.with_capacity<u32>(units.len())
++    let i: u64 = 0u64
++    let round: u64 = 0u64
++    while i < units.len() {
++        let (cp, n) = uni_at(units, i)
++        uni_decompose(vm.uni, cp, compat, mut cps)
++        i += n
++        round += 1u64
++        if (round & 65535u64) == 0u64 {
++            if !vm_check_limits(mut vm, 0u64) { return .None }
++            if cps.len() > MAX_STRING_LEN {
++                vm_throw_range(mut vm, "Invalid string length")
++                return .None
++            }
++        }
++    }
++    uni_order(vm.uni, mut cps)
++    if compose { uni_compose(vm.uni, mut cps) }
++    let out: Vec<u16> = Vec.with_capacity<u16>(cps.len())
++    for cp in cps { bi_str_push_cp(mut out, cp) }
++    if bi_str_too_long(mut vm, out) { return .None }
++    .Some(bi_str_from_units(mut vm, out))
++}
++
++// Appends the upper case of cp when that is several letters.
++priv fn uni_push_upper(mut vm: Vm, cp: u32, mut out: Vec<u16>) -> bool {
++    let special: bool = cp == 0xdfu32 || cp == 0x149u32 || cp == 0x1f0u32 || cp == 0x390u32 || cp == 0x3b0u32 || cp == 0x587u32
++        || (cp >= 0x1e96u32 && cp <= 0x1e9au32) || (cp >= 0x1f50u32 && cp <= 0x1ffcu32) || (cp >= 0xfb00u32 && cp <= 0xfb17u32)
++    if !special { return false }
++    uni_load(mut vm.uni)
++    let at: u64 = (vm.uni.upper.get(cp) ?? UNI_NONE).to_u64()
++    if at == UNI_NONE.to_u64() { return false }
++    for k in 1u64..vm.uni.targets[at].to_u64() + 1u64 { bi_str_push_cp(mut out, vm.uni.targets[at + k]) }
++    true
++}
++
++// Whether a sigma at i ends a word: a letter comes before it and none after it.
++priv fn uni_final_sigma(mut vm: Vm, units: Vec<u16>, i: u64) -> bool {
++    uni_load(mut vm.uni)
++    let before: u8 = 2u8
++    let k: u64 = i
++    while k > 0u64 && before == 2u8 {
++        k -= 1u64
++        if k > 0u64 && uni_at(units, k - 1u64).1 == 2u64 { k -= 1u64 }
++        before = uni_letter(vm.uni, uni_at(units, k).0)
++    }
++    if before != 1u8 { return false }
++    let after: u8 = 2u8
++    k = i + 1u64
++    while k < units.len() && after == 2u8 {
++        let (cp, n) = uni_at(units, k)
++        after = uni_letter(vm.uni, cp)
++        k += n
++    }
++    after != 1u8
++}
++
++@inline
++priv fn uni_letter(u: UniTables, cp: u32) -> u8 { u.letters.get(cp) ?? 0u8 }
+diff --git a/src/vm/value.blood b/src/vm/value.blood
+index 85de7ed..27a985c 100644
+--- a/src/vm/value.blood
++++ b/src/vm/value.blood
+@@ -425,6 +425,18 @@ priv fn val_shortest_parts(raw: str) -> (Vec<u8>, i64) {
+     (digits, dpos.to_i64() + exp - lead.to_i64())
+ }
+ 
++/// The digits with the point n digits into them: only base 10 has a form with an exponent.
++priv fn val_radix_plain(digits: Vec<u8>, n: i64, neg: bool) -> str {
++    let out: str = if neg { "-" } else { "" }
++    if n <= 0i64 { out.push("0.") }
++    for _ in n..0i64 { out.push("0") }
++    for i in 0u64..std.num.max(digits.len(), std.num.max(n, 0i64).to_u64()) {
++        if n > 0i64 && i == n.to_u64() { out.push(".") }
++        out.push_byte(if i < digits.len() { val_digit_byte(digits[i]) & 127u8 } else { 48u8 })
++    }
++    out
++}
++
+ /// ECMA-262 Number::toString layout for digits (most significant first, no leading or
+ /// trailing zeros) with the point n digits into them. The 21 and -6 thresholds are the
+ /// same in every radix, so only the exponent digits are decimal.
+@@ -513,6 +525,12 @@ priv fn val_f64_to_radix(x: f64, radix: u32) -> str {
+     if x == 0.0 { return "0" }
+     let neg: bool = x < 0.0
+     let a: f64 = if neg { -x } else { x }
++    if a >= 9007199254740992.0 {
++        // Division would round here: the digits come from the whole number itself.
++        let bits: u64 = a.to_bits()
++        let whole: BigIntVal = big_from_u64((bits & 0x000f_ffff_ffff_ffffu64) | 0x0010_0000_0000_0000u64)
++        if big_shl_bits(whole, (bits >> 52u64) - 1075u64) is .Some(big) { return "${if neg { "-" } else { "" }}${big_to_str(big, r)}" }
++    }
+     let rf: f64 = r.to_f64()
+     let ip: f64 = a.floor()
+     let int_digits: Vec<u8> = []
+@@ -561,7 +579,7 @@ priv fn val_f64_to_radix(x: f64, radix: u32) -> str {
+     let keep: u64 = digits.len()
+     while keep > 1u64 && digits[keep - 1u64] == 0u8 { keep = keep - 1u64 }
+     if keep < digits.len() { digits.truncate(keep) }
+-    val_radix_layout(digits, n, neg)
++    val_radix_plain(digits, n, neg)
+ }
+ 
+ /// How many leading zero digits v starts with.
