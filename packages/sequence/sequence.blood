@@ -1,0 +1,46 @@
+namespace sequence
+
+const MAX_FRAMES: u64 = 4096
+const MAX_TIME: f64 = 1e13
+const MAX_PIXELS: u64 = 536_870_912
+
+/// The frames to draw. `directory` must not exist; its manifest is written last.
+pub struct Args { directory: str, times: Vec<f64>, width: u32, height: u32, clean: bool }
+
+pub fn render(s: store.Store, name: str, args: Args) -> val.Value needs { std.sys.Fs, gpu.Metal, real.Libm } fails { val.Fail } {
+    args.check()?
+    let w = s.load(name)?
+    let taken = try { std.sys.Fs.exists(args.directory)? } catch { e => fail store.io_fail(e) }
+    val.ensure(!taken, "choose a new directory")?
+    let renderer = gpu.Headless.new()?
+    defer gpu.Headless.close(move renderer)
+    try { std.sys.Fs.create_dir(args.directory)? } catch { e => fail store.io_fail(e) }
+    try { args.frames(move w, mut renderer)? } catch { e => fail e.within("incomplete sequence in ${args.directory}") }
+}
+
+priv fn Args.check(a: Args) fails { val.Fail } {
+    api.check_size(a.width, a.height)?
+    let n = a.times.len()
+    let sane = n >= 1 && n <= MAX_FRAMES
+    for t in a.times { sane = sane && t.abs() <= MAX_TIME }
+    val.ensure(sane, "expected 1..4096 finite times within ±1e13 seconds")?
+    val.ensure(a.width.to_u64() * a.height.to_u64() * n <= MAX_PIXELS, "sequence exceeds 512 megapixels")?
+}
+
+priv fn Args.frames(a: Args, move w: world.World, mut renderer: gpu.Headless) -> val.Value needs { std.sys.Fs, gpu.Metal, real.Libm } fails { val.Fail } {
+    let frames: Vec<val.Value> = []
+    for i in 0..a.times.len() {
+        w.time = a.times[i]
+        let (png, truncated) = api.render_frame(mut renderer, w, a.width, a.height, !a.clean)?
+        let file = "${if i < 10 { "000" } else if i < 100 { "00" } else if i < 1000 { "0" } else { "" }}$i.png"
+        a.write(file, png)?
+        frames.push(val.object([("time", val.num(w.time)), ("file", val.str(file)), ("truncated", .Bool(truncated))]))
+    }
+    let report = val.object([("revision", .Uint(w.revision)), ("width", .Uint(a.width.to_u64())), ("height", .Uint(a.height.to_u64())), ("frames", .List(move frames))])
+    a.write("manifest.json", report.pretty())?
+    report
+}
+
+priv fn Args.write(a: Args, name: str, bytes: [u8]) needs { std.sys.Fs } fails { val.Fail } {
+    try { store.write_synced(std.path.join(a.directory, name), bytes)? } catch { e => fail store.io_fail(e) }
+}
