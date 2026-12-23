@@ -1,0 +1,37 @@
+namespace real
+
+priv extern service Libm {
+    fn sin(x: f64) -> f64 = "sin";
+    fn cos(x: f64) -> f64 = "cos";
+    fn asin(x: f64) -> f64 = "asin";
+    fn atan2(y: f64, x: f64) -> f64 = "atan2";
+    fn hypot(x: f64, y: f64) -> f64 = "hypot";
+    fn cbrt(x: f64) -> f64 = "cbrt";
+    fn sin32(x: f32) -> f32 = "sinf";
+    fn cos32(x: f32) -> f32 = "cosf";
+    fn pow32(x: f32, y: f32) -> f32 = "powf";
+    fn exp32(x: f32) -> f32 = "expf";
+    fn atan2_32(y: f32, x: f32) -> f32 = "atan2f";
+    fn hypot32(x: f32, y: f32) -> f32 = "hypotf";
+}
+
+// Only an export may wire a foreign service without passing `needs` on to every caller.
+@export("holo_sin") pub fn sin(x: f64) -> f64 { provide { Libm } { Libm.sin(x) } }
+@export("holo_cos") pub fn cos(x: f64) -> f64 { provide { Libm } { Libm.cos(x) } }
+@export("holo_asin") pub fn asin(x: f64) -> f64 { provide { Libm } { Libm.asin(x) } }
+@export("holo_atan2") pub fn atan2(y: f64, x: f64) -> f64 { provide { Libm } { Libm.atan2(y, x) } }
+@export("holo_hypot") pub fn hypot(x: f64, y: f64) -> f64 { provide { Libm } { Libm.hypot(x, y) } }
+@export("holo_cbrt") pub fn cbrt(x: f64) -> f64 { provide { Libm } { Libm.cbrt(x) } }
+@export("holo_sin32") pub fn sin32(x: f32) -> f32 { provide { Libm } { Libm.sin32(x) } }
+@export("holo_cos32") pub fn cos32(x: f32) -> f32 { provide { Libm } { Libm.cos32(x) } }
+
+@export("holo_pow32") pub fn pow32(x: f32, y: f32) -> f32 { provide { Libm } { Libm.pow32(x, y) } }
+@export("holo_exp32") pub fn exp32(x: f32) -> f32 { provide { Libm } { Libm.exp32(x) } }
+@export("holo_atan2_32") pub fn atan2_32(y: f32, x: f32) -> f32 { provide { Libm } { Libm.atan2_32(y, x) } }
+@export("holo_hypot32") pub fn hypot32(x: f32, y: f32) -> f32 { provide { Libm } { Libm.hypot32(x, y) } }
+
+const PER_DEGREE: f64 = 3.14159265358979323846264338327950288 / 180.0
+const PER_RADIAN: f64 = 180.0 / 3.14159265358979323846264338327950288
+
+pub fn radians(degrees: f64) -> f64 { degrees * PER_DEGREE }
+pub fn degrees(radians: f64) -> f64 { radians * PER_RADIAN }

@@ -1,0 +1,125 @@
+/// Requests read as serde reads them: members in document order, with its messages. A positional
+/// list stands for the members in the order of `names`.
+///
+///     for i in 0..world.member_count(v, "Request")? {
+///         let (key, item) = (world.member_key(v, i, KEYS)?, world.member(v, i))
+///         ..
+///     }
+///     world.require(v, "Request", KEYS, REQUIRED, DEFAULTED)?
+namespace world
+
+pub fn member_count(v: val.Value, what: str) -> u64 fails { val.Fail } {
+    match v {
+        .Object(f) => f.len()
+        .List(items) => items.len()
+        _ => fail wrong_type(v, "struct $what")
+    }
+}
+
+/// The name of member `i`, refusing one that is not in `names`.
+pub fn member_key(v: val.Value, i: u64, names: [str]) -> str fails { val.Fail } {
+    match v {
+        .Object(f) => {
+            if !contains(names, f.keys[i]) { fail unknown_field(f.keys[i], names) }
+            f.keys[i].clone()
+        }
+        .List(items) => {
+            if i >= names.len() { fail too_long(items.len()) }
+            names[i].clone()
+        }
+        _ => ""
+    }
+}
+
+pub fn member(v: val.Value, i: u64) -> view val.Value {
+    match v { .Object(f) => f.items[i], .List(items) => items[i], _ => v }
+}
+
+/// Refuses an object without a required member, or a list that ends before a member without a default.
+pub fn require(v: val.Value, what: str, names: [str], required: [str], defaulted: [str]) fails { val.Fail } {
+    if v is .List(items) {
+        for i in items.len()..names.len() {
+            if !contains(defaulted, names[i]) { fail val.Fail { message: "invalid length $i, expected struct $what with ${names.len()} elements" } }
+        }
+        return
+    }
+    for key in required {
+        if !v.has(key) { fail val.Fail { message: "missing field `$key`" } }
+    }
+}
+
+priv fn too_long(n: u64) -> val.Fail { val.Fail { message: "invalid length $n, expected fewer elements in array" } }
+
+pub fn str_from(v: val.Value, expected: str = "a string") -> str fails { val.Fail } {
+    match v { .Str(s) => s.clone(), _ => fail wrong_type(v, expected) }
+}
+
+pub fn bool_from(v: val.Value) -> bool fails { val.Fail } {
+    match v { .Bool(b) => b, _ => fail wrong_type(v, "a boolean") }
+}
+
+pub fn f64_from(v: val.Value) -> f64 fails { val.Fail } {
+    match v.as_f64() { .Some(x) => x, .None => fail wrong_type(v, "f64") }
+}
+
+pub fn f32_from(v: val.Value) -> f32 fails { val.Fail } {
+    match v {
+        .Uint(n) => n.to_f32()
+        .Int(n) => n.to_f32()
+        _ => match v.as_f64() { .Some(x) => x.to_f32(), .None => fail wrong_type(v, "f32") }
+    }
+}
+
+/// A whole number up to `max`; `what` is its Rust type's name.
+pub fn count_from(v: val.Value, what: str = "usize", max: u64 = 18_446_744_073_709_551_615) -> u64 fails { val.Fail } {
+    match v {
+        .Uint(n) => {
+            if n > max { fail val.Fail { message: "invalid value: integer `$n`, expected $what" } }
+            n
+        }
+        .Int(n) => fail val.Fail { message: "invalid value: integer `$n`, expected $what" }
+        _ => fail wrong_type(v, what)
+    }
+}
+
+pub fn opt_str_from(v: val.Value, expected: str = "a string") -> Option<str> fails { val.Fail } {
+    if v.is_null() { .None } else { .Some(str_from(v, expected)?) }
+}
+
+pub fn opt_f64_from(v: val.Value) -> Option<f64> fails { val.Fail } { if v.is_null() { .None } else { .Some(f64_from(v)?) } }
+
+pub fn opt_f32_from(v: val.Value) -> Option<f32> fails { val.Fail } { if v.is_null() { .None } else { .Some(f32_from(v)?) } }
+
+pub fn opt_count_from(v: val.Value) -> Option<u64> fails { val.Fail } { if v.is_null() { .None } else { .Some(count_from(v)?) } }
+
+/// Exactly `n` numbers.
+pub fn f64s_from(v: val.Value, n: u64) -> Vec<f64> fails { val.Fail } {
+    match v {
+        .List(items) => {
+            let out: Vec<f64> = []
+            for i in 0..std.num.min(n, items.len()) { out.push(f64_from(items[i])?) }
+            check_length(items.len(), n)?
+            out
+        }
+        _ => fail wrong_type(v, "an array of length $n")
+    }
+}
+
+/// Exactly `n` numbers.
+pub fn f32s_from(v: val.Value, n: u64) -> Vec<f32> fails { val.Fail } {
+    match v {
+        .List(items) => {
+            let out: Vec<f32> = []
+            for i in 0..std.num.min(n, items.len()) { out.push(f32_from(items[i])?) }
+            check_length(items.len(), n)?
+            out
+        }
+        _ => fail wrong_type(v, "an array of length $n")
+    }
+}
+
+/// Checks a list's length once its first `n` items are known to decode.
+pub fn check_length(got: u64, n: u64) fails { val.Fail } {
+    if got < n { fail val.Fail { message: "invalid length $got, expected an array of length $n" } }
+    if got > n { fail too_long(got) }
+}
