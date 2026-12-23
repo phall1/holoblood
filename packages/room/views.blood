@@ -93,6 +93,7 @@ pub fn Room.unlink(mut r: Room) {
     r.transition = .None
     r.linked = false
     r.graph = world.World {}
+    r.graph_digest = Digest {}
     r.graph_projection = .None
     r.graph_active = false
     r.orbit = .None
@@ -117,6 +118,7 @@ pub fn Room.link(mut r: Room) needs { real.Libm, std.sys.Clock } fails { val.Fai
     r.graph_home = graph_camera(graph)
     graph.camera = r.graph_home
     r.graph = graph
+    r.graph_digest = Digest {}
     r.linked = true
 }
 
@@ -134,7 +136,7 @@ priv fn Room.show_atlas(mut r: Room, move atlas: world.World) {
     next.selected = known(next, std.mem.replace(mut r.world.selected, .None))
     r.home = next.camera
     r.kinds = kinds(next)
-    r.world = next
+    r.set_world(move next)
 }
 
 /// Copies what both panes share from the atlas to the graph.
@@ -177,7 +179,7 @@ priv fn Room.show_projection(mut r: Room, move projected: world.World) {
     r.cell = .None
     constrain_camera(mut next)
     r.page = 0
-    r.world = next
+    r.set_world(move next)
     r.check_filter()
 }
 

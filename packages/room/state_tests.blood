@@ -180,7 +180,9 @@ test "a dense overview keeps the selection, the neighbors and the budget" {
         }
         w.entities.extend(move ids, move items)
         w.selected = .Some("n12000")
-        let shown = overview(w, 1000, 1220, 2.0)
+        let d = Digest {}
+        d.follow(w)
+        let shown = gather(w, mut d, choose(w, d, Bins.new(w.camera, 1000, 1220, 2.0)))
         assert shown.entities.has("n12000") && shown.entities.has("n10007")
         assert shown.entities.len() > 10 && shown.entities.len() < MAX_MARKERS
         assert w.entities.len() == 4000

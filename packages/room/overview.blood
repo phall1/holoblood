@@ -17,26 +17,31 @@ pub struct Projection {
 }
 
 pub fn Projection.build(w: world.World, width: u32, height: u32, scale: f32) -> Projection needs { real.Libm } {
+    let d = Digest {}
+    Projection.follow(w, mut d, width, height, scale)
+}
+
+/// `build`, reading only what changed since `d` last saw `w`.
+fn Projection.follow(w: world.World, mut d: Digest, width: u32, height: u32, scale: f32) -> Projection needs { real.Libm } {
+    d.follow(w)
     let sampled = w.entities.len() > MAX_MARKERS && w.view != "field"
-    let s = if sampled { sparse_scene(w, width, height, scale) } else { scene.build(w, width, height) }
+    let s = if sampled { sparse_scene(w, mut d, width, height, scale) } else { scene.build(w, width, height) }
     s.points.retain { p => p.id != BACKDROP }
     Projection { scene: move s, sampled, width, height, scale }
 }
 
-priv fn sparse_scene(w: world.World, width: u32, height: u32, scale: f32) -> scene.Scene needs { real.Libm } {
-    if w.is_animated() {
-        let at = w.sample()
-        return scene.build(overview(at, width, height, scale), width, height)
-    }
-    scene.build(overview(w, width, height, scale), width, height)
+priv fn sparse_scene(w: world.World, mut d: Digest, width: u32, height: u32, scale: f32) -> scene.Scene needs { real.Libm } {
+    if !d.animated { return overview(w, mut d, width, height, scale) }
+    let (at, still) = (w.sample(), Digest {})
+    still.follow(at)
+    overview(at, mut still, width, height, scale)
 }
 
 /// The camera's basis, for binning only. `scene` still projects, clips, places and hides.
-@derive(Copy)
-struct Bins { eye: math.Vec3, forward: math.Vec3, right: math.Vec3, up: math.Vec3, half: math.Vec2, step: f32 }
-
-@derive(Copy, Eq, Hash)
-struct Tile { x: i32, y: i32 }
+struct Bins {
+    eye: math.Vec3, forward: math.Vec3, right: math.Vec3, up: math.Vec3, half: math.Vec2, step: f32
+    columns: u64, rows: u64
+}
 
 /// The unit vector from the target to the camera.
 priv fn outward(c: world.Camera) -> math.Vec3 needs { real.Libm } {
@@ -45,25 +50,29 @@ priv fn outward(c: world.Camera) -> math.Vec3 needs { real.Libm } {
     math.Vec3.new(s * q, p, k * q)
 }
 
-priv fn Bins.new(c: world.Camera, width: u32, height: u32, scale: f32) -> Bins needs { real.Libm } {
+priv fn eye(c: world.Camera) -> math.Vec3 needs { real.Libm } { scene.vec3(c.target).add(outward(c).scale(c.distance)) }
+
+fn Bins.new(c: world.Camera, width: u32, height: u32, scale: f32) -> Bins needs { real.Libm } {
     let (s, k) = real.sin_cos32(c.yaw)
     let forward = outward(c).neg()
     let right = math.Vec3.new(k, 0.0, -s)
     let half = math.Vec2.new(width.to_f32() * 0.5, height.to_f32() * 0.5)
+    let step = (half.x * half.y * 4.0 / MAX_MARKERS.to_f32()).sqrt().max(13.0 * scale)
     Bins {
-        eye: scene.vec3(c.target).sub(forward.scale(c.distance)), forward, right, up: right.cross(forward), half
-        step: (half.x * half.y * 4.0 / MAX_MARKERS.to_f32()).sqrt().max(13.0 * scale)
+        eye: eye(c), forward, right, up: right.cross(forward), half, step
+        columns: (half.x * 2.0 / step).to_u64() + 1, rows: (half.y * 2.0 / step).to_u64() + 1
     }
 }
 
-priv fn Bins.tile(b: Bins, point: math.Vec3) -> Option<Tile> {
+/// Which tile a point falls in, counted along the rows; none off screen.
+priv fn Bins.tile(b: Bins, point: math.Vec3) -> Option<u64> {
     let v = point.sub(b.eye)
     let depth = v.dot(b.forward)
     if depth < 0.001 { return .None }
     let zoom = b.half.x.min(b.half.y) * 2.45 / depth
     let (x, y) = (v.dot(b.right) * zoom, v.dot(b.up) * zoom)
     if x.abs() > b.half.x || y.abs() > b.half.y { return .None }
-    .Some(Tile { x: ((x + b.half.x) / b.step).floor().to_i32(), y: ((y + b.half.y) / b.step).floor().to_i32() })
+    .Some(((y + b.half.y) / b.step).to_u64() * b.columns + ((x + b.half.x) / b.step).to_u64())
 }
 
 /// Where an entity sits in this view: graph coordinates in the graph, else its observed position.
@@ -102,14 +111,33 @@ pub fn unit_globe(w: world.World) -> bool {
 /// Whether the camera orbits a unit Earth, so zoom and drag work in altitude.
 pub fn globe_camera(w: world.World) -> bool { w.shows_density() || needs_backdrop(w) || unit_globe(w) }
 
-priv fn overview(w: world.World, width: u32, height: u32, scale: f32) -> world.World needs { real.Libm } {
-    let out = world.World {
-        style: w.style, time: w.time, speed: w.speed, view: w.view.clone(), camera: w.camera, selected: w.selected.clone()
-        density: if w.shows_density() { w.density.clone() } else { .None }
+/// The scene of the records that win a place. Their copies come from the digest and go back to it.
+priv fn overview(w: world.World, mut d: Digest, width: u32, height: u32, scale: f32) -> scene.Scene needs { real.Libm } {
+    let shown = choose(w, d, Bins.new(w.camera, width, height, scale))
+    let out = gather(w, mut d, shown)
+    let s = scene.build(out, width, height)
+    d.density = std.mem.replace(mut out.density, .None)
+    if d.backdrop { let _ = out.entities.remove(BACKDROP) }
+    let k: u64 = 0
+    for e in move out.entities.items {
+        d.pool[shown[k]] = .Some(move e)
+        k += 1
     }
-    let globe = needs_backdrop(w)
-    if globe { out.entities.put(BACKDROP, world.Entity { kind: "globe" }) }
-    populate(w, mut out, Bins.new(w.camera, width, height, scale), globe)
+    s
+}
+
+/// A world of the `shown` records alone, with a bounded number of links.
+priv fn gather(w: world.World, mut d: Digest, shown: Vec<u64>) -> world.World {
+    let out = world.World { style: w.style, time: w.time, speed: w.speed, view: w.view.clone(), camera: w.camera, selected: w.selected.clone() }
+    if w.shows_density() {
+        if d.density.is_none() { d.density = w.density.clone() }
+        out.density = std.mem.replace(mut d.density, .None)
+    }
+    for i in shown {
+        out.entities.ids.push(w.entities.ids[i].clone())
+        out.entities.items.push(d.lend(w, i))
+    }
+    if d.backdrop { out.entities.put(BACKDROP, world.Entity { kind: "globe" }) }
     trim_edges(mut out)
     out
 }
@@ -117,48 +145,37 @@ priv fn overview(w: world.World, width: u32, height: u32, scale: f32) -> world.W
 /// The best entity of a tile so far. Direct neighbors of the selection win, then tracks, then
 /// connected nodes; ID order breaks ties, so markers stay put while playback advances.
 @derive(Copy)
-struct Best { rank: u32, at: u64 }
+struct Best { rank: u32 = 0, at: u64 = NOBODY }
 
-priv fn rank_of(w: world.World, id: str, e: world.Entity, outgoing: std.Set<str>) -> u32 {
-    let neighbor = outgoing.contains(id) || (match w.selected { .Some(key) => holds(e.links, key), .None => false })
-    (if neighbor { 4u32 } else { 0 }) + (if e.kind == "track" { 2u32 } else { 0 }) + (if e.links.is_empty() { 0u32 } else { 1 })
-}
+const NOBODY: u64 = 18_446_744_073_709_551_615
 
 priv fn is_selected(w: world.World, id: str) -> bool { match w.selected { .Some(key) => key == id, .None => false } }
 
-priv fn outgoing_links(w: world.World) -> std.Set<str> {
-    let out: std.Set<str> = []
-    let .Some(id) = w.selected else { return out }
-    if w.entities.get(id) is .Some(e) { for target in e.links { out.insert(target.clone()) } }
-    out
-}
-
-priv fn populate(w: world.World, mut out: world.World, bins: Bins, globe: bool) needs { real.Libm } {
-    let tiles: std.Map<Tile, Best> = Map.new()
-    let outgoing = outgoing_links(w)
+/// The indexes of the records to show, in ID order.
+priv fn choose(w: world.World, d: Digest, bins: Bins) -> Vec<u64> {
+    let tiles: Vec<Best> = Vec.filled(bins.columns * bins.rows, Best {})
+    let chosen: u64 = match w.selected { .Some(id) => w.entities.find(id) ?? NOBODY, .None => NOBODY }
+    let hides = d.backdrop && bins.eye.length_sq() > 1.0
     let keep: Vec<u64> = []
-    for i in 0..w.entities.len() {
-        let id = w.entities.ids[i]
-        let e = w.entities.items[i]
-        if !(e.kind == "node" || e.kind == "track") || is_selected(w, id) {
+    for i in 0..d.marks.len() {
+        let m = d.marks[i]
+        if m.part is .Always || i == chosen {
             keep.push(i)
             continue
         }
-        let .Some(point) = visible_anchor(w, e, globe) else { continue }
+        let point = match m.part {
+            .Still => m.at
+            .Moving => match anchor(w, w.entities.items[i]) { .Some(p) => p, .None => continue }
+            _ => continue
+        }
+        if hides && m.geo && bins.eye.dot(point) < HORIZON { continue }
         let .Some(tile) = bins.tile(point) else { continue }
-        let rank = rank_of(w, id, e, outgoing)
-        let better = match tiles.get_view(tile) { .Some(best) => rank > best.rank, .None => true }
-        if better { tiles.insert(tile, Best { rank, at: i }) }
+        let rank = m.rank + (if d.kin[i] { 4u32 } else { 0 })
+        if tiles[tile].at == NOBODY || rank > tiles[tile].rank { tiles[tile] = Best { rank, at: i } }
     }
-    tiles.for_each { _, best => keep.push(best.at) }
-    keep.sort()
-    let ids: Vec<str> = Vec.with_capacity(keep.len())
-    let items: Vec<world.Entity> = Vec.with_capacity(keep.len())
-    for i in keep {
-        ids.push(w.entities.ids[i].clone())
-        items.push(w.entities.items[i].clone())
-    }
-    out.entities.extend(move ids, move items)
+    for best in tiles { if best.at != NOBODY { keep.push(best.at) } }
+    keep.sort_unstable()
+    keep
 }
 
 priv fn is_missing(e: world.Entity) -> bool {
@@ -166,33 +183,30 @@ priv fn is_missing(e: world.Entity) -> bool {
     match e.data.get("properties") { .Some(p) => p.is_true("missing"), .None => false }
 }
 
-priv fn visible_anchor(w: world.World, e: world.Entity, globe: bool) -> Option<math.Vec3> needs { real.Libm } {
-    if e.hidden || is_missing(e) { return .None }
-    let .Some(point) = anchor(w, e) else { return .None }
-    if globe && e.data.is_true("geo") && behind_earth(w.camera, point) { return .None }
-    .Some(point)
-}
+/// How far along the eye a point of the unit Earth must be to be seen.
+const HORIZON: f32 = 1.0 - 4.0 * 1.1920929e-7
 
 pub fn behind_earth(c: world.Camera, point: math.Vec3) -> bool needs { real.Libm } {
-    let eye = scene.vec3(c.target).add(outward(c).scale(c.distance))
-    eye.length_sq() > 1.0 && eye.dot(point) < 1.0 - 4.0 * 1.1920929e-7
+    let from = eye(c)
+    from.length_sq() > 1.0 && from.dot(point) < HORIZON
 }
 
 /// Drops links to entities that are not shown, and keeps the selection's links first.
 priv fn trim_edges(mut w: world.World) {
-    let shown: std.Set<str> = []
-    for id in w.entities.ids { shown.insert(id.clone()) }
     let left = MAX_LINKS
     let first = match w.selected { .Some(id) => w.entities.find(id), .None => Option<u64>.None }
-    if first is .Some(i) { keep_links(mut w.entities.items[i].links, shown, mut left) }
+    if first is .Some(i) { keep_links(mut w.entities, i, mut left) }
     for i in 0..w.entities.items.len() {
         if first is .Some(k) { if k == i { continue } }
-        keep_links(mut w.entities.items[i].links, shown, mut left)
+        keep_links(mut w.entities, i, mut left)
     }
 }
 
-priv fn keep_links(mut links: Vec<str>, shown: std.Set<str>, mut left: u64) {
-    links.retain { id => shown.contains(id) }
+priv fn keep_links(mut entities: world.Entities, i: u64, mut left: u64) {
+    if entities.items[i].links.is_empty() { return }
+    let links = std.mem.replace(mut entities.items[i].links, [])
+    links.retain { id => entities.has(id) }
     if links.len() > left { links.truncate(left) }
     left -= links.len()
+    entities.items[i].links = links
 }

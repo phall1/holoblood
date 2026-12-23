@@ -214,3 +214,39 @@ test "the viewer receives a commit from disk" {
         std.sync.Channel.release(move updates)
     }
 }
+
+priv fn same_scene(a: scene.Scene, b: scene.Scene) -> bool {
+    if a.vertices.len() != b.vertices.len() || a.points.len() != b.points.len() || a.labels.len() != b.labels.len() { return false }
+    for i in 0..a.vertices.len() { if a.vertices[i].pos != b.vertices[i].pos { return false } }
+    for i in 0..a.points.len() { if a.points[i].id != b.points[i].id { return false } }
+    true
+}
+
+priv fn as_fresh(p: Option<Projection>, w: world.World) -> bool needs { real.Libm } {
+    match p { .Some(x) => same_scene(x.scene, Projection.build(w, x.width, x.height, 2.0).scene), .None => false }
+}
+
+test "a dense overview that remembers draws what a fresh one does" {
+    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs } {
+        let w = seas()?
+        w.revision = 3
+        let r = Room.new("sea", move w)
+        r.link()?
+        for step in 0..12u64 {
+            r.world.time += 240.0
+            r.world.camera.yaw += 0.3
+            r.graph.camera.yaw += 0.2
+            if step == 4 { r.set_selection(.Some(r.world.entities.ids[step * 500].clone())) }
+            if step == 8 { r.set_selection(.None) }
+            // A commit replaces records without moving the camera.
+            if step == 6 {
+                let next = r.world.clone()
+                next.revision = 4
+                for i in 0..3000u64 { next.entities.items[i].hidden = true }
+                r.merge(move next)
+            }
+            let _ = r.face(1280.0, 800.0, 2.0)
+            assert as_fresh(r.projection, r.world) && as_fresh(r.graph_projection, r.graph)
+        }
+    }
+}
