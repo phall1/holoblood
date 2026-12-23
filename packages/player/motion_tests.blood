@@ -1,0 +1,79 @@
+/// Keyframe sampling: the cases HoloRune's `motion` pins, then a check against a plain scan.
+namespace player
+
+priv fn motion(keys: str) -> Motion fails { Stop } {
+    let r = Reader { src: keys }
+    r.motion()?
+}
+
+test "sparse keys hold, step and switch at exact times" {
+    let m = motion("[{\"time\":-1,\"size\":2,\"color\":\"#FF0000\",\"ease\":\"step\"},{\"time\":0,\"position\":[0,0,0],\"ease\":\"in\"},{\"time\":1,\"size\":9,\"color\":\"#0000ff\"},{\"time\":2,\"position\":[4,8,12]}]")?
+    let cases: [(f64, f64); 4] = [(3.0, 4.0), (-2.0, 0.0), (1.0, 1.0), (0.0, 0.0)]
+    for (time, x) in cases {
+        assert (m.position.sample(time) ?? Xyz {}) == Xyz { x, y: 2.0 * x, z: 3.0 * x }
+        let color = if time < 1.0 { Rgb { r: 255, g: 0, b: 0 } } else { Rgb { r: 0, g: 0, b: 255 } }
+        assert Rgb.nearest(m.color.sample(time) ?? Xyz {}) == color
+    }
+}
+
+test "the departing key sets the ease" {
+    let cases: [(str, f64); 5] = [("linear", 16.0), ("smooth", 10.0), ("in", 4.0), ("out", 28.0), ("step", 0.0)]
+    for (ease, yaw) in cases {
+        let keys = "[{\"time\":0,\"yaw\":0,\"ease\":\"$ease\"},{\"time\":4,\"yaw\":64}]"
+        let r = Reader { src: keys }
+        assert Camera {}.follow(r.shot()?, 1.0).yaw == yaw
+    }
+}
+
+test "a track leaves what it never keys alone" {
+    let m = motion("[{\"time\":0,\"size\":7}]")?
+    assert m.position.sample(9.0) is .None && m.color.sample(9.0) is .None && m.morph.around(9.0) is .None
+}
+
+test "colours mix per channel and round to nearest" {
+    let m = motion("[{\"time\":0,\"color\":\"#000a64\"},{\"time\":2,\"color\":\"#ff0b00\"}]")?
+    assert Rgb.nearest(m.color.sample(1.0) ?? Xyz {}) == Rgb { r: 0x80, g: 0x0b, b: 0x32 }
+}
+
+test "a morph mixes every vertex" {
+    let m = motion("[{\"time\":0,\"points\":[[0,0,0],[2,4,6]]},{\"time\":2,\"points\":[[2,2,2],[4,8,2]]}]")?
+    let s = m.morph.around(1.0) ?? Segment { from: 9, to: 9 }
+    let mixed: Vec<simd<f32, 4>> = []
+    blend(mut mixed, m.shapes[s.from], m.shapes[s.to], s.t)
+    assert std.simd.f32x4.to_array(mixed[0]) == [1.0, 1.0, 1.0, 0.0]
+    assert std.simd.f32x4.to_array(mixed[1]) == [3.0, 6.0, 4.0, 0.0]
+}
+
+/// The value at `time` by walking every key, with no search and no shared code but the easing.
+priv fn scan(k: Track, time: f64) -> Option<f64> {
+    let held: Option<f64> = .None
+    for i in 0..k.values.len() {
+        let x = k.values[i].x
+        if k.beats.times[i] > time {
+            let .Some(from) = held else { return .Some(x) }
+            let start = k.beats.times[i - 1]
+            let t = k.beats.eases[i - 1].at((time - start) / (k.beats.times[i] - start))
+            return .Some(from * (1.0 - t) + x * t)
+        }
+        held = .Some(x)
+    }
+    held
+}
+
+test "sampling agrees with a plain scan on any sparse track" {
+    let eases: [Ease; 5] = [.Linear, .Smooth, .In, .Out, .Step]
+    let dice = Dice { state: 1 }
+    for _ in 0..2000 {
+        let time: f64 = 0.0
+        let track = Track {}
+        for _ in 0..dice.roll(1, 12) {
+            time += dice.roll(1, 40).to_f64() / 8.0
+            let ease = eases[dice.roll(0, 4)]
+            let value: Option<Xyz> = if dice.roll(0, 1) == 1 { .Some(Xyz { x: dice.roll(0, 100).to_f64() }) } else { .None }
+            track.push(time, ease, value)
+        }
+        let at = dice.roll(0, (time * 16.0).to_u64() + 8).to_f64() / 16.0
+        let got: Option<f64> = if track.sample(at) is .Some(v) { .Some(v.x) } else { .None }
+        assert got == scan(track, at)
+    }
+}

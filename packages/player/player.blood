@@ -1,0 +1,149 @@
+/// An open world: its clock, its camera, and the frame they make together.
+namespace player
+
+/// The stretch of time the slider covers.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: f64, pub end: f64 }
+
+/// The viewer's turns and zoom, kept apart from the file's camera so they last while it moves.
+@derive(Copy, Eq)
+priv struct Nudge { yaw: f64 = 0.0, pitch: f64 = 0.0, zoom: f64 = 1.0 }
+
+priv const STILL: Nudge = Nudge {}
+
+pub struct Player {
+    /// In file order.
+    pub entities: Vec<Entity>
+    pub style: Style
+    pub span: Span
+    pub time: f64
+    pub playing: bool
+    pub canvas: Canvas = Canvas {}
+    /// Whether the file asks for something this player leaves out.
+    pub partial: bool
+    /// The file's own camera, and what the viewer has done to it since.
+    priv home: Camera
+    priv nudge: Nudge = Nudge {}
+    /// World seconds per second while playing; never zero.
+    priv speed: f64
+}
+
+// The lesser and the greater, the second of two equals, as the browser build of the Rust player has it.
+priv fn lesser(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn greater(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+priv fn held(x: f64, least: f64, most: f64) -> f64 { if x < least { least } else if x > most { most } else { x } }
+
+/// From the first key to the last. Every value holds outside its keys, so a file's own time only
+/// adds a lead-in or a tail: kept, unless it is longer than the motion itself. Then it is a plain
+/// default beside real timestamps, and would leave the slider all but empty.
+priv fn Span.of(entities: [Entity], time: f64) -> Span {
+    let keys = Span { start: std.f64.INFINITY, end: -std.f64.INFINITY }
+    for e in entities {
+        let .Some(data) = e.data else { continue }
+        if data.motion is .Some(m) { keys = keys.cover(m.clock) }
+        if data.shot is .Some(s) { keys = keys.cover(s.clock) }
+    }
+    if keys.start > keys.end { return Span { start: time, end: time } }
+    let whole = Span { start: lesser(keys.start, time), end: greater(keys.end, time) }
+    if whole.end - whole.start > 2.0 * (keys.end - keys.start) { keys } else { whole }
+}
+
+priv fn Span.cover(s: Span, c: Clock) -> Span { Span { start: lesser(s.start, c.first), end: greater(s.end, c.last) } }
+priv fn Span.clamp(s: Span, time: f64) -> f64 { lesser(greater(time, s.start), s.end) }
+
+pub fn Player.open(src: [u8]) -> Player fails { Unplayable } {
+    let world = World.read(src)?
+    let partial = world.is_partial()
+    let World { entities, style, camera, time, speed, .. } = move world
+    for e in mut entities { e.prepare() }
+    let span = Span.of(entities, time)
+    Player {
+        entities: move entities
+        style
+        span
+        time: span.clamp(time)
+        playing: speed != 0.0 && span.end > span.start
+        partial
+        home: camera
+        speed: if speed == 0.0 { 1.0 } else { speed }
+    }
+}
+
+/// Works out once what a shape at rest looks like: its normals, and where its label goes.
+priv fn Entity.prepare(mut e: Entity) {
+    if !e.is_mesh() || !e.shown() { return }
+    let .Some(data) = std.mem.take(mut e.data) else { return }
+    if !data.morphs() {
+        face_out(mut data.points)
+        if !e.label.is_empty() { data.crown = crown(data.points) }
+    }
+    e.data = .Some(move data)
+}
+
+priv fn Data.morphs(d: Data) -> bool { d.motion is .Some(m) && !m.shapes.is_empty() }
+
+/// Moves the clock by `seconds` of the viewer's time and stops it at either end.
+pub fn Player.advance(mut p: Player, seconds: f64) {
+    if !p.playing { return }
+    p.time = p.span.clamp(p.time + seconds * p.speed)
+    p.playing = p.time != p.finish()
+}
+
+/// Pauses at `time`, or at the nearest end.
+pub fn Player.seek(mut p: Player, time: f64) {
+    p.time = p.span.clamp(time)
+    p.playing = false
+}
+
+/// Pauses, or plays on; from the end it plays again from the other end.
+pub fn Player.toggle(mut p: Player) {
+    let still = p.span.start == p.span.end
+    if !p.playing && !still && p.time == p.finish() {
+        p.time = if p.speed > 0.0 { p.span.start } else { p.span.end }
+    }
+    p.playing = !p.playing && !still
+}
+
+priv fn Player.finish(p: Player) -> f64 { if p.speed > 0.0 { p.span.end } else { p.span.start } }
+
+/// Turns the camera by a drag in CSS pixels.
+pub fn Player.orbit(mut p: Player, dx: f64, dy: f64) {
+    let pitch = p.directed().pitch
+    p.nudge.yaw -= dx * 0.008
+    p.nudge.pitch = held(pitch + p.nudge.pitch + dy * 0.008, -1.54, 1.54) - pitch
+}
+
+/// Multiplies the camera distance by `e^amount`.
+pub fn Player.zoom(mut p: Player, amount: f64) {
+    let distance = p.directed().distance
+    p.nudge.zoom = held(distance * p.nudge.zoom * engine.soft.exp(amount), 0.01, 1e7) / distance
+}
+
+pub fn Player.reset(mut p: Player) { p.nudge = Nudge {} }
+
+/// The file's camera now. A directing panel overrides what it has keys for, hidden or not.
+priv fn Player.directed(p: Player) -> Camera {
+    for e in p.entities {
+        if e.data is .Some(d) && d.shot is .Some(shot) { return p.home.follow(shot, p.time) }
+    }
+    p.home
+}
+
+/// The camera now, as the viewer has turned it.
+pub fn Player.camera_now(p: Player) -> Camera {
+    let file = p.directed()
+    if p.nudge == STILL { return file }
+    // The nearly vertical limit is for a viewer's turn: a file may look straight down.
+    let turned = held(file.pitch + p.nudge.pitch, -1.54, 1.54)
+    Camera {
+        yaw: file.yaw + p.nudge.yaw
+        pitch: if p.nudge.pitch == 0.0 { file.pitch } else { turned }
+        distance: held(file.distance * p.nudge.zoom, 0.01, 1e7)
+        target: file.target
+    }
+}
+
+pub fn Player.draw(mut p: Player, view: Viewport) {
+    let lens = Lens.new(p.camera_now(), view)
+    p.canvas.draw(p.entities, p.style.ink, lens, p.time)
+}

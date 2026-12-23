@@ -1,0 +1,131 @@
+/// What JavaScript calls. A world is a checked handle; every buffer belongs to the caller.
+namespace player
+
+/// The frame just drawn. `player.js` reads it by offset.
+@repr(C)
+@derive(Copy)
+pub struct Frame {
+    time: f64
+    vertices: u32
+    opaque: u32
+    labels: u32
+    playing: u32
+}
+
+/// What stays the same for as long as a world is open.
+@repr(C)
+@derive(Copy)
+pub struct Info {
+    start: f64
+    end: f64
+    background: [f32; 3]
+    entities: u32
+    /// 1 when the file asks for links, glow, motion or a selection, which this player leaves out.
+    partial: u32
+}
+
+/// The module's own allocator, under the names `player.js` knows.
+priv extern service Heap {
+    fn take(size: std.ffi.CSize, align: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> = "blood_alloc";
+    fn give(at: Option<std.ffi.MutPtr<u8>>, size: std.ffi.CSize) = "blood_free";
+}
+
+@export("holo_alloc")
+pub fn holo_alloc(size: std.ffi.CSize, align: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> {
+    provide { Heap } { Heap.take(size, align) }
+}
+
+@export("holo_free")
+pub fn holo_free(at: Option<std.ffi.MutPtr<u8>>, size: std.ffi.CSize) { provide { Heap } { Heap.give(at, size) } }
+
+/// Opens a file. `0` means it can't be played, and `why` then holds the reason, ended by a NUL.
+@export("holo_open")
+pub fn holo_open(src: [u8], mut why: [u8]) -> u64 {
+    try { std.hot.box_new<Player>(Player.open(src)?) } catch {
+        Unplayable { why: reason } => {
+            copy_text(reason, mut why)
+            0
+        }
+    }
+}
+
+@export("holo_info")
+pub fn holo_info(world: u64, mut out: [Info]) {
+    out[0] = std.hot.with_box<Player, Info>(world) { p =>
+        let c = p.style.background
+        Info {
+            start: p.span.start
+            end: p.span.end
+            background: [p.canvas.light[c.r.to_u64()], p.canvas.light[c.g.to_u64()], p.canvas.light[c.b.to_u64()]]
+            entities: p.entities.len().to_u32()
+            partial: if p.partial { 1 } else { 0 }
+        }
+    }
+}
+
+/// Writes the label of entity `slot`, ended by a NUL.
+@export("holo_label")
+pub fn holo_label(world: u64, slot: u32, mut out: [u8]) {
+    let p = std.hot.box_take<Player>(world)
+    defer { std.hot.box_put<Player>(world, move p) }
+    copy_text(p.entities[slot.to_u64()].label, mut out)
+}
+
+@export("holo_advance")
+pub fn holo_advance(world: u64, seconds: f64) { std.hot.with_box_mut<Player, ()>(world) { p => p.advance(seconds) } }
+
+@export("holo_seek")
+pub fn holo_seek(world: u64, time: f64) { std.hot.with_box_mut<Player, ()>(world) { p => p.seek(time) } }
+
+@export("holo_toggle")
+pub fn holo_toggle(world: u64) { std.hot.with_box_mut<Player, ()>(world) { p => p.toggle() } }
+
+@export("holo_orbit")
+pub fn holo_orbit(world: u64, dx: f64, dy: f64) { std.hot.with_box_mut<Player, ()>(world) { p => p.orbit(dx, dy) } }
+
+@export("holo_zoom")
+pub fn holo_zoom(world: u64, amount: f64) { std.hot.with_box_mut<Player, ()>(world) { p => p.zoom(amount) } }
+
+@export("holo_reset")
+pub fn holo_reset(world: u64) { std.hot.with_box_mut<Player, ()>(world) { p => p.reset() } }
+
+/// Draws the world as it is now, for a viewport in CSS pixels.
+@export("holo_draw")
+pub fn holo_draw(world: u64, width: f32, height: f32, mut out: [Frame]) {
+    out[0] = std.hot.with_box_mut<Player, Frame>(world) { p =>
+        p.draw(Viewport { width, height })
+        Frame {
+            time: p.time
+            vertices: p.canvas.vertices.len().to_u32()
+            opaque: p.canvas.opaque.to_u32()
+            labels: p.canvas.labels.len().to_u32()
+            playing: if p.playing { 1 } else { 0 }
+        }
+    }
+}
+
+@export("holo_vertices")
+pub fn holo_vertices(world: u64, mut out: [Vertex]) {
+    let p = std.hot.box_take<Player>(world)
+    defer { std.hot.box_put<Player>(world, move p) }
+    let _ = std.slice.copy_from(mut out[..], p.canvas.vertices)
+}
+
+@export("holo_labels")
+pub fn holo_labels(world: u64, mut out: [Placed]) {
+    let p = std.hot.box_take<Player>(world)
+    defer { std.hot.box_put<Player>(world, move p) }
+    let _ = std.slice.copy_from(mut out[..], p.canvas.labels)
+}
+
+/// Copies as many whole characters of `text` as fit before a final NUL.
+priv fn copy_text(text: str, mut out: [u8]) {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    if n > out.len() - 1 {
+        n = out.len() - 1
+        while n > 0 && bytes[n] & 0xc0 == 0x80 { n -= 1 }
+    }
+    let _ = std.slice.copy_from(mut out[0..n], bytes[0..n])
+    out[n] = 0
+}

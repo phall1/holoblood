@@ -1,0 +1,41 @@
+/// Every number is the nearest double, whichever way it is found.
+namespace player
+
+priv fn parsed(text: str) -> f64 {
+    let r = Reader { src: text }
+    try { r.f64()? } catch { Stop {} => if r.bad.expected == "a number within range" { std.f64.INFINITY } else { std.f64.NAN } }
+}
+
+/// The numbers that come out wrong, which should be none.
+priv fn wrong(texts: [str]) -> str {
+    let out = ""
+    for text in texts {
+        if parsed(text).to_bits() != (std.num.parse_f64(text) ?? std.f64.NAN).to_bits() { out = "$out $text" }
+    }
+    out
+}
+
+test "awkward numbers round to the nearest double" {
+    assert wrong([
+        "0", "1", "-1.5", "0.1", "1e22", "1e23", "9007199254740993", "9007199254740992.5", "9007199254740993.0000000001",
+        "0.500000000000000166533453693773481063544750213623046875", "2.2250738585072011e-308", "4.9e-324", "2.5e-324",
+        "2.4703282292062327e-324", "2.4703282292062328e-324", "1e-400", "1.7976931348623157e308", "1.7976931348623159e308",
+        "123456789012345678901234567890e-20", "8.41e21", "7.2057594037927933e16", "0.000000000000000000000000000000000012345678901234567",
+        "18014398509481984.5", "36028797018963970.00000000000000000000000000001", "1448997445238699", "6.02214076e23",
+    ]) == ""
+}
+
+test "random numbers round to the nearest double" {
+    let dice = Dice { state: 9 }
+    for _ in 0..40_000 {
+        let text = std.bytes.Bytes.new()
+        text.push_u64(dice.roll(0, 9))
+        text.push_str(".")
+        for _ in 0..dice.roll(1, if dice.roll(0, 9) == 0 { 60 } else { 18 }) { text.push_u64(dice.roll(0, 9)) }
+        if dice.roll(0, 2) == 0 {
+            text.push_str(if dice.roll(0, 1) == 0 { "e-" } else { "e" })
+            text.push_u64(dice.roll(0, if dice.roll(0, 1) == 0 { 25 } else { 330 }))
+        }
+        assert wrong([text.to_str()?]) == ""
+    }
+}
