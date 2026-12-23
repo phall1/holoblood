@@ -1,0 +1,24 @@
+/// Real pictures from an offscreen window.
+namespace room
+
+test "a capture is the whole window at two pixels a point, and never replaces a file" {
+    provide { std.sys.Host, gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } {
+        let dir = std.test.TempDir.with_prefix("holo-room")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let w = hub_world([0.0, 0.0, 0.0], "null")?
+        w.entities.items[0].label = "Central hub"
+        w.selected = .Some("hub")
+        store.Store.new(dir.path()).create("default", w)?
+        let path = std.path.join(dir.path(), "room.png")
+        capture(dir.path(), "default", path)?
+        let png = std.sys.Fs.read(path)?
+        let head: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+        for i in 0..8 { assert png[i] == head[i] }
+        // Width 2560 and height 1600, big end first.
+        assert png[18] == 10 && png[19] == 0 && png[22] == 6 && png[23] == 64
+        assert (try capture(dir.path(), "default", path)).is_err()
+        let linked = std.path.join(dir.path(), "linked.png")
+        capture_linked(dir.path(), "default", linked)?
+        assert std.sys.Fs.exists(linked)?
+    }
+}

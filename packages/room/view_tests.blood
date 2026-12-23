@@ -193,3 +193,16 @@ test "a pane picks at retina scale, orbits by dragging, zooms by the wheel and r
         assert d.s.room.world.time == paused
     }
 }
+
+test "the keyboard reaches the controls" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let d = Desk.open(Room.new("demo", hub()?), 1.0)
+        d.press(.Tab)
+        assert d.w.focused() == node("${MODES}atlas/press")
+        d.press(.Tab)
+        d.press(.Enter)
+        assert d.s.room.world.view == "graph"
+        d.press(.Char { ch: 'i' })
+        assert !d.s.room.inspector
+    }
+}

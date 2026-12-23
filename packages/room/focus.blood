@@ -8,7 +8,6 @@ const TAU: f64 = 6.283185307179586
 @derive(Copy)
 struct Travel { from: world.Camera, to: world.Camera }
 
-@derive(Copy)
 struct Transition { start: f64, primary: Option<Travel>, linked: Option<Travel> }
 
 /// Nothing when the camera is there already. The endpoint stays on the same turn as the start, so
@@ -70,7 +69,7 @@ pub fn Room.begin_focus(mut r: Room, start: f64) needs { real.Libm } {
 
 /// Moves the cameras to where they are at `now`; false when no focus runs.
 pub fn Room.advance_focus(mut r: Room, now: f64) -> bool {
-    let .Some(travel) = r.transition else { return false }
+    let .Some(travel) = r.transition.clone() else { return false }
     let t = if r.reduced_motion { 1.0f32 } else { ((now - travel.start) / DURATION).clamp(0.0, 1.0).to_f32() }
     let eased = t * t * (3.0 - 2.0 * t)
     if travel.primary is .Some(path) { path.apply(mut r.world.camera, eased) }

@@ -79,6 +79,7 @@ priv fn divider(mut v: ui.View<Action>, key: str, h: ui.Sizing = ui.Sizing.Fill)
     v.rect(key, ui.Box { w: fixed(1.0), h, style: paint(mut v, LINE) })
 }
 
+@derive(Copy)
 priv enum Icon { Panel, Hide, Reverse, Back, Pause, Play, Forward, Out, In, Reset, Center, Close }
 
 /// Straight strokes `[x0, y0, x1, y1]` in an 18 by 18 box.

@@ -39,7 +39,7 @@ priv fn paint_pane(mut p: gpu.Painter, projection: Option<Projection>, w: world.
 }
 
 /// Lays out and draws the room again for the window's present size.
-priv fn refresh(mut s: Screen, mut e: Easel, mut sh: ui.Window, mut w: ui.Scene<Action>) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn refresh(mut s: Screen, mut e: Easel, mut sh: ui.Window, mut w: ui.Scene<Action>) needs { gpu.Metal, real.Libm, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } {
     let size = w.vp()
     let pixels = sh.pixel_size()
     let scale = if pixels.is_empty() || size.w <= 0.0 { SCALE } else { pixels.w.to_f32() / size.w }
@@ -66,6 +66,7 @@ priv fn show(s: Screen, mut sh: ui.Window, mut w: ui.Scene<Action>, active: bool
 }
 
 /// The pointer rested on a control for long enough, or left it. True when the tip changed.
+@derive(Copy)
 priv struct Hover { id: ui.Id = ui.NO_KEY, since: u64 = 0 }
 
 priv fn Hover.follow(mut h: Hover, mut s: Screen, w: ui.Scene<Action>, now: u64) -> bool {
@@ -178,7 +179,7 @@ priv fn ensure_new(file: str) needs { std.sys.Fs } fails { val.Fail } {
 }
 
 /// Draws `s` offscreen into a PNG, at the session's stored time.
-priv fn picture(mut s: Screen, file: str) needs { gpu.Metal, real.Libm, std.sys.Clock, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+priv fn picture(mut s: Screen, file: str) needs { gpu.Metal, real.Libm, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
     let sh = ui.Window.open(WIDTH, HEIGHT, "Holorune", .Dark, .Headless {})
     val.ensure(sh.is_open(), "cannot draw without a GPU")?
     defer sh.close()

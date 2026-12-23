@@ -154,7 +154,7 @@ pub fn play(file: str, move inputs: engine.Table<f64>) needs { engine.Math, gpu.
 }
 
 /// Draws the program's frame at `time` seconds offscreen, as the window shows it.
-pub fn capture_play(file: str, move inputs: engine.Table<f64>, time: f64, png: str) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+pub fn capture_play(file: str, move inputs: engine.Table<f64>, time: f64, png: str) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
     ensure_new(png)?
     let p = load_player(file, move inputs)?
     let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloRune · Play", .Dark, .Headless {})
