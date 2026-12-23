@@ -1,0 +1,17 @@
+/// `gpu`: draws a `scene.Scene` with Metal, into pixels or into a texture a window can show. macOS only.
+Package {
+    name: "gpu"
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene" }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    ffi: Ffi {
+        symbols: ["MTLCreateSystemDefaultDevice", "objc_*", "memcpy", "@indirect", "*"]
+        macos: Link {
+            frameworks: ["Metal", "Foundation"]
+        }
+    }
+}

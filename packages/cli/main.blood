@@ -1,7 +1,100 @@
-/// A stand-in until the commands land: it keeps the workspace checking as one with a program.
-namespace cli
+/// `holo`: one JSON result on standard output, or `{"error":..}` on standard error and exit 1.
+namespace holo
 
-pub fn main() -> u8 {
-    let s = provide { real.Libm } { scene.build(world.World {}, 64, 64) }
-    if s.truncated { 1 } else { 0 }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
+    try {
+        provide { real.Libm } {
+            // The one command that spreads work over threads.
+            if args.command is .Demo { nodes, seed } {
+                provide { std.tasks.PoolTasks } { emit(demo(store.Store.new(args.root), args.session, nodes, seed)?)? }
+            } else {
+                run(args)?
+            }
+        }
+        0
+    } catch { val.Fail { message } => {
+        std.sys.Stdio.eprintln(val.object([("error", val.str(message))]).encode())
+        1
+    } }
+}
+
+priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
+    let out = std.bytes.Bytes.new()
+    v.write(mut out)
+    out.push_byte('\n')
+    try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
+}
+
+priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    let s = store.Store.new(args.root)
+    let name = args.session.clone()
+    match args.command {
+        .Stream => stream(s, name)?
+        .Watch { once } => watch(s, name, once)?
+        _ => emit(report(s, name, args.command)?)?
+    }
+}
+
+/// The commands that end in one JSON result.
+priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    match command {
+        .Open => open(s, name)?
+        .List => val.strs(s.list()?)
+        .Snapshot { key } => {
+            s.snapshot(name, key)?
+            summary(name, s.load(name)?)
+        }
+        .Restore { key } => summary(name, s.restore(name, key)?)
+        .Branch { name: dest, from } => branch(s, name, dest, from)?
+        .Import { file } => import(s, name, file)?
+        .Density { file, source, status, binary } => load_density(s, name, file, source, status, binary)?
+        .Cell { lon, lat } => s.load(name)?.cell(lon, lat)?
+        .Locate { id } => match s.load(name)?.density { .Some(d) => d.locate(id)?, .None => fail val.Fail { message: "no density layer" } }
+        .Export => val.object([("format", val.str(api.FORMAT)), ("world", s.load(name)?.to_value(.Wide))])
+        .Inspect { frame } => {
+            let w = frame_world(s, name, frame)?
+            analysis.inspect(w, scene.build(w, frame.width, frame.height), frame.width, frame.height)
+        }
+        .Query { filter } => {
+            let w = s.load(name)?
+            analysis.query(w, val.parse(filter)?)?
+        }
+        .Measure { a, b } => instruments.measure(s.load(name)?, a, b)?
+        .Diff { key } => {
+            let (before, current) = s.comparison(name, key)?
+            analysis.diff(before, current)
+        }
+        _ => edit(s, name, command)?
+    }
+}
+
+/// The session at the time and size a frame asks for.
+priv fn frame_world(s: store.Store, name: str, f: Frame) -> world.World needs { std.sys.Fs } fails { val.Fail } {
+    api.check_size(f.width, f.height)?
+    let w = s.load(name)?
+    w.time = f.time ?? w.time
+    w.validate()?
+    w
+}
+
+/// The commands that load the session, change it and commit it.
+priv fn edit(s: store.Store, name: str, command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    let w = s.load(name)?
+    match command {
+        .Script { file, dry_run } => return api.apply(s, name, input(file)?, dry_run)?
+        .Ingest { file } => return ingest(s, name, val.parse(input(file)?)?)?
+        .Timeline { time, speed } => {
+            w.time = time ?? w.time
+            w.speed = speed ?? w.speed
+        }
+        .Layout { planar, steps } => {
+            if planar { analysis.planar(mut w, steps)? } else { analysis.layout(mut w, steps)? }
+            w.view = "graph"
+        }
+        .Slice { axis, min, max } => { let _ = instruments.slice(mut w, axis, min, max)? }
+        .Explode { factor } => { let _ = instruments.explode(mut w, factor)? }
+        _ => fail val.Fail { message: "not available yet" }
+    }
+    summary(name, s.commit(name, w.revision, w)?)
 }

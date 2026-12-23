@@ -1,0 +1,13 @@
+/// `gpu_window`: the smallest window that shows a world live, and a check that it shows the right pixels.
+Package {
+    name: "gpu_window"
+    entry: "gpu_window.main"
+    deps: [
+        Dep { name: "gpu", allow_ffi: true }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}

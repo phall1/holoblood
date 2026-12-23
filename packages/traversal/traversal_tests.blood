@@ -1,0 +1,124 @@
+namespace traversal
+
+const SAMPLE: str = """
+    {"entities":{
+        "a":{"source":"entity","observed_at":1,"links":["c","b","b"],"data":{"edges":[
+            {"to":"b","source":"z","since":10,"observed_at":18},
+            {"to":"b","source":"x","relation":"owns","reference":"doc:4","since":10,"until":20,"observed_at":15}]}},
+        "b":{"links":["d"]},"c":{"links":["d"]},"d":{}}}
+    """
+
+priv fn sample() -> world.World fails { val.Fail } { world.World.from_value(val.parse(SAMPLE)?)? }
+
+priv fn with_data(id: str, data: str) -> world.World fails { val.Fail } {
+    let w = sample()?
+    let e = w.entities.get(id) ?? world.Entity {}
+    let next = e.to_owned()
+    next.data = val.parse(data)?
+    w.entities.put(id, move next)
+    w
+}
+
+priv fn asked(w: world.World, q: str) -> str fails { val.Fail } { query(w, val.parse(q)?)?.encode() }
+
+priv fn refusal(w: world.World, q: str) -> str { try { asked(w, q)? } catch { val.Fail { message } => "! $message" } }
+
+test "the shortest path is stable and keeps its provenance" {
+    let w = sample()?
+    let path = asked(w, "{\"from\":\"d\",\"to\":\"a\"}")?
+    assert path == "{\"path\":{\"ids\":[\"d\",\"b\",\"a\"],\"edges\":[{\"from\":\"b\",\"to\":\"d\"},{\"from\":\"a\",\"to\":\"b\",\"source\":\"x\",\"relation\":\"owns\",\"reference\":\"doc:4\",\"since\":10,\"until\":20,\"observed_at\":15}],\"hops\":2}}"
+    let a = (w.entities.get("a") ?? world.Entity {}).to_owned()
+    a.links.reverse()
+    w.entities.put("a", move a)
+    assert asked(w, "{\"from\":\"d\",\"to\":\"a\"}")? == path
+    assert asked(w, "{\"from\":\"d\",\"to\":\"a\",\"directed\":true}")? == "{\"path\":null}"
+}
+
+test "cutoffs need edge evidence and filter parallel records" {
+    let w = sample()?
+    let cases: Vec<(str, str)> = [
+        ("{\"from\":\"a\",\"at\":9,\"known_at\":18}", "[]"),
+        ("{\"from\":\"a\",\"at\":10,\"known_at\":14}", "[]"),
+        ("{\"from\":\"a\",\"at\":20,\"known_at\":17}", "[]"),
+        ("{\"from\":\"a\",\"at\":20,\"known_at\":18}", "[]"),
+        ("{\"from\":\"a\",\"exclude_sources\":[\"x\",\"z\"]}", "[{\"from\":\"a\",\"to\":\"c\"}]"),
+    ]
+    for i in 0..cases.len() {
+        let got = query(w, val.parse(cases[i].0)?)?
+        let edges = match got.get("edges") { .Some(e) => e.encode(), .None => "" }
+        if i == 3 { assert edges.contains("\"source\":\"z\"") } else { assert edges == cases[i].1 }
+    }
+    assert asked(w, "{\"from\":\"a\",\"to\":\"c\",\"known_at\":25}")? == "{\"path\":null}"
+    assert asked(w, "{\"from\":\"a\",\"to\":\"c\",\"at\":25}")? == "{\"path\":null}"
+}
+
+test "hop limits and cycles" {
+    let w = sample()?
+    assert asked(w, "{\"from\":\"a\",\"to\":\"d\",\"max_hops\":1}")? == "{\"path\":null}"
+    assert asked(w, "{\"from\":\"a\",\"to\":\"a\",\"max_hops\":0}")? == "{\"path\":{\"ids\":[\"a\"],\"edges\":[],\"hops\":0}}"
+    assert asked(w, "{\"from\":\"a\",\"max_hops\":0}")? == "{\"neighbors\":[],\"edges\":[]}"
+    let near = query(w, val.parse("{\"from\":\"a\",\"max_hops\":3}")?)?
+    let ids = match near.get("neighbors") { .Some(n) => n.encode(), .None => "" }
+    assert ids == "[{\"id\":\"b\",\"hops\":1},{\"id\":\"c\",\"hops\":1},{\"id\":\"d\",\"hops\":2}]"
+    assert (match near.list_of("edges") { .Some(e) => e.len(), .None => 0 }) == 5
+}
+
+test "fractional observation and confidence survive" {
+    let w = with_data("a", "{\"edges\":[{\"to\":\"b\",\"source\":\"registry\",\"observed_at\":60.125,\"confidence\":0.5}]}")?
+    assert asked(w, "{\"from\":\"b\",\"to\":\"a\",\"known_at\":60}")? == "{\"path\":null}"
+    assert asked(w, "{\"from\":\"b\",\"to\":\"a\",\"known_at\":61}")?.contains("{\"from\":\"a\",\"to\":\"b\",\"source\":\"registry\",\"observed_at\":60.125,\"confidence\":0.5}")
+}
+
+test "shared sanctions regimes are opt in" {
+    let w = with_data("b", "{\"edges\":[{\"to\":\"d\",\"source\":\"sanctions\",\"relation\":\"regime\",\"observed_at\":11}]}")?
+    w.entities.put("c", world.Entity { links: ["d"], data: val.parse("{\"edges\":[{\"to\":\"d\",\"source\":\"sanctions\",\"relation\":\"regime\",\"observed_at\":11}]}")? })
+    let _ = w.entities.remove("a")
+    assert asked(w, "{\"from\":\"b\",\"to\":\"c\"}")? == "{\"path\":null}"
+    assert asked(w, "{\"from\":\"b\",\"to\":\"c\",\"include_regimes\":true,\"known_at\":10}")? == "{\"path\":null}"
+    assert asked(w, "{\"from\":\"b\",\"to\":\"c\",\"include_regimes\":true,\"known_at\":11}")?.contains("\"ids\":[\"b\",\"d\",\"c\"]")
+}
+
+test "a busy hub keeps each neighbor once" {
+    let w = world.World {}
+    let hub = world.Entity {}
+    let rows = val.list()
+    for i in 0..4096u64 {
+        let id = "node:${4095 - i}"
+        rows.push(val.object([("to", val.str(id)), ("source", val.str("test"))]))
+        hub.links.push(id.clone())
+        w.entities.put(id, world.Entity {})
+    }
+    hub.data = val.object([("edges", move rows)])
+    w.entities.put("hub", move hub)
+    let got = query(w, val.parse("{\"from\":\"hub\"}")?)?
+    assert (match got.list_of("neighbors") { .Some(e) => e.len(), .None => 0 }) == 4096
+    assert (match got.list_of("edges") { .Some(e) => e.len(), .None => 0 }) == 4096
+}
+
+test "oversized evidence never returns a partial result" {
+    let w = with_data("a", "{\"edges\":[{\"to\":\"b\",\"reference\":\"${"x".repeat(1_048_576)}\"}]}")?
+    for q in ["{\"from\":\"a\"}", "{\"from\":\"a\",\"to\":\"b\"}"] { assert refusal(w, q) == "! graph result exceeds 1 MiB; narrow the query" }
+}
+
+test "bad queries and records fail closed" {
+    let w = sample()?
+    let queries: Vec<(str, str)> = [
+        ("[]", "! expected graph query object"),
+        ("{}", "! missing field `from`"),
+        ("{\"from\":\"missing\"}", "! unknown entity: missing"),
+        ("{\"from\":\"a\",\"to\":\"missing\"}", "! unknown entity: missing"),
+        ("{\"from\":\"a\",\"known_at\":null}", "! invalid type: null, expected i64"),
+        ("{\"from\":\"a\",\"at\":0.5}", "! invalid type: floating point `0.5`, expected i64"),
+        ("{\"from\":\"a\",\"at\":\"10\"}", "! invalid type: string \"10\", expected i64"),
+        ("{\"from\":\"a\",\"max_hops\":-1}", "! invalid value: integer `-1`, expected usize"),
+    ]
+    for q in queries { assert refusal(w, q.0) == q.1 }
+    for edge in [
+        "{\"to\":\"d\"}", "{\"to\":\"b\",\"since\":4,\"until\":4}", "{\"to\":\"b\",\"observed_at\":null}", "{\"to\":\"b\",\"observed_at\":\"60.125\"}",
+        "{\"to\":\"b\",\"observed_at\":8640000000001}", "{\"to\":\"b\",\"confidence\":1.1}", "{\"to\":\"b\",\"confidence\":-0.1}", "{\"to\":\"b\",\"confidence\":null}",
+        "{\"to\":\"b\",\"since\":1.2}", "{\"to\":\"b\",\"until\":8640000000001}", "{\"to\":\"b\",\"observed\":1}", "[\"b\"]", "{}",
+    ] {
+        let said = refusal(with_data("a", "{\"edges\":[$edge]}")?, "{\"from\":\"a\"}")
+        assert said.starts_with("! ") && said.contains("a.data.edges: ")
+    }
+}

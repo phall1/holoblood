@@ -1,0 +1,43 @@
+/// The density layer: counts as an integer texture with summed levels, shaded per pixel.
+namespace gpu
+
+const HEAT_LEVELS: u64 = 11
+
+@derive(Copy)
+priv struct Heat { pipeline: Obj, counts: Obj }
+
+/// Four rows, as `View` in the shader.
+priv fn heat_view(l: scene.Layer, total: u32) -> [[f32; 4]; 4] needs { real.Libm } {
+    let f = scene.Frame.new(l.camera, l.width, l.height, 0.0)
+    [
+        [f.eye.x, f.eye.y, f.eye.z, total.to_f32()],
+        [f.right.x, f.right.y, f.right.z, f.half.x],
+        [f.up.x, f.up.y, f.up.z, f.half.y],
+        [f.forward.x, f.forward.y, f.forward.z, f.focal],
+    ]
+}
+
+priv fn open_heat(mut bag: Bag, d: Device) -> Heat needs { Metal } fails { val.Fail } {
+    Heat {
+        pipeline: render_pipeline(mut bag, d.gpu, d.library, "screen", "heat", Shape { format: RGBA16F, samples: SAMPLES, depth: true, blend: true })?
+        counts: new_texture(mut bag, d.gpu, Picture {
+            width: world.WIDTH, height: world.HEIGHT, format: R32U, usage: USE_READ, storage: MANAGED, levels: HEAT_LEVELS,
+        })?
+    }
+}
+
+priv fn upload_heat(h: Heat, grid: world.Grid) needs { Metal } fails { val.Fail } {
+    val.ensure(grid.levels.len() == HEAT_LEVELS, "wrong grid size")?
+    for level in 0..HEAT_LEVELS {
+        let (width, height) = (world.WIDTH >> level, world.HEIGHT >> level)
+        val.ensure(grid.levels[level].len() == width * height, "wrong grid size")?
+        Metal.upload_counts(h.counts, whole(width, height), level, grid.levels[level], width * 4)
+    }
+}
+
+priv fn draw_heat(h: Heat, encoder: Obj, rows: [[f32; 4]]) needs { Metal } {
+    Metal.use_pipeline(encoder, h.pipeline)
+    Metal.use_texture(encoder, h.counts, 0)
+    Metal.use_rows(encoder, rows, 64, 0)
+    Metal.draw(encoder, TRIANGLES, 0, 3)
+}

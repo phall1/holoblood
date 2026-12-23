@@ -1,0 +1,66 @@
+/// The Earth under the scene: NASA's Blue Marble, ray-traced onto a sphere. See earth/README.md.
+namespace gpu
+
+const ATLAS_WIDTH: u64 = 5400
+const ATLAS_HEIGHT: u64 = 2700
+const ATLAS_LEVELS: u64 = 13
+
+/// Pipeline, map and sampler; made when the first globe is drawn.
+@derive(Copy)
+priv struct Earth { pipeline: Obj, map: Obj, sampler: Obj }
+
+priv fn open_earth(mut bag: Bag, d: Device) -> Earth needs { Metal } fails { val.Fail } {
+    let desc = fresh(Metal.sampler_desc(), "sampler descriptor")?
+    Metal.set_min_filter(desc, 1)
+    Metal.set_mag_filter(desc, 1)
+    Metal.set_mip_filter(desc, 2)
+    Metal.set_wrap_x(desc, 2)
+    Metal.set_anisotropy(desc, 4)
+    let sampler = hold(mut bag, Metal.sampler(d.gpu, desc), "sampler")?
+    let pipeline = render_pipeline(mut bag, d.gpu, d.library, "screen", "earth", Shape { format: RGBA16F, samples: SAMPLES, depth: true })?
+    let map = upload_atlas(mut bag, d, sampler)?
+    Earth { pipeline, map, sampler }
+}
+
+priv fn atlas_pixels() -> image.Image fails { val.Fail } {
+    let jpeg = std.enc.base64_decode_vec(BLUE_MARBLE, .Standard) ?? []
+    try { image.decode(jpeg, image.Caps.default())? } catch { _ => fail val.Fail { message: "decode Blue Marble" } }
+}
+
+/// Uploads the map and averages each smaller level from the one above in linear light.
+priv fn upload_atlas(mut bag: Bag, d: Device, sampler: Obj) -> Obj needs { Metal } fails { val.Fail } {
+    let map = new_texture(mut bag, d.gpu, Picture {
+        width: ATLAS_WIDTH, height: ATLAS_HEIGHT, format: RGBA8_SRGB, usage: USE_READ | USE_TARGET, storage: MANAGED, levels: ATLAS_LEVELS,
+    })?
+    let pixels = atlas_pixels()?
+    val.ensure(pixels.w == ATLAS_WIDTH && pixels.h == ATLAS_HEIGHT, "unexpected Blue Marble size")?
+    Metal.upload_bytes(map, whole(ATLAS_WIDTH, ATLAS_HEIGHT), 0, pixels.pixels, ATLAS_WIDTH * 4)
+    let scratch = Bag {}
+    defer drop_all(mut scratch)
+    let shrink = render_pipeline(mut scratch, d.gpu, d.library, "screen", "shrink", Shape { format: RGBA8_SRGB })?
+    let commands = need_object(Metal.commands(d.queue), "command buffer")?
+    for level in 1..ATLAS_LEVELS {
+        let from = level_view(mut scratch, map, level - 1)?
+        let to = level_view(mut scratch, map, level)?
+        let e = screen_pass(commands, to)?
+        Metal.use_pipeline(e, shrink)
+        Metal.use_texture(e, from, 0)
+        Metal.use_sampler(e, sampler, 0)
+        Metal.draw(e, TRIANGLES, 0, 3)
+        Metal.end(e)
+    }
+    finish(commands)?
+    map
+}
+
+priv fn level_view(mut bag: Bag, map: Obj, level: u64) -> Obj needs { Metal } fails { val.Fail } {
+    hold(mut bag, Metal.texture_view(map, RGBA8_SRGB, TEXTURE_2D, move Range { start: level, count: 1 }, move Range { start: 0, count: 1 }), "texture view")?
+}
+
+priv fn draw_earth(e: Earth, encoder: Obj, rows: [[f32; 4]]) needs { Metal } {
+    Metal.use_pipeline(encoder, e.pipeline)
+    Metal.use_texture(encoder, e.map, 0)
+    Metal.use_sampler(encoder, e.sampler, 0)
+    Metal.use_rows(encoder, rows, 64, 0)
+    Metal.draw(encoder, TRIANGLES, 0, 3)
+}

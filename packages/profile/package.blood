@@ -1,0 +1,13 @@
+/// `profile`: times the maritime workloads of `perf/README.md`. macOS only, as `gpu` is.
+Package {
+    name: "profile"
+    entry: "profile.main"
+    deps: [
+        Dep { name: "analysis", allow_ffi: true }
+        Dep { name: "gpu", allow_ffi: true }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}

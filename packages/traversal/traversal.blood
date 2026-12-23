@@ -1,0 +1,345 @@
+/// Snapshot traversal of the world's declared links.
+namespace traversal
+
+pub const GUIDE: str = r##"Query {"from":"a","to":"b","at":100,"known_at":120,"exclude_sources":["feed"],"directed":false,"max_hops":3}.
+Only from is required. With to, path is {ids,edges,hops} or null (default unlimited hops).
+Without to, neighbors lists {id,hops} and edges gives evidence encountered within max_hops (default 1).
+Links are undirected unless directed is true. Evidence always retains its original from/to.
+Set include_regimes:true to traverse sanctions edges with relation "regime" (default false).
+Annotate links with data.edges:[{to,relation?,source?,reference?,since?,until?,observed_at?,confidence?}].
+Each record is independent; no entity metadata is inferred. Times are integer Unix seconds
+except observed_at, which also accepts fractional seconds. Confidence ranges from 0 to 1.
+at requires since <= at and, if present, at < until. known_at requires observed_at <= known_at.
+Omit unused timestamps. Source exclusions match exact edge sources.
+Results over 1 MiB fail; narrow the query instead of relying on partial evidence."##
+
+const MAX_BYTES: u64 = 1_048_576
+const LAST_SECOND: i64 = 8_640_000_000_000
+const REQUEST_KEYS: [str; 8] = ["from", "to", "at", "known_at", "exclude_sources", "directed", "include_regimes", "max_hops"]
+const EVIDENCE_KEYS: [str; 8] = ["to", "source", "relation", "reference", "since", "until", "observed_at", "confidence"]
+
+struct Request {
+    from: str = ""
+    to: Option<str> = .None
+    at: Option<i64> = .None
+    known_at: Option<i64> = .None
+    exclude_sources: Vec<str> = []
+    directed: bool = false
+    include_regimes: bool = false
+    max_hops: Option<u64> = .None
+}
+
+/// A JSON number that prints as it was written: `60` and `60.0` stay apart.
+struct Number { value: val.Value, at: f64 }
+
+priv fn Number.rank(n: Number) -> u8 { if n.value is .Uint(_) | .Int(_) { 0 } else { 1 } }
+
+impl std.Eq for Number {
+    fn eq(a: Number, b: Number) -> bool { a.at == b.at && a.rank() == b.rank() }
+}
+
+impl std.Ord for Number {
+    fn cmp(a: Number, b: Number) -> std.Ordering {
+        if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { a.rank().cmp(b.rank()) }
+    }
+    fn unordered(_n: Number) -> bool { false }
+}
+
+/// One declared link with its evidence. `from` and `to` are slots in the world's sorted IDs, so
+/// edges order the way their IDs do.
+@derive(Eq, Ord)
+struct Edge {
+    from: u64
+    to: u64
+    source: Option<str> = .None
+    relation: Option<str> = .None
+    reference: Option<str> = .None
+    since: Option<i64> = .None
+    until: Option<i64> = .None
+    observed_at: Option<Number> = .None
+    confidence: Option<Number> = .None
+}
+
+@derive(Copy, Eq, Ord)
+struct Step { to: u64, edge: u64 }
+
+@derive(Copy)
+struct Visit { at: u64, hops: u64 }
+
+// Reading
+
+/// An omitted timestamp is unknown. An explicit null must not disable a cutoff.
+priv fn timestamp(v: val.Value) -> i64 fails { val.Fail } {
+    let seconds = world.i64_from(v)?
+    val.ensure(seconds >= -LAST_SECOND && seconds <= LAST_SECOND, "Unix seconds out of range")?
+    seconds
+}
+
+priv fn number(v: val.Value) -> Number fails { val.Fail } {
+    match v.as_f64() { .Some(at) => Number { value: v.clone(), at }, .None => fail world.wrong_type(v, "a JSON number") }
+}
+
+priv fn observation(v: val.Value) -> Number fails { val.Fail } {
+    let n = number(v)?
+    val.ensure(n.at.abs() <= LAST_SECOND.to_f64(), "Unix seconds out of range")?
+    n
+}
+
+priv fn confidence(v: val.Value) -> Number fails { val.Fail } {
+    let n = number(v)?
+    val.ensure(n.at >= 0.0 && n.at <= 1.0, "confidence must be in [0,1]")?
+    n
+}
+
+priv fn read_request(request: val.Value) -> Request fails { val.Fail } {
+    let q = Request {}
+    for i in 0..world.member_count(request, "Request")? {
+        let v = world.member(request, i)
+        match world.member_key(request, i, REQUEST_KEYS)? {
+            "from" => { q.from = world.str_from(v)? }
+            "to" => { q.to = world.opt_str_from(v)? }
+            "at" => { q.at = .Some(timestamp(v)?) }
+            "known_at" => { q.known_at = .Some(timestamp(v)?) }
+            "exclude_sources" => { q.exclude_sources = world.strs_from(v)? }
+            "directed" => { q.directed = world.bool_from(v)? }
+            "include_regimes" => { q.include_regimes = world.bool_from(v)? }
+            "max_hops" => { q.max_hops = world.opt_count_from(v)? }
+            _ => ()
+        }
+    }
+    world.require(request, "Request", REQUEST_KEYS, ["from"], [])?
+    q
+}
+
+/// One record, with the ID it points to; the caller finds that ID's slot.
+priv fn read_evidence(row: val.Value, from: u64) -> (str, Edge) fails { val.Fail } {
+    let to = ""
+    let e = Edge { from, to: 0 }
+    for i in 0..world.member_count(row, "Evidence")? {
+        let v = world.member(row, i)
+        match world.member_key(row, i, EVIDENCE_KEYS)? {
+            "to" => { to = world.str_from(v, "a borrowed string")? }
+            "source" => { e.source = world.opt_str_from(v, "a borrowed string")? }
+            "relation" => { e.relation = world.opt_str_from(v, "a borrowed string")? }
+            "reference" => { e.reference = world.opt_str_from(v, "a borrowed string")? }
+            "since" => { e.since = .Some(timestamp(v)?) }
+            "until" => { e.until = .Some(timestamp(v)?) }
+            "observed_at" => { e.observed_at = .Some(observation(v)?) }
+            "confidence" => { e.confidence = .Some(confidence(v)?) }
+            _ => ()
+        }
+    }
+    world.require(row, "Evidence", EVIDENCE_KEYS, ["to"], [])?
+    (to, e)
+}
+
+priv fn annotations(data: val.Value, from: u64) -> Vec<(str, Edge)> fails { val.Fail } {
+    let .Some(value) = data.get("edges") else { return [] }
+    let .Some(rows) = value.as_list() else { fail val.Fail { message: "expected edge array" } }
+    for row in rows.view_of() { val.ensure(row.is_object(), "expected edge objects")? }
+    let out: Vec<(str, Edge)> = []
+    for row in rows.view_of() { out.push(read_evidence(row, from)?) }
+    out
+}
+
+// Selecting
+
+priv fn is_text(v: Option<str>, want: str) -> bool { match v { .Some(s) => s == want, .None => false } }
+
+priv fn Edge.allowed(e: Edge, q: Request) -> bool {
+    if !q.include_regimes && is_text(e.source, "sanctions") && is_text(e.relation, "regime") { return false }
+    if e.source is .Some(s) { for x in q.exclude_sources { if x == s { return false } } }
+    if q.at is .Some(at) && !e.holds_at(at) { return false }
+    match q.known_at {
+        .Some(known) => match e.observed_at { .Some(t) => t.at <= known.to_f64(), .None => false }
+        .None => true
+    }
+}
+
+priv fn Edge.holds_at(e: Edge, at: i64) -> bool {
+    let started = match e.since { .Some(s) => s <= at, .None => false }
+    let ended = match e.until { .Some(u) => u <= at, .None => false }
+    started && !ended
+}
+
+priv fn check_record(id: str, links: Set<str>, to: str, e: Edge) fails { val.Fail } {
+    if !links.contains(to) { fail val.Fail { message: "$id.data.edges: undeclared link to $to" } }
+    if e.since is .Some(s) && e.until is .Some(u) && s >= u { fail val.Fail { message: "$id.data.edges: since must precede until" } }
+}
+
+priv fn slot_of(w: world.World, id: str) -> u64 fails { val.Fail } {
+    match w.entities.find(id) { .Some(i) => i, .None => fail val.Fail { message: "missing link target $id" } }
+}
+
+priv fn entity_edges(w: world.World, from: u64, q: Request, mut out: Vec<Edge>) fails { val.Fail } {
+    let id = w.entities.ids[from]
+    let e = w.entities.items[from]
+    let records = try { annotations(e.data, from)? } catch { val.Fail { message } => fail val.Fail { message: "invalid $id.data.edges: $message" } }
+    let links: Set<str> = Set.new()
+    for to in e.links { links.insert(to.clone()) }
+    let annotated: Set<str> = Set.new()
+    for r in records {
+        check_record(id, links, r.0, r.1)?
+        // Even excluded records suppress the unannotated link.
+        annotated.insert(r.0.clone())
+    }
+    for r in move records {
+        let (to, edge) = move r
+        edge.to = slot_of(w, to)?
+        if edge.allowed(q) { out.push(move edge) }
+    }
+    let bare = [to.clone() for to in e.links if !annotated.contains(to)]
+    bare.sort()
+    for to in bare {
+        let edge = Edge { from, to: slot_of(w, to)? }
+        if edge.allowed(q) { out.push(move edge) }
+    }
+}
+
+/// Every allowed edge once, in order.
+priv fn all_edges(w: world.World, q: Request) -> Vec<Edge> fails { val.Fail } {
+    let out: Vec<Edge> = []
+    for i in 0..w.entities.len() {
+        if !w.entities.items[i].links.is_empty() || w.entities.items[i].data.has("edges") { entity_edges(w, i, q, mut out)? }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// Steps out of each slot, ordered by where they lead and then by evidence.
+priv fn adjacency(edges: Vec<Edge>, slots: u64, directed: bool) -> Vec<Vec<Step>> {
+    let graph: Vec<Vec<Step>> = Vec.with_capacity(slots)
+    for _ in 0..slots { graph.push([]) }
+    for i in 0..edges.len() {
+        let (a, b) = (edges[i].from, edges[i].to)
+        graph[a].push(Step { to: b, edge: i })
+        if !directed && a != b { graph[b].push(Step { to: a, edge: i }) }
+    }
+    for list in mut graph { list.sort() }
+    graph
+}
+
+// Reporting
+
+/// Refuses a report over the wire limit before the rest of it is built.
+@derive(Copy)
+struct Budget { used: u64 = 0 }
+
+priv fn Budget.take(mut b: Budget, v: val.Value) fails { val.Fail } {
+    let out = std.bytes.Bytes.new()
+    v.write(mut out)
+    b.spend(out.len())?
+}
+
+priv fn Budget.spend(mut b: Budget, bytes: u64) fails { val.Fail } {
+    b.used += bytes
+    val.ensure(b.used <= MAX_BYTES, "graph result exceeds 1 MiB; narrow the query")?
+}
+
+/// Adds `v` to a report list, paying for it and its comma.
+priv fn Budget.append(mut b: Budget, mut list: Vec<val.Value>, move v: val.Value) fails { val.Fail } {
+    b.take(v)?
+    if !list.is_empty() { b.spend(1)? }
+    list.push(move v)
+}
+
+priv fn Edge.to_value(e: Edge, ids: Vec<str>) -> val.Value {
+    let f = val.Fields {}
+    f.push("from", val.str(ids[e.from]))
+    f.push("to", val.str(ids[e.to]))
+    if e.source is .Some(s) { f.push("source", val.str(s)) }
+    if e.relation is .Some(s) { f.push("relation", val.str(s)) }
+    if e.reference is .Some(s) { f.push("reference", val.str(s)) }
+    if e.since is .Some(t) { f.push("since", val.int(t)) }
+    if e.until is .Some(t) { f.push("until", val.int(t)) }
+    if e.observed_at is .Some(n) { f.push("observed_at", n.value.clone()) }
+    if e.confidence is .Some(n) { f.push("confidence", n.value.clone()) }
+    .Object(move f)
+}
+
+struct Search {
+    queue: Vec<Visit>
+    /// How each slot was reached; `edge` counts from one and zero means it was not.
+    came: Vec<Step>
+    found: bool = false
+}
+
+priv fn search(graph: Vec<Vec<Step>>, start: u64, goal: Option<u64>, limit: u64) -> Search {
+    let s = Search { queue: [Visit { at: start, hops: 0 }], came: Vec.with_capacity(graph.len()) }
+    for _ in 0..graph.len() { s.came.push(Step { to: 0, edge: 0 }) }
+    let head: u64 = 0
+    while head < s.queue.len() {
+        let here = s.queue[head]
+        head += 1
+        if goal is .Some(g) && g == here.at {
+            s.found = true
+            return s
+        }
+        if here.hops == limit { continue }
+        for step in graph[here.at] {
+            if step.to == start || s.came[step.to].edge > 0 { continue }
+            s.came[step.to] = Step { to: here.at, edge: step.edge + 1 }
+            s.queue.push(Visit { at: step.to, hops: here.hops + 1 })
+        }
+    }
+    s
+}
+
+priv fn route(s: Search, goal: u64, edges: Vec<Edge>, ids: Vec<str>) -> val.Value fails { val.Fail } {
+    if !s.found { return val.object([("path", .Null)]) }
+    let walk: Vec<u64> = [goal]
+    let used: Vec<u64> = []
+    let at = goal
+    while s.came[at].edge > 0 {
+        used.push(s.came[at].edge - 1)
+        at = s.came[at].to
+        walk.push(at)
+    }
+    walk.reverse()
+    used.reverse()
+    let shell = val.object([("path", val.object([("ids", val.list()), ("edges", val.list()), ("hops", val.uint(used.len()))]))])
+    let budget = Budget {}
+    budget.take(shell)?
+    let (names, rows): (Vec<val.Value>, Vec<val.Value>) = ([], [])
+    for i in walk { budget.append(mut names, val.str(ids[i]))? }
+    for i in used { budget.append(mut rows, edges[i].to_value(ids))? }
+    val.object([("path", val.object([("ids", .List(move names)), ("edges", .List(move rows)), ("hops", val.uint(used.len()))]))])
+}
+
+/// Retains parallel evidence and cross-links, including edges the search did not follow.
+priv fn neighborhood(s: Search, graph: Vec<Vec<Step>>, edges: Vec<Edge>, ids: Vec<str>, limit: u64) -> val.Value fails { val.Fail } {
+    let met: Vec<bool> = [false for _ in edges]
+    for v in s.queue {
+        if v.hops >= limit { break }
+        for step in graph[v.at] { met[step.edge] = true }
+    }
+    let budget = Budget {}
+    budget.take(val.object([("neighbors", val.list()), ("edges", val.list())]))?
+    let (near, rows): (Vec<val.Value>, Vec<val.Value>) = ([], [])
+    for i in 1..s.queue.len() {
+        let v = s.queue[i]
+        budget.append(mut near, val.object([("id", val.str(ids[v.at])), ("hops", val.uint(v.hops))]))?
+    }
+    for i in 0..edges.len() { if met[i] { budget.append(mut rows, edges[i].to_value(ids))? } }
+    val.object([("neighbors", .List(move near)), ("edges", .List(move rows))])
+}
+
+priv fn known(w: world.World, id: str) -> u64 fails { val.Fail } {
+    match w.entities.find(id) { .Some(i) => i, .None => fail val.Fail { message: "unknown entity: $id" } }
+}
+
+pub fn query(w: world.World, request: val.Value) -> val.Value fails { val.Fail } {
+    val.ensure(request.is_object(), "expected graph query object")?
+    let q = read_request(request)?
+    let start = known(w, q.from)?
+    let goal: Option<u64> = match q.to { .Some(id) => .Some(known(w, id)?), .None => .None }
+    let edges = all_edges(w, q)?
+    let graph = adjacency(edges, w.entities.len(), q.directed)
+    let limit = q.max_hops ?? (if goal.is_some() { 18_446_744_073_709_551_615u64 } else { 1u64 })
+    let s = search(graph, start, goal, limit)
+    match goal {
+        .Some(g) => route(s, g, edges, w.entities.ids)?
+        .None => neighborhood(s, graph, edges, w.entities.ids, limit)?
+    }
+}

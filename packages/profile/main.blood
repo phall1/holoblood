@@ -1,0 +1,190 @@
+/// The profile of `perf/README.md`: the maritime atlas and registry graph, printed as JSON.
+///
+///     blood build profile.main -o profile && ./profile    # from the repository root
+namespace profile
+
+const W: u32 = 1280
+const H: u32 = 720
+const STEPS: u32 = 8
+const RUNS: u64 = 21
+
+priv fn text(v: val.Value, key: str) -> str fails { val.Fail } {
+    match v.str_of(key) { .Some(s) => s.clone(), .None => fail val.Fail { message: "missing $key" } }
+}
+priv fn number(v: val.Value, i: u64) -> f64 fails { val.Fail } {
+    match v.at(i) { .Some(x) => val.need(x.as_f64(), "not a number")?, .None => fail val.Fail { message: "short row" } }
+}
+
+priv fn node(name: str, source: str) -> world.Entity { world.Entity { kind: "node", label: name.clone(), source: source.clone(), status: "observed" } }
+
+priv fn xyz(lon: f64, lat: f64) -> [f32; 3] needs { real.Libm } {
+    let radian = 0.017453292519943295
+    let (x, z) = real.sin_cos(lon * radian)
+    let (y, r) = real.sin_cos(lat * radian)
+    [(r * x).to_f32(), y.to_f32(), (r * z).to_f32()]
+}
+
+priv fn load(name: str) -> val.Value needs { std.sys.Fs } fails { val.Fail } {
+    let path = "maritime/data/$name.json"
+    let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail val.Fail { message: "cannot read $path; run from the repository root" } }
+    val.parse_bytes(bytes)?
+}
+
+priv struct Workload { w: world.World, start: f64 = 0.0, end: f64 = 0.0 }
+
+priv fn atlas() -> Workload needs { std.sys.Fs, real.Libm } fails { val.Fail } {
+    let (ports, ais) = (load("ports")?, load("ais")?)
+    let w = world.World { view: "atlas" }
+    let .Some(entries) = ports.list_of("ports") else { fail val.Fail { message: "missing ports" } }
+    for i in 0..entries.len() {
+        let p: view val.Value = entries[i]
+        let port = node(text(p, "name")?, text(ports, "source")?)
+        port.position = xyz(p.f64_of("lon") ?? 0.0, p.f64_of("lat") ?? 0.0)
+        w.entities.put(text(p, "id")?, port)
+    }
+    let (start, end): (f64, f64) = (1.0e300, -1.0e300)
+    let .Some(vessels) = ais.list_of("vessels") else { fail val.Fail { message: "missing vessels" } }
+    for i in 0..vessels.len() {
+        let v: view val.Value = vessels[i]
+        let track = node(text(v, "name")?, text(ais, "source")?)
+        track.kind = "track"
+        let samples = val.list()
+        let .Some(points) = v.list_of("points") else { fail val.Fail { message: "missing points" } }
+        for k in 0..points.len() {
+            let point: view val.Value = points[k]
+            let t = number(point, 0)?
+            if t < start { start = t }
+            if t > end { end = t }
+            let p = xyz(number(point, 1)?, number(point, 2)?)
+            samples.push(val.nums([t, p[0].to_f64(), p[1].to_f64(), p[2].to_f64()]))
+        }
+        track.data = val.object([("samples", move samples)])
+        w.entities.put("ais:${text(v, "mmsi")?}", track)
+    }
+    val.ensure(end > start, "missing AIS time range")?
+    // At the last report every track has a real fix.
+    w.time = end
+    Workload { w, start, end }
+}
+
+priv fn registry() -> Workload needs { std.sys.Fs, real.Libm } fails { val.Fail } {
+    let data = load("registry")?
+    let source = text(data, "source")?
+    let w = world.World { view: "graph" }
+    let .Some(edges) = data.list_of("edges") else { fail val.Fail { message: "missing edges" } }
+    for i in 0..edges.len() {
+        let edge: view val.Value = edges[i]
+        let (company, vessel) = ("company:${text(edge, "company_id")?}", "imo:${text(edge, "imo")?}")
+        if w.entities.get(company).is_none() { w.entities.put(company, node(text(edge, "company")?, source)) }
+        let ship = node(text(edge, "name")?, source)
+        if w.entities.get(vessel) is .Some(known) { ship.links = known.links.clone() }
+        ship.links.push(company)
+        w.entities.put(vessel, ship)
+    }
+    analysis.layout(mut w, STEPS)?
+    Workload { w }
+}
+
+/// The time of each run after a discarded warm-up. `start`, do the work, then `stop`.
+priv struct Watch { from: u64 = 0, ms: Vec<f64> = [], warm: bool = false }
+
+priv fn Watch.start(mut w: Watch) { w.from = std.perf.now_ns() }
+priv fn Watch.stop(mut w: Watch) {
+    let ms = (std.perf.now_ns() - w.from).to_f64() / 1_000_000.0
+    if w.warm { w.ms.push(ms) }
+    w.warm = true
+}
+priv fn Watch.report(mut w: Watch) -> val.Value {
+    w.ms.sort_by { a, b => a.cmp(b) }
+    val.object([("p50_ms", val.num(w.ms[RUNS / 2])), ("p95_ms", val.num(w.ms[(RUNS * 95 + 99) / 100 - 1]))])
+}
+
+/// The moments of a seek, visiting the whole range out of order.
+priv fn moment(job: Workload, i: u64) -> f64 { job.start + (job.end - job.start) * ((i * 11) % RUNS).to_f64() / (RUNS - 1).to_f64() }
+
+priv fn profile_scene(mut report: val.Value, mut h: gpu.Headless, job: Workload) needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    let s = scene.build(job.w, W, H)
+    val.ensure(!s.truncated && s.vertices.len() > 0, "incomplete scene")?
+    report.set("points", .Uint(s.points.len()))
+    report.set("triangles", .Uint(s.vertices.len() / 3))
+    let pixels = gpu.render(s, .None, W, H)?
+    let uniform = for i in 0..pixels.len() { if pixels[i] != pixels[i % 4] { break false } } else { true }
+    val.ensure(!uniform, "uniform readback")?
+    val.ensure(h.render(s, .None, W, H)? == pixels, "reused renderer mismatch")?
+    let (projection, render, frame, again, reused) = (Watch {}, Watch {}, Watch {}, Watch {}, Watch {})
+    for _ in 0..RUNS + 1 {
+        projection.start()
+        let built = scene.build(job.w, W, H)
+        projection.stop()
+        let _ = built.vertices.len().black_box()
+    }
+    for _ in 0..RUNS + 1 { render.start(); let p = gpu.render(s, .None, W, H)?; render.stop(); let _ = p.len().black_box() }
+    for _ in 0..RUNS + 1 { frame.start(); let p = gpu.render(scene.build(job.w, W, H), .None, W, H)?; frame.stop(); let _ = p.len().black_box() }
+    for _ in 0..RUNS + 1 { again.start(); let p = h.render(s, .None, W, H)?; again.stop(); let _ = p.len().black_box() }
+    for _ in 0..RUNS + 1 { reused.start(); let p = h.render(scene.build(job.w, W, H), .None, W, H)?; reused.stop(); let _ = p.len().black_box() }
+    report.set("projection", projection.report())
+    report.set("render", render.report())
+    report.set("frame", frame.report())
+    report.set("reused_render", again.report())
+    report.set("reused_frame", reused.report())
+}
+
+priv fn profile_seek(mut report: val.Value, mut h: gpu.Headless, mut job: Workload) needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    let (built, fresh, reused) = (Watch {}, Watch {}, Watch {})
+    for i in 0..RUNS + 1 {
+        job.w.time = moment(job, i)
+        built.start(); let s = scene.build(job.w, W, H); built.stop()
+        let _ = s.vertices.len().black_box()
+        fresh.start(); let a = gpu.render(scene.build(job.w, W, H), .None, W, H)?; fresh.stop()
+        reused.start(); let b = h.render(scene.build(job.w, W, H), .None, W, H)?; reused.stop()
+        val.ensure(a == b, "seek mismatch")?
+    }
+    report.set("seek_to_scene", built.report())
+    report.set("seek_to_frame", fresh.report())
+    report.set("reused_seek_to_frame", reused.report())
+}
+
+priv fn profile_layout(mut report: val.Value, mut job: Workload, encoded: str) needs { real.Libm } fails { val.Fail } {
+    let watch = Watch {}
+    // The solver reseeds from sorted IDs on every call.
+    for _ in 0..RUNS + 1 { watch.start(); analysis.layout(mut job.w, STEPS)?; watch.stop() }
+    val.ensure(job.w.to_value(.Stored).encode() == encoded, "layout drift")?
+    report.set("layout", watch.report())
+}
+
+priv fn profile(mut job: Workload) -> val.Value needs { gpu.Metal, real.Libm } fails { val.Fail } {
+    job.w.validate()?
+    let encoded = job.w.to_value(.Stored).encode()
+    val.ensure(world.World.from_value(val.parse(encoded)?)? == job.w, "snapshot mismatch")?
+    let links: u64 = 0
+    for e in job.w.entities.items { links += e.links.len() }
+    let report = val.object([("entities", .Uint(job.w.entities.len())), ("links", .Uint(links)), ("snapshot_bytes", .Uint(encoded.len))])
+    let (encode, decode) = (Watch {}, Watch {})
+    for _ in 0..RUNS + 1 { encode.start(); let s = job.w.to_value(.Stored).encode(); encode.stop(); let _ = s.len.black_box() }
+    for _ in 0..RUNS + 1 { decode.start(); let w = world.World.from_value(val.parse(encoded)?)?; decode.stop(); let _ = w.entities.len().black_box() }
+    report.set("encode", encode.report())
+    report.set("decode", decode.report())
+    let h = gpu.Headless.new()?
+    defer gpu.Headless.close(move h)
+    let baseline = h.allocated()
+    profile_scene(mut report, mut h, job)?
+    // A renderer keeps every buffer and texture it made, so what is allocated now was its peak.
+    report.set("metal", val.object([("baseline_bytes", .Uint(baseline)), ("held_bytes", .Uint(h.allocated()))]))
+    if job.end > job.start { profile_seek(mut report, mut h, mut job)? } else { profile_layout(mut report, mut job, encoded)? }
+    report
+}
+
+priv fn run() -> str needs { gpu.Metal, real.Libm, std.sys.Fs } fails { val.Fail } {
+    let (a, r) = (atlas()?, registry()?)
+    let size = val.Value.List([.Uint(W.to_u64()), .Uint(H.to_u64())])
+    val.object([("runs", .Uint(RUNS)), ("size", size), ("layout_steps", .Uint(STEPS.to_u64())), ("atlas", profile(mut a)?), ("registry", profile(mut r)?)]).pretty()
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    provide { gpu.Metal, real.Libm } {
+        try { std.sys.Stdio.write_out("${run()?}\n")?; 0 } catch {
+            val.Fail { message } => { std.sys.Stdio.eprintln(message); 1 }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}
