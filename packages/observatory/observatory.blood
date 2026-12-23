@@ -25,7 +25,6 @@ pub struct Args {
 }
 
 priv const KEYS: [str; 4] = ["ais", "registry", "sanctions", "ports"]
-priv const SNAPSHOT_BYTES: u64 = 33_554_432
 
 priv fn bad(message: str) -> val.Fail { val.Fail { message: message.clone() } }
 
@@ -68,24 +67,12 @@ priv fn page(bundle: str) -> str {
     PAGE.replace("<!--APP-->", app)
 }
 
-priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { val.Fail } {
-    let fd = try { std.sys.Fs.open(path, .Read)? } catch { e => fail store.io_fail(e).within(path) }
-    defer std.sys.Fs.close_quiet(move fd)
-    let raw = std.bytes.Bytes.new()
-    try {
-        while raw.len() <= SNAPSHOT_BYTES { if std.sys.Fs.read_some_max(fd, mut raw, SNAPSHOT_BYTES + 1 - raw.len())? == 0 { break } }
-    } catch { e => fail store.io_fail(e) }
-    let text = (try std.text.from_utf8_slice(raw.view_range(0, raw.len()))).ok() ?? (fail bad("stream did not contain valid UTF-8"))
-    val.ensure(text.len() <= SNAPSHOT_BYTES, "input exceeds 32 MiB")?
-    text
-}
-
 /// The four maritime snapshots in a directory, by name.
-pub fn snapshots(directory: str) -> val.Value needs { std.sys.Fs } fails { val.Fail } {
+pub fn snapshots(directory: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
     let data = val.object([])
     for key in KEYS {
         let path = std.path.join(directory, "$key.json")
-        let text = try { read_text(path)? } catch { e => fail e.within("reading $path") }
+        let text = try { input.read(path)? } catch { e => fail e.within("reading $path") }
         data.set(key, try { val.parse_unique(text)? } catch { e => fail e.within("parsing $path") })
     }
     data
@@ -106,7 +93,7 @@ priv fn none(report: val.Value, key: str) -> bool { report.get(key) is .Some(n) 
 
 priv fn opt_int(n: Option<i64>) -> val.Value { match n { .Some(x) => val.int(x), .None => .Null } }
 
-pub fn run(args: Args) -> val.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { val.Fail } {
+pub fn run(args: Args) -> val.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { val.Fail } {
     let query = val.object([
         ("from", val.opt_str(args.from)), ("to", val.opt_str(args.to)), ("time", opt_int(args.at)), ("knownAt", opt_int(args.known_at)),
         ("excludeSources", val.strs(args.exclude)), ("includeRegimes", val.bool(args.include_regimes)), ("proximity", val.bool(args.proximity)),

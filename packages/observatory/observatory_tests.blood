@@ -16,7 +16,7 @@ test "record text cannot leave its script element" {
 }
 
 test "snapshots name the file that failed" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
         let said = try { let _ = snapshots("d")?; "" } catch { val.Fail { message } => message }
         assert said == "reading d/ais.json: d/ais.json: No such file or directory (os error 2)"
         std.sys.Fs.make_dir_all("d")?

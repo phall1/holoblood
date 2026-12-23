@@ -24,10 +24,10 @@ priv fn geometry(mesh: [u8]) -> Geometry fails { val.Fail } {
 /// Blender's Z-up as Y-up.
 priv fn y_up(x: f32, y: f32, z: f32) -> [f32; 3] { [x, z, -y] }
 
-priv fn srgb(linear: f32) -> u8 needs { real.Libm } {
-    let value: f32 = if linear <= 0.0031308 { 12.92 * linear } else { 1.055 * real.pow32(linear, 1.0 / 2.4) - 0.055 }
-    let scaled = value * 255.0
-    if !(scaled > 0.0) { 0 } else if scaled >= 255.0 { 255 } else { scaled.round().to_u8() }
+/// A linear channel as two hex digits, held within 0 and 1.
+priv fn channel(x: f32) -> str {
+    let byte: u8 = if !(x > 0.0) { 0 } else if x >= 1.0 { 255 } else { world.srgb(x) }
+    std.enc.hex_str([byte])
 }
 
 priv fn finite(p: [f32]) -> bool {
@@ -35,10 +35,8 @@ priv fn finite(p: [f32]) -> bool {
     true
 }
 
-priv fn hex2(n: u8) -> str { std.enc.hex_str([n]) }
-
 /// Unrolls the triangles into world space. `m` is column-major.
-priv fn entity(o: Object, mesh: [u8], g: Geometry, source: str, frame: i64) -> world.Entity needs { real.Libm } fails { val.Fail } {
+priv fn entity(o: Object, mesh: [u8], g: Geometry, source: str, frame: i64) -> world.Entity fails { val.Fail } {
     let m = o.matrix_world
     val.ensure(finite(m), "invalid transform")?
     let points: Vec<val.Value> = Vec.with_capacity(g.indices)
@@ -54,7 +52,7 @@ priv fn entity(o: Object, mesh: [u8], g: Geometry, source: str, frame: i64) -> w
     let rgb = o.material_rgba
     world.Entity {
         kind: "mesh", label: o.name.clone(), position: y_up(m[12], m[13], m[14]), size: 1.0, source: source.clone()
-        color: "#${hex2(srgb(rgb[0]))}${hex2(srgb(rgb[1]))}${hex2(srgb(rgb[2]))}"
+        color: "#${channel(rgb[0])}${channel(rgb[1])}${channel(rgb[2])}"
         data: val.object([("points", .List(move points)), ("mesh_hash", val.str(o.mesh_hash)), ("frame", val.int(frame))])
     }
 }

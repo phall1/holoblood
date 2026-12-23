@@ -29,8 +29,8 @@ priv fn word(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') |
 // Packets
 
 /// Applies the next packet and answers its revision, or nothing at the end.
-priv fn Scene.decode(mut s: Scene, mut input: Reader) -> Option<u64> needs { Source } fails { val.Fail } {
-    let .Some(delta) = header(mut input)? else { return .None }
+priv fn Scene.decode(mut s: Scene, mut r: Reader) -> Option<u64> needs { input.Feed } fails { val.Fail } {
+    let .Some(delta) = header(mut r)? else { return .None }
     let revision = delta.revision
     // The watch cursor starts at 1, independently of scene_revision. Skipping even one patch can
     // silently leave stale transforms or objects.
@@ -39,7 +39,7 @@ priv fn Scene.decode(mut s: Scene, mut input: Reader) -> Option<u64> needs { Sou
     let known: Option<i64> = if s.revision.is_some() { .Some(s.frame) } else { .None }
     s.frame = match delta.frame { .Some(f) => f, .None => val.need(known, "missing initial frame")? }
     s.update_objects(delta.removed, delta.objects)?
-    s.read_meshes(mut input, delta.meshes)?
+    s.read_meshes(mut r, delta.meshes)?
     s.revision = .Some(revision)
     .Some(revision)
 }
@@ -56,7 +56,7 @@ priv fn Scene.update_objects(mut s: Scene, removed: Vec<str>, patches: Vec<Patch
     }
 }
 
-priv fn Scene.read_meshes(mut s: Scene, mut input: Reader, meshes: Vec<Mesh>) needs { Source } fails { val.Fail } {
+priv fn Scene.read_meshes(mut s: Scene, mut r: Reader, meshes: Vec<Mesh>) needs { input.Feed } fails { val.Fail } {
     let budget = CACHE_LIMIT
     val.ensure(meshes.len() <= ITEM_LIMIT, "too many Baku meshes")?
     for mesh in meshes {
@@ -64,7 +64,7 @@ priv fn Scene.read_meshes(mut s: Scene, mut input: Reader, meshes: Vec<Mesh>) ne
         val.ensure(!s.buffers.contains(mesh.mesh_hash), "duplicate mesh")?
         val.ensure(mesh.bytes <= budget, "Baku packet exceeds mesh limit")?
         budget -= mesh.bytes
-        let bytes = exact(mut input, mesh.bytes, "truncated Baku mesh")?
+        let bytes = exact(mut r, mesh.bytes, "truncated Baku mesh")?
         let _ = geometry(bytes)?
         s.buffers.insert(mesh.mesh_hash.clone(), move bytes)
     }
@@ -101,7 +101,7 @@ priv fn entity_id(source: str, name: str) -> str {
     "baku-${std.enc.hex_str(bytes)}"
 }
 
-priv fn instances(source: str, s: Scene) -> world.Entities needs { real.Libm } fails { val.Fail } {
+priv fn instances(source: str, s: Scene) -> world.Entities fails { val.Fail } {
     let out = world.Entities {}
     let left = GEOMETRY_LIMIT
     for o in s.objects.values_view() {
@@ -120,7 +120,7 @@ priv fn instances(source: str, s: Scene) -> world.Entities needs { real.Libm } f
 }
 
 /// Replaces what this session put in the room. Everything is checked before anything changes.
-priv fn replace(mut w: world.World, session: str, s: Scene) -> u64 needs { real.Libm } fails { val.Fail } {
+priv fn replace(mut w: world.World, session: str, s: Scene) -> u64 fails { val.Fail } {
     let source = "baku:$session"
     let imported = instances(source, s)?
     for id in imported.ids {
@@ -150,12 +150,12 @@ priv fn replace(mut w: world.World, session: str, s: Scene) -> u64 needs { real.
 }
 
 /// Applies the one packet in `packet`.
-priv fn apply(mut w: world.World, session: str, packet: [u8]) -> u64 needs { real.Libm } fails { val.Fail } {
+priv fn apply(mut w: world.World, session: str, packet: [u8]) -> u64 fails { val.Fail } {
     let s = Scene {}
-    let input = Reader { held: std.bytes.Bytes.new() }
-    input.held.push_bytes(packet)
-    provide { Whole } { val.ensure(s.decode(mut input)?.is_some(), "empty Baku snapshot")? }
-    val.ensure(unread(input) == 0, "unexpected trailing Baku data")?
+    let r = Reader { held: std.bytes.Bytes.new() }
+    r.held.push_bytes(packet)
+    provide { Whole } { val.ensure(s.decode(mut r)?.is_some(), "empty Baku snapshot")? }
+    val.ensure(unread(r) == 0, "unexpected trailing Baku data")?
     replace(mut w, session, s)?
 }
 
@@ -185,7 +185,7 @@ priv fn ending(e: std.sys.Exit) -> str {
 }
 
 /// Imports a Baku session's current scene, and answers how many meshes it has.
-pub fn import(mut w: world.World, session: str) -> u64 needs { real.Libm, std.sys.Process } fails { val.Fail } {
+pub fn import(mut w: world.World, session: str) -> u64 needs { std.sys.Process } fails { val.Fail } {
     check_session(session)?
     let command = std.sys.command("ba")
     for a in ["session", "watch", session.clone(), "--once", "--format", "binary"] { std.sys.arg(mut command, a) }
@@ -212,7 +212,7 @@ pub fn import(mut w: world.World, session: str) -> u64 needs { real.Libm, std.sy
 
 /// Commits the scene to the room and answers the receipt. The room is reloaded after waiting for
 /// the packet, to keep unrelated edits.
-priv fn Scene.commit(s: Scene, room: store.Store, name: str, source: str, revision: u64) -> val.Value needs { real.Libm, std.sys.Fs } fails { val.Fail } {
+priv fn Scene.commit(s: Scene, room: store.Store, name: str, source: str, revision: u64) -> val.Value needs { std.sys.Fs } fails { val.Fail } {
     let w = room.load(name)?
     let count = replace(mut w, source, s)?
     let saved = room.commit(name, w.revision, w)?
@@ -223,16 +223,16 @@ priv fn Scene.commit(s: Scene, room: store.Store, name: str, source: str, revisi
 }
 
 /// Commits every packet on standard input to the room `name`, with one receipt line each.
-pub fn stream(room: store.Store, name: str, source: str) needs { real.Libm, std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
-    provide { FromStdin } { follow(room, name, source)? }
+pub fn stream(room: store.Store, name: str, source: str) needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    provide { input.FromStdin } { follow(room, name, source)? }
 }
 
-priv fn follow(room: store.Store, name: str, source: str) needs { real.Libm, Source, std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+priv fn follow(room: store.Store, name: str, source: str) needs { input.Feed, std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
     check_session(source)?
     let _ = room.load(name)?
-    let input = Reader { held: std.bytes.Bytes.new() }
+    let r = Reader { held: std.bytes.Bytes.new() }
     let s = Scene {}
-    while s.decode(mut input)? is .Some(revision) {
+    while s.decode(mut r)? is .Some(revision) {
         let line = s.commit(room, name, source, revision)?.encode()
         try { std.sys.Stdio.write_out("$line\n")? } catch { e => fail store.io_fail(e) }
     }

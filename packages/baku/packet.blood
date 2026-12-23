@@ -1,22 +1,8 @@
 /// Baku's packets: a big-endian length, that much JSON, then the bytes of each mesh it lists.
 namespace baku
 
-/// Where packets come from.
-priv service Source {
-    /// Appends at most `max` more bytes; 0 at the end.
-    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail }
-}
-
-priv layer FromStdin(): Source needs { std.sys.Stdio } {
-    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail } {
-        try { std.sys.Stdio.read_in_max(mut into, max)? } catch { e => fail store.io_fail(e) }
-    }
-}
-
 /// Bytes that are all here already.
-priv layer Whole(): Source { fn more(mut _into: std.bytes.Bytes, _max: u64) -> u64 fails { val.Fail } { 0 } }
-
-priv const READ: u64 = 1_048_576
+priv layer Whole(): input.Feed { fn more(mut _into: std.bytes.Bytes, _max: u64) -> u64 fails { val.Fail } { 0 } }
 
 /// Bytes read ahead of `at`.
 priv struct Reader { held: std.bytes.Bytes, at: u64 = 0 }
@@ -24,15 +10,15 @@ priv struct Reader { held: std.bytes.Bytes, at: u64 = 0 }
 priv fn unread(r: Reader) -> u64 { r.held.len() - r.at }
 
 /// Whether another byte comes before the end.
-priv fn ready(mut r: Reader) -> bool needs { Source } fails { val.Fail } {
+priv fn ready(mut r: Reader) -> bool needs { input.Feed } fails { val.Fail } {
     if unread(r) > 0 { return true }
     r.held.clear()
     r.at = 0
-    Source.more(mut r.held, READ)? > 0
+    input.Feed.more(mut r.held, input.BLOCK)? > 0
 }
 
 /// Exactly `n` bytes, or `what` was cut short.
-priv fn exact(mut r: Reader, n: u64, what: str) -> Vec<u8> needs { Source } fails { val.Fail } {
+priv fn exact(mut r: Reader, n: u64, what: str) -> Vec<u8> needs { input.Feed } fails { val.Fail } {
     if unread(r) < n && r.at > 0 {
         let rest = std.slice.to_vec(r.held.view_range(r.at, r.held.len()))
         r.held.clear()
@@ -40,7 +26,7 @@ priv fn exact(mut r: Reader, n: u64, what: str) -> Vec<u8> needs { Source } fail
         r.at = 0
     }
     while unread(r) < n {
-        if Source.more(mut r.held, std.num.max(READ, n - unread(r)))? == 0 { fail bad("$what: failed to fill whole buffer") }
+        if input.Feed.more(mut r.held, std.num.max(input.BLOCK, n - unread(r)))? == 0 { fail bad("$what: failed to fill whole buffer") }
     }
     r.at += n
     std.slice.to_vec(r.held.view_range(r.at - n, r.at))
@@ -145,12 +131,12 @@ priv fn read_delta(v: val.Value) -> Delta fails { val.Fail } {
 }
 
 /// The next packet's JSON. The end is clean only between packets.
-priv fn header(mut input: Reader) -> Option<Delta> needs { Source } fails { val.Fail } {
-    if !ready(mut input)? { return .None }
-    let prefix = exact(mut input, 4, "truncated Baku length")?
+priv fn header(mut r: Reader) -> Option<Delta> needs { input.Feed } fails { val.Fail } {
+    if !ready(mut r)? { return .None }
+    let prefix = exact(mut r, 4, "truncated Baku length")?
     let size = (prefix[0].to_u64() << 24) | (prefix[1].to_u64() << 16) | (prefix[2].to_u64() << 8) | prefix[3].to_u64()
     val.ensure(size <= HEADER_LIMIT, "Baku header exceeds 16 MiB")?
-    let delta = read_delta(val.parse_unique(exact(mut input, size, "truncated Baku header")?)?)?
+    let delta = read_delta(val.parse_unique(exact(mut r, size, "truncated Baku header")?)?)?
     if delta.schema != SCHEMA { fail bad("unsupported Baku schema: ${delta.schema}") }
     .Some(move delta)
 }
