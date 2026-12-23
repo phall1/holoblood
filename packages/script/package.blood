@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "analysis", allow_ffi: true }
         Dep { name: "charts" }
+        Dep { name: "evidence_case", allow_ffi: true }
         Dep { name: "instruments", allow_ffi: true }
         Dep { name: "projection", allow_ffi: true }
         Dep { name: "psychoscript" }

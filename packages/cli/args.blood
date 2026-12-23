@@ -4,14 +4,14 @@ namespace holo
 @derive(cli.Command)
 @cli.Command(name: "holo", about: "HoloRune • programmable visual computing engine", version: "holorune 0.1.0")
 pub struct Args {
-    root: str = ".holorune"
+    root: Path = Path { text: ".holorune" }
     @cli.Command(short: "s")
     session: str = "default"
     command: Cmd
 }
 
 /// The viewport of `inspect` and `render`.
-@derive(cli.Command)
+@derive(cli.Command, Copy)
 pub struct Frame {
     width: u32 = 1600
     height: u32 = 900
@@ -22,8 +22,8 @@ pub struct Frame {
 pub enum Cmd {
     @cli.Command(help: "Package a registered image pair and its analysis into an offline review")
     Compare {
-        @cli.Command(positional: true) directory: str
-        @cli.Command(short: "o") out: str
+        @cli.Command(positional: true) directory: Path
+        @cli.Command(short: "o") out: Path
         title: str = "Image comparison"
         before: Option<str> = .None
         after: Option<str> = .None
@@ -32,13 +32,13 @@ pub enum Cmd {
     @cli.Command(help: "Execute a native analysis and editing plan atomically. See `holo describe run`")
     Run {
         @cli.Command(positional: true, help: "JSON plan or - for standard input", conflicts: "stream") file: str = "-"
-        @cli.Command(help: "Refresh from four local snapshots before the plan's steps") maritime: Option<str> = .None
+        @cli.Command(help: "Refresh from four local snapshots before the plan's steps") maritime: Option<Path> = .None
         @cli.Command(help: "Read one atomic plan per line from stdin. Stops on the first error") stream: bool
     }
     @cli.Command(help: "Validate maritime evidence, trace a path, or export the interactive observatory")
     Observe {
-        @cli.Command(help: "Directory containing ais, ports, registry and sanctions JSON snapshots") data: str = "maritime/data"
-        @cli.Command(short: "o", help: "Create a self-contained HTML workspace") out: Option<str> = .None
+        @cli.Command(help: "Directory containing ais, ports, registry and sanctions JSON snapshots") data: Path = Path { text: "maritime/data" }
+        @cli.Command(short: "o", help: "Create a self-contained HTML workspace") out: Option<Path> = .None
         @cli.Command(help: "Entity ID to inspect, e.g. imo: followed by seven digits") from: Option<str> = .None
         @cli.Command(help: "Find the shortest documentary path to this entity", require: "from") to: Option<str> = .None
         @cli.Command(help: "Restrict path evidence to effective time (Unix seconds)") at: Option<i64> = .None
@@ -52,23 +52,23 @@ pub enum Cmd {
     Compose {
         @cli.Command(positional: true, help: "JSON recipe or - for stdin") file: str
         @cli.Command(help: "Separate JSON array of records (instead of inline rows)") data: Option<str> = .None
-        @cli.Command(short: "o", help: "Create this offline HTML file. Omit to validate and inspect only") out: Option<str> = .None
+        @cli.Command(short: "o", help: "Create this offline HTML file. Omit to validate and inspect only") out: Option<Path> = .None
     }
     @cli.Command(help: "Evaluate a portable .holo program without creating a session")
     Eval {
         @cli.Command(positional: true) file: str = "-"
         time: f64 = 0.0
-        @cli.Command(help: "JSON object of named scalar values") inputs: str = "{}"
-        png: Option<str> = .None
-        wav: Option<str> = .None
+        @cli.Command(help: "JSON object of named scalar values") inputs: Inputs = Inputs { values: engine.Table {} }
+        png: Option<Path> = .None
+        wav: Option<Path> = .None
         @cli.Command(help: "Include structural addresses, clock and state in the receipt") inspect: bool
     }
     @cli.Command(help: "Stateful .holo runtime: one JSON request per line over stdio")
     Live
     @cli.Command(help: "Play an x/y/z program in Rune and hot-reload saved edits")
     Play {
-        @cli.Command(positional: true) file: str
-        inputs: str = "{}"
+        @cli.Command(positional: true) file: Path
+        inputs: Inputs = Inputs { values: engine.Table {} }
     }
     @cli.Command(help: "Create an empty session or resume it without resetting")
     Open
@@ -122,7 +122,7 @@ pub enum Cmd {
     Locate { @cli.Command(positional: true) id: u32 }
     @cli.Command(help: "Render timestamped PNGs from one session revision on one GPU device")
     Frames {
-        @cli.Command(positional: true, help: "Must not exist. The manifest is written last", require: "times") directory: str
+        @cli.Command(positional: true, help: "Must not exist. The manifest is written last", require: "times") directory: Path
         @cli.Command(help: "Comma-separated times in seconds, in output order", delimiter: ",", allow_hyphen_values: true) times: Vec<f64>
         width: u32 = 1600
         height: u32 = 900
@@ -143,7 +143,7 @@ pub enum Cmd {
     @cli.Command(help: "Save a GPU-rendered PNG")
     Render {
         @cli.Command(help: "Omit the screen-space labels and header") clean: bool
-        @cli.Command(positional: true) file: str
+        @cli.Command(positional: true) file: Path
         frame: Frame
     }
     @cli.Command(help: "Count lon,lat CSV or little-endian f32 pairs into a fresh atlas")
@@ -157,7 +157,7 @@ pub enum Cmd {
     Show { @cli.Command(help: "Link the atlas and relationship graph side by side") linked: bool }
     @cli.Command(help: "Capture the full Rune application including the inspector")
     Capture {
-        @cli.Command(positional: true) file: str
+        @cli.Command(positional: true) file: Path
         @cli.Command(help: "Capture linked atlas and graph panes") linked: bool
     }
     @cli.Command(help: "Serve a session over MCP stdio")
@@ -169,5 +169,33 @@ pub enum Cmd {
 }
 
 /// The evidence sources `observe --exclude` takes.
-@derive(cli.Value, std.Eq, std.Show)
+@derive(cli.Value, Copy, std.Eq, std.Show)
 pub enum Source { Registry, Sanctions }
+
+/// A path. An empty one is a usage error.
+pub struct Path { text: str }
+
+impl cli.Value for Path {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = std.Vec.pop(mut texts) ?? ""
+        if text == "" { fail cli.ValueError { text: "", expected: "a path" } }
+        Path { text }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+/// The scalar inputs of a `.holo` program, as one JSON object.
+pub struct Inputs { values: engine.Table<f64> }
+
+impl cli.Value for Inputs {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = std.Vec.pop(mut texts) ?? ""
+        try { Inputs { values: artifact.parse_inputs(text)? } } catch { val.Fail { message } => fail cli.ValueError { text: text.clone(), detail: "invalid --inputs: $message" } }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+/// The text of an optional path.
+fn text_of(path: Option<Path>) -> Option<str> { match path { .Some(p) => .Some(p.text.clone()), .None => .None } }

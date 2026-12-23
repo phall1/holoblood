@@ -6,11 +6,12 @@ const DEFAULT_WIDTH: u32 = 960
 const DEFAULT_HEIGHT: u32 = 540
 const NAMES: [str; 12] = ["guide", "script", "read", "run", "inspect", "query", "diff", "snapshot", "restore", "preview", "compose", "materialize"]
 
+@derive(Copy)
 priv struct Frame { width: u32 = DEFAULT_WIDTH, height: u32 = DEFAULT_HEIGHT }
 
 priv struct Materialize {
     program: val.Value
-    inputs: Vec<(str, f64)> = []
+    inputs: engine.Table<f64> = engine.Table {}
     time: f64 = 0.0
     preview: bool = false
     frame: Frame = Frame {}
@@ -137,16 +138,16 @@ priv fn parse_materialize(args: val.Value) -> Materialize fails { val.Fail } {
     m
 }
 
-priv fn parse_inputs(v: val.Value) -> Vec<(str, f64)> fails { val.Fail } {
-    let out: Vec<(str, f64)> = []
+priv fn parse_inputs(v: val.Value) -> engine.Table<f64> fails { val.Fail } {
+    let out: engine.Table<f64> = engine.Table {}
     match v {
-        .Object(f) => for i in 0..f.len() { out.push((f.keys[i].clone(), world.f64_from(f.items[i])?)) }
+        .Object(f) => for i in 0..f.len() { let _ = out.put(f.keys[i].clone(), world.f64_from(f.items[i])?) }
         _ => fail world.wrong_type(v, "a map")
     }
     out
 }
 
-priv fn invoke(s: store.Store, session: str, call: Call, id: val.Value) -> val.Value needs { std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+priv fn invoke(s: store.Store, session: str, call: Call, id: val.Value) -> val.Value needs { std.sys.Fs, std.sys.Clock, real.Libm, engine.Math, gpu.Metal } fails { val.Fail } {
     match call {
         .Script { code, dry_run } => text(api.apply(s, session, code, dry_run)?)
         .Read => text(api.describe_world(s.load(session)?))
@@ -173,9 +174,13 @@ priv fn invoke(s: store.Store, session: str, call: Call, id: val.Value) -> val.V
                 if encoded(reply_to(id, text(receipt))) < MAX_LINE { .None } else { .Some("encoded run response exceeds 1 MiB") }
             })?)
         } catch { e => fail val.fail_with(e.message) }
-        _ => {
-            fail val.Fail { message: "not available yet" }
+        .Guide => text(api.guide())
+        .Preview { frame } => {
+            frame.check()?
+            val.object([("content", val.Value.List([image(api.preview(s.load(session)?, frame.width, frame.height)?)]))])
         }
+        .Compose { recipe, html } => try { composition(recipe, html)? } catch { e => fail val.fail_with(e.message) }
+        .Materialize { args } => materialized(args)?
     }
 }
 
@@ -192,6 +197,42 @@ priv fn text_part(s: str) -> val.Value { val.object([("type", val.str("text")), 
 
 priv fn refused(message: str) -> val.Value {
     val.object([("isError", .Bool(true)), ("content", val.Value.List([text_part(message)]))])
+}
+
+priv fn image(png: [u8]) -> val.Value {
+    val.object([("type", val.str("image")), ("mimeType", val.str("image/png")), ("data", val.str(std.enc.base64_str(png, .Standard)))])
+}
+
+priv fn composition(recipe: val.Value, html: bool) -> val.Value needs { engine.Math } fails { val.Fail } {
+    let package = compose.compile(recipe.clone())?
+    let content: Vec<val.Value> = [text_part(package.report().encode())]
+    if html {
+        content.push(val.object([
+            ("type", val.str("resource"))
+            ("resource", val.object([("uri", val.str("holorune://composition/view.html")), ("mimeType", val.str("text/html")), ("text", val.str(package.html()))]))
+        ]))
+    }
+    val.object([("content", .List(move content))])
+}
+
+/// One frame of a `.holo` program, summarized and optionally drawn, without a session.
+priv fn materialized(m: Materialize) -> val.Value needs { engine.Math, real.Libm, gpu.Metal } fails { val.Fail } {
+    m.frame.check()?
+    let e = engine.Engine.new()
+    let receipt = e.load_str(m.program.encode())?
+    let outputs = e.frame(m.time, m.inputs)?
+    let report = val.object([("receipt", receipt.to_value()), ("outputs", engine.summarize(outputs))])
+    let pictures: Vec<val.Value> = []
+    if m.preview {
+        let drawn = materialize.scene(outputs, m.frame.width, m.frame.height)?
+        report.set("truncated", .Bool(drawn.truncated))
+        pictures.push(image(api.scene_png(drawn, m.frame.width, m.frame.height)?))
+    }
+    let body = report.encode()
+    val.ensure(body.len() <= MAX_LINE, "Materialization result exceeds 1 MiB")?
+    let content: Vec<val.Value> = [text_part(body)]
+    for picture in move pictures { content.push(move picture) }
+    val.object([("content", .List(move content))])
 }
 
 priv fn analysis_result(v: val.Value) -> val.Value fails { val.Fail } {

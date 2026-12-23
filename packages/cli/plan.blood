@@ -25,19 +25,8 @@ priv fn run_plan(s: store.Store, name: str, maritime: Option<str>, source: [u8])
         if v.is_object() { fail e }
         fail val.Fail { message: "${e.message}${stopped_at(source, v)}" }
     } }
-    if maritime is .Some(dir) { plan.prepend_maritime(snapshots(dir)?) }
+    if maritime is .Some(dir) { plan.prepend_maritime(observatory.snapshots(dir)?) }
     operations.run(s, name, plan, PLAN_LIMIT)?
-}
-
-/// The four local maritime snapshots of a directory.
-priv fn snapshots(directory: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
-    let data = val.object([])
-    for key in ["ais", "registry", "sanctions", "ports"] {
-        let path = std.path.join(directory, "$key.json")
-        let source = try { input.read(path)? } catch { e => fail e.within("reading $path") }
-        data.set(key, try { val.parse_unique(source)? } catch { e => fail e.within("parsing $path") })
-    }
-    data
 }
 
 /// Where reading a document that is no object stops: before a list, after anything else.

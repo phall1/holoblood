@@ -15,6 +15,18 @@ TIMED = re.compile(r'"aggregation_seconds":[0-9.e-]+')
 SEED = object()
 
 
+def baku(revision, objects, mesh=True, **more):
+    """One Baku packet: a length, a JSON header, then the meshes (here one triangle)."""
+    triangle = struct.pack("<II9f", 3, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0) + bytes(36) + struct.pack("<3I", 0, 1, 2) + b"\7"
+    head = {"schema": "baku.scene-delta/1", "revision": revision, "frame": 12, "meshes": [{"mesh_hash": "abc", "bytes": len(triangle)}] if mesh else [], "objects": objects, **more}
+    text = json.dumps(head).encode()
+    return struct.pack(">I", len(text)) + text + (triangle if mesh else b"")
+
+
+def plane(name="Test plane", **more):
+    return {"mesh_hash": "abc", "name": name, "visible": True, "matrix_world": [2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1], "material_rgba": [1, 0.2, 0, 1], **more}
+
+
 def step(*args, stdin=b""):
     return list(args), stdin.encode() if isinstance(stdin, str) else stdin
 
@@ -109,11 +121,42 @@ def groups():
             step("run", stdin='{"steps":[{"op":"project","input":[]}]}'), step("run", stdin='{"steps":[{"op":"nearby","input":[]}]}'), step("run", stdin='{"steps":[{"op":"terrain","input":3}]}'),
             step("render", "x.png", "--width", "0"), step("render", "x.png", "--width", "9000"),
         ],
+        "evidence": evidence_steps(),
         "usage": [
             step(), step("bogus"), step("cell", "1"), step("layout", "--steps", "x"), step("cell", "a", "b"), step("--bogus"), step("demo", "--seed", "3"),
             step("run", "a", "--stream"), step("slice", "x", "-1", "2", "3"), step("render"), step("layout", "--steps"), step("-V"), step("--version"),
+            step("--root", "", "list"), step("--root=", "list"), step("render", ""), step("frames", "", "--times", "0"), step("run", "--maritime", ""), step("compare", "", "-o", "a"), step("compare", "a", "-o", ""),
+            step("eval", ""), step("eval", "--png", ""), step("compose", ""), step("compose", "-", "--out="), step("import", ""), step("density", "", "--source", "x"), step("play", ""), step("capture", ""), step("-s", "", "open"),
+            *[step("eval", str(HERE / "demo/orbit.holo"), "--inputs", text) for text in ["[]", '{"a":[1]}', "{", "", '{"a":1,"a":2}', '{"a":1}']], step("play", "x", "--inputs", "[]"),
         ],
     }
+
+
+def evidence_steps():
+    data, aral, vessel = str(HERE / "maritime/data"), str(HERE / "vision/examples/aral/result"), "imo:9144782"
+    add = {"action": "add", "case": "audit", "id": "h1", "kind": "hypothesis", "text": "Registry link is current", "source": "analyst", "reference": "row 24076", "at": 1800000000, "supports": [vessel]}
+    review = {"action": "review", "case": "audit", "id": "h1", "decision": "disputed", "text": "Requires corroboration", "source": "editor", "at": 1800000001}
+    requests = [add, add, {**add, "id": "h2", "competes": ["h1"], "kind": "claim"}, {**add, "id": "h3", "supports": ["nope"]}, {**add, "id": "bad id"}, {**add, "x": 1},
+                {"action": "report", "case": "audit"}, review, {**review, "at": 5}, {**review, "id": "nope"}, {**review, "decision": "certain"},
+                {"action": "report", "case": "audit"}, {"action": "report", "case": "none"}, {"action": "nope"}, {}, 3]
+    plan = lambda op, value: step("run", stdin=json.dumps({"steps": [{"op": op, "input": value}]}))
+    script = lambda value: step("script", stdin=f"return world.case({json.dumps(value)})")
+    paths = ["--from", "designation:RUS2187", "--to", "company:56398"]
+    return [
+        step("run", "--maritime", data, stdin='{"create":true,"steps":[{"op":"path","input":{"from":"imo:9144782","max_hops":2}},{"op":"view","input":"graph"}]}'),
+        step("run", "--maritime", data, stdin='{"dry_run":true,"steps":[{"op":"query","input":{"kind":"node","limit":2}}]}'), step("run", "--maritime", "nowhere", stdin='{"steps":[{"op":"view","input":"graph"}]}'),
+        step("run", "--stream", "--maritime", data, stdin='{"steps":[{"op":"view","input":"atlas"}]}\n{"steps":[{"op":"view","input":"graph"}]}'), step("export"),
+        *[plan("case", r) for r in requests], step("export"), step("restore"), *[script(r) for r in requests], step("export"), step("script", stdin="world.case()"), step("inspect"),
+        step("observe", "--data", data), step("observe", "--data", data, "-o", "page.html"), step("observe", "--data", data, "-o", "page.html"), step("observe", "--data", data, "--out", "off.html", "--offline", "--proximity", *paths),
+        step("observe", "--data", data, *paths), step("observe", "--data", data, *paths, "--exclude", "registry"), step("observe", "--data", data, *paths, "--exclude", "registry,sanctions"), step("observe", "--data", data, *paths, "--exclude", "registry", "--exclude", "sanctions"),
+        step("observe", "--data", data, "--from", vessel, "--at", "1766000000", "--known-at", "1800000000", "--include-regimes"), step("observe", "--data", data, "--from", vessel, "--at=-5"), step("observe", "--data", data, "--from", "nope"),
+        step("observe"), step("observe", "--data", "nowhere"), step("observe", "--data="), step("observe", "--data", ""), step("observe", "--to", "x"), step("observe", "--offline"), step("observe", "--exclude", "ports"), step("observe", "--exclude", "registry,"), step("observe", "--at", "1.5"),
+        step("compare", aral, "-o", "a.html"), step("compare", aral, "-o", "a.html"), step("compare", aral, "--out", "b.html", "--title", "A </script> é", "--before", "2000", "--after=", "--credit", "NASA"), step("compare", "nowhere", "-o", "c.html"), step("compare", aral), step("compare", "-o", "c.html"),
+        step("-s", "room", "open"), step("-s", "room", "baku", "--stream", "scene", stdin=baku(1, [plane()]) + baku(2, [plane("Other")], mesh=False) + baku(3, [], mesh=False, removed=["Test plane"])), step("-s", "room", "export"),
+        step("-s", "room", "baku", "--stream", "scene", stdin=baku(1, [plane()]) + baku(3, [], mesh=False)), step("-s", "room", "baku", "--stream", "scene", stdin=baku(1, [plane()])[:-4]), step("-s", "room", "baku", "--stream", "../bad"),
+        step("-s", "room", "baku", "one"), step("-s", "room", "export"), step("-s", "room", "baku", "gone"), step("-s", "room", "baku", "../bad"), step("-s", "none", "baku", "one"), step("baku"),
+        step("eval", str(HERE / "demo/orbit.holo"), "--time", "1"), step("eval", str(HERE / "demo/orbit.holo"), "--png", "o.png"), step("compose", str(HERE / "demo/harmonics.compose.json"), "-o", "h.html"), step("live", stdin='{"op":"guide"}\n{'),
+    ]
 
 
 def plain_grid(text):
@@ -134,8 +177,17 @@ def files(root):
     return out
 
 
-def run(binary, cwd, args, stdin):
-    p = subprocess.run([binary, *args], input=stdin, capture_output=True, cwd=cwd, timeout=120)
+def stand_in(folder):
+    """A `ba` that replays one packet for the session `one`, so no real Baku session is touched."""
+    pathlib.Path(folder, "packet").write_bytes(baku(1, [plane()]))
+    program = pathlib.Path(folder, "ba")
+    program.write_text(f'#!/bin/sh\n[ "$3" = one ] || {{ echo "no session $3" >&2; exit 3; }}\ncat "{folder}/packet"\n')
+    program.chmod(0o755)
+    return {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"}
+
+
+def run(binary, cwd, args, stdin, env):
+    p = subprocess.run([binary, *args], input=stdin, capture_output=True, cwd=cwd, timeout=120, env=env)
     return p.returncode, TIMED.sub('"aggregation_seconds":0', plain_grid(p.stdout).decode("utf8", "replace")), p.stderr.decode("utf8", "replace")
 
 
@@ -156,14 +208,15 @@ def main():
     for name, steps in groups().items():
         if chosen and name not in chosen:
             continue
-        with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
+        with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right, tempfile.TemporaryDirectory() as tools:
+            env = stand_in(tools)
             for one in steps:
                 if one is SEED:
                     seed(reference, left, right)
                     continue
                 args, stdin = one
                 total += 1
-                want, got = run(reference, left, args, stdin), run(candidate, right, args, stdin)
+                want, got = run(reference, left, args, stdin, env), run(candidate, right, args, stdin, env)
                 # Usage text is each parser's own; the exit code and the stream it goes to are not.
                 if want[0] == 2 and got[0] == 2 and not want[1] and not got[1]:
                     continue

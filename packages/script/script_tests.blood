@@ -104,3 +104,17 @@ test "programs are confined and bounded" {
         }
     }
 }
+
+test "analysis bindings share staged data" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        assert result_of("""
+            world.graph("a",{position:[0,0,1],links:["b"],data:{geo:true,edges:[{to:"b",source:"provider"}]}});
+            world.graph("b",{position:[1,0,0]});
+            let path=world.path({from:"a",to:"b"});
+            let nearest=world.nearby({lon:0,lat:0});
+            world.remove("b");
+            let count=world.volume({id:"bins",cell:0.1}).samples;
+            return [path.path.hops, nearest.hits[0].id, world.path({from:"a"}).neighbors.length,count];
+            """) == "[1,\"a\",0,1]"
+    }
+}

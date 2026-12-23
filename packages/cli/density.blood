@@ -5,9 +5,12 @@ const EARTH: str = "world.globe('earth',{color:'#237491',data:{land:false}});wor
 const LINE_LIMIT: u64 = 256
 const RECORD: u64 = 8
 
-priv fn load_density(s: store.Store, name: str, file: str, source: str, status: str, binary: bool) -> val.Value needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, real.Libm } fails { val.Fail } {
+/// What `density` takes, apart from the points themselves.
+priv struct Upload { file: str, source: str, status: str, binary: bool }
+
+priv fn load_density(s: store.Store, name: str, up: Upload) -> val.Value needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, real.Libm } fails { val.Fail } {
     let start = std.sys.Clock.now()
-    let layer = world.Density { grid: world.Grid.new(counts_of(file, binary)?)?, source: source.clone(), status: status.clone() }
+    let layer = world.Density { grid: world.Grid.new(counts_of(up.file, up.binary)?)?, source: up.source.clone(), status: up.status.clone() }
     layer.validate()?
     let (w, _) = script.execute(world.World {}, EARTH)?
     w.density = .Some(move layer)
