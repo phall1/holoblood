@@ -1,0 +1,151 @@
+/// Filters over entities.
+namespace analysis
+
+pub const GUIDE: str = r#"Query takes a JSON object. All supplied filters must match.
+  {"kind":"node","source":"radar","status":"observed","min_confidence":0.7}
+  {"near":[0,0,0],"radius":2,"since":10,"until":60,"hidden":false}
+  {"bounds":[[-1,-1,-1],[1,1,1]],"linked_to":"hub"}
+  {"id":"hub"} or {"text":"port"} (case-insensitive substring of id or label)
+Spatial tests use entity.position in world units, except that observed tracks
+use their cursor fix. Missing positions and graph-only records are excluded
+from spatial tests. near and radius must be paired.
+since/until are observed_at seconds. Ranges include endpoints; missing confidence
+or time fails the corresponding test. linked_to follows outgoing links.
+Hidden entities are included by default. Returns {count, ids, entities}, with
+ids sorted and entities keyed by id. {} matches everything."#
+
+const FILTERS: [str; 13] = ["id", "kind", "text", "source", "status", "hidden", "linked_to", "min_confidence", "since", "until", "near", "radius", "bounds"]
+
+struct Filter {
+    id: Option<str> = .None
+    kind: Option<str> = .None
+    text: Option<str> = .None
+    source: Option<str> = .None
+    status: Option<str> = .None
+    hidden: Option<bool> = .None
+    linked_to: Option<str> = .None
+    min_confidence: Option<f32> = .None
+    since: Option<f64> = .None
+    until: Option<f64> = .None
+    near: Option<[f32; 3]> = .None
+    radius: Option<f32> = .None
+    bounds: Option<[[f32; 3]; 2]> = .None
+}
+
+priv fn bounds_from(v: val.Value) -> [[f32; 3]; 2] fails { val.Fail } {
+    let .Some(rows) = v.as_list() else { fail world.wrong_type(v, "an array of length 2") }
+    let out: [[f32; 3]; 2] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    for i in 0..std.num.min(rows.len(), 2) { out[i] = world.triple_of(rows[i])? }
+    world.check_length(rows.len(), 2)?
+    out
+}
+
+priv fn Filter.read(mut f: Filter, key: str, v: val.Value) fails { val.Fail } {
+    if key == "id" { f.id = world.opt_str_from(v)? }
+    else if key == "kind" { f.kind = world.opt_str_from(v)? }
+    else if key == "text" { f.text = world.opt_str_from(v)? }
+    else if key == "source" { f.source = world.opt_str_from(v)? }
+    else if key == "status" { f.status = world.opt_str_from(v)? }
+    else if key == "hidden" { f.hidden = .Some(world.bool_from(v)?) }
+    else if key == "linked_to" { f.linked_to = world.opt_str_from(v)? }
+    else if key == "min_confidence" { f.min_confidence = world.opt_f32_from(v)? }
+    else if key == "since" { f.since = world.opt_f64_from(v)? }
+    else if key == "until" { f.until = world.opt_f64_from(v)? }
+    else if key == "near" { f.near = .Some(world.triple_of(v)?) }
+    else if key == "radius" { f.radius = world.opt_f32_from(v)? }
+    else { f.bounds = .Some(bounds_from(v)?) }
+}
+
+priv fn read_filter(v: val.Value) -> Filter fails { val.Fail } {
+    let f = Filter {}
+    for i in 0..world.member_count(v, "Filter")? { f.read(world.member_key(v, i, FILTERS)?, world.member(v, i))? }
+    f
+}
+
+priv fn finite(p: [f32; 3]) -> bool { p[0].is_finite() && p[1].is_finite() && p[2].is_finite() }
+
+priv fn Filter.check(f: Filter) fails { val.Fail } {
+    val.ensure(f.near.is_some() == f.radius.is_some(), "near and radius must be used together")?
+    if f.radius is .Some(r) { val.ensure(r.is_finite() && r >= 0.0, "radius must be nonnegative")? }
+    if f.min_confidence is .Some(c) { val.ensure(c >= 0.0 && c <= 1.0, "min_confidence must be in [0,1]")? }
+    if f.since is .Some(a) { if f.until is .Some(b) { val.ensure(a <= b, "since must not exceed until")? } }
+    if f.near is .Some(p) { val.ensure(finite(p), "coordinates must fit finite f32")? }
+    if f.bounds is .Some(b) {
+        val.ensure(finite(b[0]) && finite(b[1]), "coordinates must fit finite f32")?
+        for i in 0..3u64 { val.ensure(b[0][i] <= b[1][i], "bounds must be [min,max] on all axes")? }
+    }
+}
+
+priv fn cased(c: std.text.Char) -> bool { std.text.lower_char(c) != c || std.text.upper_char(c) != c }
+
+/// Rust's lower case: `std` maps one letter to one, which misses the dotted capital I and the sigma
+/// that ends a word.
+priv fn lower(s: str) -> str {
+    if !s.contains("Σ") && !s.contains("İ") { return s.lower() }
+    let chars: Vec<std.text.Char> = [c for c in s.replace("İ", "i\u{307}").chars()]
+    let out = ""
+    for i in 0..chars.len() {
+        let one = ""
+        one.push_char(chars[i])
+        let ends = one == "Σ" && i > 0 && cased(chars[i - 1]) && (i + 1 == chars.len() || !cased(chars[i + 1]))
+        out.push(if ends { "ς" } else { one.lower() })
+    }
+    out
+}
+
+priv fn parse(v: val.Value) -> Filter fails { val.Fail } {
+    let .Some(object) = v.as_object() else { fail val.Fail { message: "expected a query object" } }
+    for item in object.items { val.ensure(!item.is_null(), "omit unused filters instead of passing null")? }
+    let f = try { read_filter(v)? } catch { val.Fail { message } => fail val.Fail { message: "invalid query filter: $message" } }
+    f.check()?
+    if f.text is .Some(s) { f.text = .Some(lower(s)) }
+    f
+}
+
+/// An absent filter matches anything.
+priv fn same(want: Option<str>, got: str) -> bool { match want { .Some(w) => w == got, .None => true } }
+
+priv fn links_to(want: Option<str>, links: Vec<str>) -> bool {
+    let .Some(id) = want else { return true }
+    for l in links { if l == id { return true } }
+    false
+}
+
+priv fn Filter.matches(f: Filter, id: str, e: world.Entity, w: world.World) -> bool {
+    same(f.id, id) && same(f.kind, e.kind) && same(f.status, e.status) && (f.hidden ?? e.hidden) == e.hidden && links_to(f.linked_to, e.links)
+        && f.mentions(id, e.label) && f.evidence(e) && f.placed(e, w)
+}
+
+priv fn Filter.mentions(f: Filter, id: str, label: str) -> bool {
+    match f.text { .Some(s) => lower(id).contains(s) || lower(label).contains(s), .None => true }
+}
+
+priv fn Filter.evidence(f: Filter, e: world.Entity) -> bool {
+    if !same(f.source, e.source) { return false }
+    if f.min_confidence is .Some(min) { match e.confidence { .Some(c) => { if !(c >= min) { return false } }, .None => return false } }
+    if f.since is .Some(start) { match e.observed_at { .Some(t) => { if !(t >= start) { return false } }, .None => return false } }
+    if f.until is .Some(end) { match e.observed_at { .Some(t) => { if !(t <= end) { return false } }, .None => return false } }
+    true
+}
+
+priv fn Filter.placed(f: Filter, e: world.Entity, w: world.World) -> bool {
+    if f.bounds.is_none() && f.near.is_none() { return true }
+    let .Some(fix) = scene.observed_position(w, e) else { return false }
+    f.spatial(if e.kind == "track" && e.status == "observed" { fix } else { e.position })
+}
+
+priv fn Filter.spatial(f: Filter, p: [f32; 3]) -> bool {
+    if f.bounds is .Some(b) { for i in 0..3u64 { if !(p[i] >= b[0][i] && p[i] <= b[1][i]) { return false } } }
+    let .Some(center) = f.near else { return true }
+    real.widen(p).distance(real.widen(center)) <= (f.radius ?? 0.0).to_f64()
+}
+
+/// Entities matching every filter, as `{count, ids, entities}`.
+pub fn query(w: world.World, filter: val.Value) -> val.Value fails { val.Fail } {
+    let f = parse(filter)?
+    let found = val.Fields {}
+    for i in 0..w.entities.len() {
+        if f.matches(w.entities.ids[i], w.entities.items[i], w) { found.push(w.entities.ids[i], w.entities.items[i].to_value()) }
+    }
+    val.object([("count", .Uint(found.len())), ("ids", val.strs(found.keys)), ("entities", .Object(move found))])
+}

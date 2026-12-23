@@ -1,0 +1,147 @@
+namespace analysis
+
+const EXAMPLE: str = r##"{"time":9,"entities":{"a":{"kind":"node","position":[3,4,0],"label":"Port","source":"radar","status":"observed","confidence":0.5,"observed_at":10,"links":["b"],"data":{"key":1}},"b":{"kind":"node","hidden":true},"c":{"kind":"globe"}}}"##
+
+priv fn example() -> world.World fails { val.Fail } { world.World.from_value(val.parse(EXAMPLE)?)? }
+
+priv fn ids(w: world.World, filter: str) -> str fails { val.Fail } { (query(w, val.parse(filter)?)?.get("ids") ?? val.Value.Null).encode() }
+
+/// Text of the value at a path of object keys.
+priv fn at(v: val.Value, path: [str]) -> str {
+    let here = v.clone()
+    for key in path { here = match here.get(key) { .Some(x) => x.to_owned(), .None => return "nothing at $key" } }
+    here.encode()
+}
+
+test "spatial, temporal and evidence filters combine and include their ends" {
+    let w = example()?
+    assert ids(w, "{\"near\":[0,0,0],\"radius\":5,\"bounds\":[[3,4,0],[3,4,0]],\"since\":10,\"until\":10,\"source\":\"radar\",\"min_confidence\":0.5,\"status\":\"observed\",\"text\":\"PORT\",\"linked_to\":\"b\",\"hidden\":false}")? == "[\"a\"]"
+    assert ids(w, "{}")? == "[\"a\",\"b\",\"c\"]"
+    for none in ["{\"since\":11}", "{\"until\":9}", "{\"min_confidence\":0.51}", "{\"radius\":4,\"near\":[0,0,0],\"kind\":\"node\",\"hidden\":false}"] { assert ids(w, none)? == "[]" }
+    w.entities.items[0].position = [0.1, 0.0, 0.0]
+    assert ids(w, "{\"near\":[0.1,0,0],\"radius\":0,\"bounds\":[[0,0,0],[0.1,0,0]]}")? == "[\"a\"]"
+    assert lower("ΟΔΟΣ İ") == "οδος i\u{307}" && lower("ΣΑ") == "σα"
+}
+
+test "invalid filters are refused" {
+    let w = example()?
+    for bad in [
+        "[]", "{\"unknown\":1}", "{\"kind\":null}", "{\"since\":2,\"until\":1}", "{\"near\":[1,2,3]}", "{\"radius\":1}",
+        "{\"near\":[0,0,0],\"radius\":-1}", "{\"bounds\":[[0,0,0],[1,-1,1]]}", "{\"min_confidence\":2}",
+    ] {
+        let refused = try { let _ = query(w, val.parse(bad)?)?; false } catch { val.Fail { .. } => true }
+        assert refused
+    }
+}
+
+priv fn layout_fails(mut w: world.World, steps: u32, flat: bool) -> bool needs { real.Libm } {
+    try {
+        if flat { planar(mut w, steps)? } else { layout(mut w, steps)? }
+        false
+    } catch { val.Fail { .. } => true }
+}
+
+test "layout repeats and keeps coordinates and metadata" {
+    provide { real.Libm } {
+        let w = example()?
+        layout(mut w, 50)?
+        let a = w.entities.items[0]
+        assert a.position == [3.0, 4.0, 0.0] && at(a.data, ["key"]) == "1"
+        assert at(a.data, ["graph_position"]) != at(w.entities.items[1].data, ["graph_position"]) && w.entities.items[2].data.is_null()
+        w.validate()?
+        let first = w.clone()
+        layout(mut w, 50)?
+        assert w == first
+        w.entities.items[1].data = val.parse("[1]")?
+        let before = w.clone()
+        assert layout_fails(mut w, 2, false) && w == before
+    }
+}
+
+const TETRAHEDRON: str = "{\"entities\":{\"a\":{\"kind\":\"node\",\"links\":[\"b\",\"c\",\"d\"]},\"b\":{\"kind\":\"node\",\"links\":[\"c\",\"d\"]},\"c\":{\"kind\":\"node\",\"links\":[\"d\"]},\"d\":{\"kind\":\"node\"}}}"
+
+priv fn laid_out(w: world.World) -> Vec<real.Vec3> fails { val.Fail } {
+    let out: Vec<real.Vec3> = []
+    for e in w.entities.items {
+        let p = world.f64s_from(e.data.get("graph_position") ?? e.data, 3)?
+        out.push(real.vec3(p[0], p[1], p[2]))
+    }
+    out
+}
+
+test "layout spans a volume and planar clears depth" {
+    provide { real.Libm } {
+        let w = world.World.from_value(val.parse(TETRAHEDRON)?)?
+        let original = w.clone()
+        for flat in [false, true] {
+            if flat { planar(mut w, 0)? } else { layout(mut w, 0)? }
+            assert w == original && layout_fails(mut w, 4_294_967_295, flat) && w == original
+        }
+        layout(mut w, 80)?
+        let p = laid_out(w)?
+        assert p[1].sub(p[0]).cross(p[2].sub(p[0])).dot(p[3].sub(p[0])).abs() > 0.1
+        for v in p { assert v.length() <= 1.250001 }
+        planar(mut w, 80)?
+        for v in laid_out(w)? { assert v.z == 0.0 }
+    }
+}
+
+test "links attract and samples repeat" {
+    provide { real.Libm } {
+        let free = solve(6, [], 60, .Volume)?
+        let linked = solve(6, [Edge { from: 0, to: 5 }], 60, .Volume)?
+        assert linked[0].distance(linked[5]) < free[0].distance(free[5])
+        let n: u64 = 8200
+        let edge: Vec<Edge> = [Edge { from: n - 2, to: n - 1 }]
+        let p = solve(n, edge, 3, .Plane)?
+        assert p[n - 2].distance(p[n - 1]) < p[n - 4].distance(p[n - 3])
+        assert p == solve(n, edge, 3, .Plane)? && p != solve(n, edge, 4, .Plane)?
+    }
+}
+
+test "work limits keep exact runs and charge sampled links" {
+    assert !sampled(1999, 1453, 48)? && !sampled(7000, 4000, 4)? && sampled(7000, 4000, 48)? && sampled(7000, 4000, 200)?
+    for over in [(100_000u64, 200u32), (0u64, 4_294_967_295u32)] {
+        let refused = try { let _ = sampled(7000, over.0, over.1)?; false } catch { val.Fail { .. } => true }
+        assert refused
+    }
+}
+
+test "the graph view separates coincident nodes without moving atlas anchors" {
+    provide { real.Libm } {
+        let w = example()?
+        w.entities.items[0].position = [0.0, 0.0, 0.0]
+        w.entities.items[1].hidden = false
+        let atlas = at(inspect(w, scene.build(w, 800, 600), 800, 600), ["viewport", "points"])
+        layout(mut w, 40)?
+        assert at(inspect(w, scene.build(w, 800, 600), 800, 600), ["viewport", "points"]) == atlas
+        w.view = "graph"
+        let s = scene.build(w, 800, 600)
+        let report = inspect(w, s, 800, 600)
+        assert at(report, ["viewport", "visible"]) == "[\"a\",\"b\"]" && at(report, ["viewport", "unprojected"]) == "[\"c\"]"
+        assert s.points.len() == 2 && (s.points[0].x - s.points[1].x).abs() + (s.points[0].y - s.points[1].y).abs() > 10.0
+    }
+}
+
+test "diff tracks fields and settings" {
+    let before = example()?
+    let after = before.clone()
+    after.time = 12.0
+    after.entities.items[0].confidence = .None
+    let _ = after.entities.remove("c")
+    after.entities.put("d", world.Entity { kind: "globe" })
+    let delta = diff(before, after)
+    assert at(delta, ["changed", "a", "confidence"]) == "{\"before\":0.5,\"after\":null}" && at(delta, ["settings", "time", "after"]) == "12.0"
+    assert at(delta, ["removed"]) == "[\"c\"]" && at(delta, ["added"]) == "[\"d\"]"
+}
+
+test "diagnostics find clipping, overlap and provenance" {
+    let s = scene.Scene {
+        points: [scene.Point { id: "a", x: 10.0, y: 10.0 }, scene.Point { id: "c", x: 100.0, y: 10.0 }]
+        labels: [scene.Label { id: "a", text: "Port", x: 70.0, y: 5.0 }, scene.Label { id: "c", text: "Port", x: 75.0, y: 5.0 }]
+    }
+    let report = inspect(example()?, s, 100, 100)
+    assert at(report, ["hidden"]) == "[\"b\"]" && at(report, ["viewport", "offscreen"]) == "[\"c\"]"
+    assert at(report, ["viewport", "labels", "clipped"]) == "[\"c\"]" && at(report, ["viewport", "labels", "overlaps"]) == "[[\"a\",\"c\"]]"
+    assert at(report, ["provenance", "sources", "radar"]) == "1" && at(report, ["provenance", "future"]) == "[\"a\"]"
+}

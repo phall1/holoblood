@@ -1,0 +1,70 @@
+namespace instruments
+
+priv fn build(entities: str) -> world.World fails { val.Fail } { world.World.from_value(val.parse("{\"entities\":$entities}")?)? }
+
+priv fn item(w: world.World, id: str) -> world.Entity fails { val.Fail } {
+    match w.entities.get(id) { .Some(e) => e.to_owned(), .None => fail val.Fail { message: "no $id" } }
+}
+
+test "distance and projected arc" {
+    provide { real.Libm } {
+        let w = build("{\"a\":{\"kind\":\"node\",\"position\":[3,0,0]},\"b\":{\"kind\":\"node\",\"position\":[0,4,0]},\"o\":{\"kind\":\"node\"}}")?
+        let m = measure(w, "a", "b")?
+        assert m.f64_of("distance") == .Some(5.0) && m.f64_of("great_circle_degrees") == .Some(90.0)
+        assert ((m.f64_of("great_circle_km") ?? 0.0) - 10007.56).abs() < 0.01
+        let at_origin = measure(w, "o", "b")?
+        assert at_origin.has("great_circle_radians") && at_origin.f64_of("great_circle_radians").is_none()
+        let said = try { let _ = measure(w, "a", "missing")?; "" } catch { val.Fail { message } => message }
+        assert said == "unknown entity missing"
+    }
+}
+
+test "both planes clip in local space and keep winding" {
+    let w = build("{\"part\":{\"kind\":\"mesh\",\"position\":[10,0,0],\"data\":{\"points\":[[-2,0,0],[2,0,0],[0,2,0]]}},\"away\":{\"kind\":\"mesh\",\"data\":{\"points\":[[0,0,0],[1,0,0],[1,1,0]]}},\"edge\":{\"kind\":\"node\",\"position\":[11,0,0]},\"outside\":{\"kind\":\"node\",\"links\":[\"away\"]}}")?
+    assert slice(mut w, "x", 9.0, 11.0)? == 3
+    assert item(w, "away")?.hidden && item(w, "outside")?.hidden && !item(w, "edge")?.hidden
+    let p = points(item(w, "part")?)?
+    assert p.len() == 9
+    let area = 0.0f64
+    for i in 0..3u64 {
+        let part = p[i * 3 + 1].sub(p[i * 3]).cross(p[i * 3 + 2].sub(p[i * 3])).z / 2.0
+        assert part > 0.0
+        area += part
+    }
+    assert area == 3.0
+    assert slice(mut w, "x", 9.0, 11.0)? == 0
+}
+
+test "a decimal plane keeps a coplanar face and node" {
+    let w = build("{\"face\":{\"kind\":\"mesh\",\"data\":{\"points\":[[0,0,0.7],[1,0,0.7],[0,1,0.7]]}},\"node\":{\"kind\":\"node\",\"position\":[0,0,0.7]}}")?
+    let before = w.clone()
+    assert slice(mut w, "z", 0.7, 0.7)? == 0 && w == before
+}
+
+test "explode moves parts and keeps their geometry" {
+    provide { real.Libm } {
+        let w = build("{\"left\":{\"kind\":\"mesh\",\"data\":{\"points\":[[-3,0,0],[-1,0,0],[-2,0,0]]}},\"middle\":{\"kind\":\"node\"},\"right\":{\"kind\":\"path\",\"position\":[1,0,0],\"data\":{\"points\":[[0,0,0],[2,0,0]]}},\"hidden\":{\"kind\":\"node\",\"hidden\":true,\"position\":[90,0,0]}}")?
+        let before = w.clone()
+        assert explode(mut w, 2.0)? == 2
+        assert measure(w, "left", "right")?.f64_of("distance") == .Some(8.0)
+        for id in ["left", "right"] { assert item(w, id)?.data == item(before, id)?.data }
+        assert item(w, "hidden")? == item(before, "hidden")?
+    }
+}
+
+priv fn cut_fails(mut w: world.World, axis: str, min: f32, max: f32) -> bool { try { let _ = slice(mut w, axis, min, max)?; false } catch { val.Fail { .. } => true } }
+
+priv fn explode_fails(mut w: world.World, factor: f32) -> bool { try { let _ = explode(mut w, factor)?; false } catch { val.Fail { .. } => true } }
+
+test "invalid operations leave the world alone" {
+    let w = build("{\"a\":{\"kind\":\"node\"},\"b\":{\"kind\":\"node\",\"position\":[0,2,0]}}")?
+    let before = w.clone()
+    assert cut_fails(mut w, "t", 0.0, 1.0) && cut_fails(mut w, "y", 1.0, 0.0)
+    assert explode_fails(mut w, 3.4e38) && explode_fails(mut w, -1.0)
+    assert w == before
+}
+
+test "times read as Rust prints them" {
+    let cases: Vec<(f64, str)> = [(1e-7, "0.0000001"), (-1.25e-9, "-0.00000000125"), (9.0, "9"), (-0.0, "-0"), (1.5, "1.5"), (1e13, "10000000000000")]
+    for c in cases { assert plain(c.0) == c.1 }
+}
