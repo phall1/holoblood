@@ -1,0 +1,14 @@
+/// `baku`: imports the visible meshes of a local Baku session, once or as a stream of changes.
+Package {
+    name: "baku"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "store", caps: [.Fs] }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    caps: [.Fs, .Process, .Stdio]
+    test_caps: [.Env]
+    /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
+    ffi: Ffi { symbols: ["powf"] }
+}

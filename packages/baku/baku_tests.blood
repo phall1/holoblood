@@ -1,0 +1,175 @@
+namespace baku
+
+const HEAD: str = "{\"schema\":\"baku.scene-delta/1\",\"revision\":"
+const EMPTY: str = ",\"frame\":13,\"objects\":[],\"meshes\":[]}"
+const MATRIX: str = "[1,0,0,0,0,1,0,0,0,0,1,0,7,8,9,1]"
+
+priv fn packet(header: str, mesh: [u8]) -> Vec<u8> {
+    let n = header.len()
+    let out: Vec<u8> = [0, ((n >> 16) & 255).to_u8(), ((n >> 8) & 255).to_u8(), (n & 255).to_u8()]
+    for i in 0..n { out.push(header.byte(i)) }
+    for b in mesh { out.push(b) }
+    out
+}
+
+priv fn delta(revision: u64, objects: str, removed: str) -> Vec<u8> {
+    packet("$HEAD$revision,\"objects\":$objects,\"meshes\":[],\"removed\":$removed}", [])
+}
+
+/// One triangle, moved and stretched, with an edge mask.
+priv fn triangle() -> Vec<u8> {
+    let mesh: Vec<u8> = [3, 0, 0, 0, 1, 0, 0, 0]
+    let corners: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    for x in corners { for shift in [0u32, 8, 16, 24] { mesh.push(((x.to_bits() >> shift) & 255).to_u8()) } }
+    for _ in 0..36u64 { mesh.push(0) }
+    let end: [u8; 13] = [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 7]
+    for b in end { mesh.push(b) }
+    let object = "{\"mesh_hash\":\"abc\",\"name\":\"Test plane\",\"visible\":true,\"matrix_world\":[2,0,0,0,0,3,0,0,0,0,1,0,1,2,3,1],\"material_rgba\":[1,0,0,1]}"
+    packet("${HEAD}1,\"frame\":12,\"meshes\":[{\"mesh_hash\":\"abc\",\"bytes\":${mesh.len()}}],\"objects\":[$object]}", mesh)
+}
+
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { for b in p { out.push(b) } }
+    out
+}
+
+priv fn refused(w: world.World, bytes: [u8]) -> str needs { real.Libm } {
+    let next = w.clone()
+    let said = try { let _ = apply(mut next, "a", bytes)?; "accepted" } catch { val.Fail { message } => message }
+    if next == w { said } else { "changed the world" }
+}
+
+test "a transformed triangle arrives and a session refresh keeps to its own meshes" {
+    provide { real.Libm } {
+        let w = world.World {}
+        assert apply(mut w, "a", triangle())? == 1
+        let id = w.entities.ids[0].clone()
+        let e = w.entities.items[0].clone()
+        assert e.position == [1.0, 3.0, -2.0] && e.color == "#ff0000"
+        assert (e.data.get("points") ?? val.Value.Null).encode() == "[[0.0,0.0,-0.0],[2.0,0.0,-0.0],[0.0,0.0,-3.0]]"
+        w.selected = .Some(id.clone())
+        let _ = apply(mut w, "b", triangle())?
+        let _ = apply(mut w, "a", triangle())?
+        assert w.entities.len() == 2 && w.selected == .Some(id.clone())
+        w.entities.put("annotation", world.Entity { kind: "node", links: [id.clone()] })
+        assert apply(mut w, "a", packet("${HEAD}1$EMPTY", []))? == 0
+        assert w.selected.is_none() && w.entities.len() == 2 && !w.entities.has(id)
+        let note = (w.entities.get("annotation") ?? world.Entity { links: ["gone"] }).to_owned()
+        assert note.links.is_empty()
+        w.validate()?
+    }
+}
+
+test "a refresh keeps room links except to removed targets" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let _ = apply(mut w, "a", triangle())?
+        let id = w.entities.ids[0].clone()
+        let _ = apply(mut w, "b", triangle())?
+        let other = (if w.entities.ids[0] == id { w.entities.ids[1] } else { w.entities.ids[0] }).clone()
+        let at = val.need(w.entities.find(id), "lost")?
+        w.entities.items[at].links = [other.clone()]
+        let _ = apply(mut w, "a", triangle())?
+        assert w.entities.items[val.need(w.entities.find(id), "lost")?].links == [other]
+        let _ = apply(mut w, "b", packet("${HEAD}1$EMPTY", []))?
+        assert w.entities.items[0].links.is_empty()
+    }
+}
+
+test "edge masks cover exactly one byte per triangle or are absent" {
+    let mesh: Vec<u8> = Vec.filled(32, 0u8)
+    mesh[4] = 2
+    for want in [true, false, true, false] {
+        assert (try geometry(mesh)).is_ok() == want
+        mesh.push(7)
+    }
+}
+
+test "a malformed snapshot leaves the world intact" {
+    provide { real.Libm, std.sys.SystemProcess } {
+        let w = world.World {}
+        let bytes = triangle()
+        let _ = apply(mut w, "a", bytes)?
+        let last = bytes.len() - 5
+        assert refused(w, bytes[..last]) == "truncated Baku mesh: failed to fill whole buffer"
+        let far = packet("${HEAD}1,\"frame\":1,\"meshes\":[],\"objects\":[{\"name\":\"a\",\"material_rgba\":[1e300,0,0,1]}]}", [])
+        assert refused(w, far) == "number out of range"
+        bytes[last] = 3
+        assert refused(w, bytes) == "invalid Baku vertex index"
+        for name in ["--peer", "../bad", "_bad", ".bad", "", "a".repeat(65)] {
+            let said = try { let _ = import(mut w, name)?; "" } catch { val.Fail { message } => message }
+            assert said == "expected a local Baku session name"
+        }
+    }
+}
+
+// Streams
+
+/// Standard input holding fixed bytes, in small pieces.
+priv layer Played(bytes: Vec<u8>, at: std.cell.Cell<u64>): Source {
+    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail } {
+        let from = at.get()
+        let n = std.num.min(std.num.min(max, 7), bytes.len() - from)
+        into.push_bytes(bytes[from..from + n])
+        at.set(from + n)
+        n
+    }
+}
+
+/// Follows `bytes` into a fresh room. Answers the refusal, if any, and the room.
+priv fn followed(bytes: Vec<u8>) -> (str, world.World) needs { real.Libm, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { val.Fail, std.sys.IoError } {
+    let dir = std.test.TempDir.with_prefix("holo-baku")?
+    defer std.test.TempDir.close_quiet(move dir)
+    let room = store.Store.new(dir.path())
+    room.create("room", world.World {})?
+    let said = provide { Played(bytes.clone(), std.cell.Cell.new(0u64)) } {
+        try { follow(room, "room", "a")?; "" } catch { val.Fail { message } => message }
+    }
+    (said, room.load("room")?)
+}
+
+test "a stream merges partial updates and removals" {
+    provide { real.Libm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let shown = "[{\"name\":\"NAME\",\"visible\":true,\"mesh_hash\":\"abc\",\"matrix_world\":$MATRIX,\"material_rgba\":[0,1,0,1]}]"
+        let (said, w) = followed(joined([
+            triangle(), delta(2, "[{\"name\":\"Test plane\",\"matrix_world\":$MATRIX}]", "[]"), delta(3, shown.replace("NAME", "Copy"), "[]"),
+            delta(4, "[]", "[\"Copy\"]"), delta(5, "[]", "[\"Test plane\"]"), delta(6, shown.replace("NAME", "Test plane"), "[]"),
+            delta(7, "[{\"name\":\"Test plane\",\"material_rgba\":[1,0,0,1]}]", "[]"),
+        ]))?
+        assert said == "" && w.revision == 7 && w.entities.len() == 1
+        let e = w.entities.items[0].clone()
+        assert e.position == [7.0, 9.0, -8.0] && e.color == "#ff0000" && e.data.u64_of("frame") == .Some(12)
+    }
+}
+
+test "an invalid packet stops the stream and keeps the last commit" {
+    provide { real.Libm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let again = packet("${HEAD}2,\"objects\":[],\"meshes\":[{\"mesh_hash\":\"abc\",\"bytes\":8}]}", Vec.filled(8, 0u8))
+        let cut = delta(2, "[]", "[\"Test plane\"]")
+        let _ = try cut.pop()
+        let bad: Vec<(Vec<u8>, str)> = [
+            (delta(1, "[]", "[]"), "unexpected Baku revision 1; restart with a fresh watch"),
+            (delta(3, "[]", "[]"), "unexpected Baku revision 3; restart with a fresh watch"),
+            (again, "duplicate mesh"),
+            (delta(2, "[{\"name\":\"Test plane\",\"mesh_hash\":\"missing\"}]", "[]"), "missing Baku mesh"),
+            (cut, "truncated Baku header: failed to fill whole buffer"),
+        ]
+        for (bytes, want) in bad {
+            let (said, w) = followed(joined([triangle(), bytes.clone()]))?
+            assert said == want && w.revision == 1 && w.entities.len() == 1
+        }
+        let first = triangle()
+        let starts: Vec<(Vec<u8>, str)> = [
+            ([], "empty Baku stream"),
+            (packet("${HEAD}2$EMPTY", []), "unexpected Baku revision 2; restart with a fresh watch"),
+            (std.slice.to_vec(first[..3]), "truncated Baku length: failed to fill whole buffer"),
+            (std.slice.to_vec(first[..first.len() - 1]), "truncated Baku mesh: failed to fill whole buffer"),
+            ([255, 255, 255, 255], "Baku header exceeds 16 MiB"),
+        ]
+        for (bytes, want) in starts {
+            let (said, w) = followed(bytes.clone())?
+            assert said == want && w.revision == 0
+        }
+    }
+}

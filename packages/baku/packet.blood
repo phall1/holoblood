@@ -1,0 +1,176 @@
+/// Baku's packets: a big-endian length, that much JSON, then the bytes of each mesh it lists.
+namespace baku
+
+/// Where packets come from.
+priv service Source {
+    /// Appends at most `max` more bytes; 0 at the end.
+    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail }
+}
+
+priv layer FromStdin(): Source needs { std.sys.Stdio } {
+    fn more(mut into: std.bytes.Bytes, max: u64) -> u64 fails { val.Fail } {
+        try { std.sys.Stdio.read_in_max(mut into, max)? } catch { e => fail store.io_fail(e) }
+    }
+}
+
+/// Bytes that are all here already.
+priv layer Whole(): Source { fn more(mut _into: std.bytes.Bytes, _max: u64) -> u64 fails { val.Fail } { 0 } }
+
+priv const READ: u64 = 1_048_576
+
+/// Bytes read ahead of `at`.
+priv struct Reader { held: std.bytes.Bytes, at: u64 = 0 }
+
+priv fn unread(r: Reader) -> u64 { r.held.len() - r.at }
+
+/// Whether another byte comes before the end.
+priv fn ready(mut r: Reader) -> bool needs { Source } fails { val.Fail } {
+    if unread(r) > 0 { return true }
+    r.held.clear()
+    r.at = 0
+    Source.more(mut r.held, READ)? > 0
+}
+
+/// Exactly `n` bytes, or `what` was cut short.
+priv fn exact(mut r: Reader, n: u64, what: str) -> Vec<u8> needs { Source } fails { val.Fail } {
+    if unread(r) < n && r.at > 0 {
+        let rest = std.slice.to_vec(r.held.view_range(r.at, r.held.len()))
+        r.held.clear()
+        r.held.push_bytes(rest)
+        r.at = 0
+    }
+    while unread(r) < n {
+        if Source.more(mut r.held, std.num.max(READ, n - unread(r)))? == 0 { fail bad("$what: failed to fill whole buffer") }
+    }
+    r.at += n
+    std.slice.to_vec(r.held.view_range(r.at - n, r.at))
+}
+
+priv fn bad(message: str) -> val.Fail { val.Fail { message: message.clone() } }
+
+priv struct Delta {
+    schema: str = ""
+    revision: u64 = 0
+    frame: Option<i64> = .None
+    meshes: Vec<Mesh> = []
+    objects: Vec<Patch> = []
+    removed: Vec<str> = []
+}
+
+priv struct Mesh { mesh_hash: str = "", bytes: u64 = 0 }
+
+/// The changed members of an object, which must be all of them the first time.
+priv struct Patch {
+    name: str = ""
+    visible: Option<bool> = .None
+    mesh_hash: Option<str> = .None
+    matrix_world: Option<Vec<f32>> = .None
+    material_rgba: Option<Vec<f32>> = .None
+}
+
+priv struct Object { name: str, visible: bool, mesh_hash: str, matrix_world: Vec<f32>, material_rgba: Vec<f32> }
+
+priv const HEADER_LIMIT: u64 = 16_777_216
+priv const SCHEMA: str = "baku.scene-delta/1"
+priv const DELTA: [str; 6] = ["schema", "revision", "frame", "meshes", "objects", "removed"]
+priv const MESH: [str; 2] = ["mesh_hash", "bytes"]
+priv const PATCH: [str; 5] = ["name", "visible", "mesh_hash", "matrix_world", "material_rgba"]
+
+/// The members of `v` by name and place. A list holds them in the order of `names`; unknown ones
+/// are skipped.
+priv fn members(v: val.Value, what: str, names: [str]) -> Vec<(str, u64)> fails { val.Fail } {
+    let out: Vec<(str, u64)> = []
+    for i in 0..world.member_count(v, what)? {
+        match v {
+            .Object(f) => { for n in names { if n == f.keys[i] { out.push((n.clone(), i)) } } }
+            _ => out.push((world.member_key(v, i, names)?, i))
+        }
+    }
+    out
+}
+
+priv fn items(v: val.Value) -> view Vec<val.Value> fails { val.Fail } {
+    match v { .List(x) => x, _ => fail world.wrong_type(v, "a sequence") }
+}
+
+/// `n` numbers that fit an `f32`.
+priv fn floats(v: val.Value, n: u64) -> Vec<f32> fails { val.Fail } {
+    let out = world.f32s_from(v, n)?
+    for x in out { val.ensure(x.is_finite(), "number out of range")? }
+    out
+}
+
+priv fn read_mesh(v: val.Value) -> Mesh fails { val.Fail } {
+    let m = Mesh {}
+    for (key, i) in members(v, "Mesh", MESH)? {
+        let item = world.member(v, i)
+        if key == "mesh_hash" { m.mesh_hash = world.str_from(item)? } else { m.bytes = world.count_from(item)? }
+    }
+    world.require(v, "Mesh", MESH, MESH, [])?
+    m
+}
+
+priv fn read_patch(v: val.Value) -> Patch fails { val.Fail } {
+    let p = Patch {}
+    for (key, i) in members(v, "Patch", PATCH)? {
+        let item = world.member(v, i)
+        if key != "name" && item.is_null() { continue }
+        match key {
+            "name" => { p.name = world.str_from(item)? }
+            "visible" => { p.visible = .Some(world.bool_from(item)?) }
+            "mesh_hash" => { p.mesh_hash = .Some(world.str_from(item)?) }
+            "matrix_world" => { p.matrix_world = .Some(floats(item, 16)?) }
+            _ => { p.material_rgba = .Some(floats(item, 4)?) }
+        }
+    }
+    world.require(v, "Patch", PATCH, ["name"], [])?
+    p
+}
+
+priv fn read_delta(v: val.Value) -> Delta fails { val.Fail } {
+    let d = Delta {}
+    for (key, i) in members(v, "Delta", DELTA)? {
+        let item = world.member(v, i)
+        match key {
+            "schema" => { d.schema = world.str_from(item)? }
+            "revision" => { d.revision = world.count_from(item, "u64")? }
+            "frame" => { d.frame = if item.is_null() { .None } else { .Some(world.i64_from(item)?) } }
+            "meshes" => { d.meshes = [read_mesh(x)? for x in items(item)?.view_of()] }
+            "objects" => { d.objects = [read_patch(x)? for x in items(item)?.view_of()] }
+            _ => { d.removed = world.strs_from(item)? }
+        }
+    }
+    world.require(v, "Delta", DELTA, ["schema", "revision", "meshes", "objects"], ["removed"])?
+    d
+}
+
+/// The next packet's JSON. The end is clean only between packets.
+priv fn header(mut input: Reader) -> Option<Delta> needs { Source } fails { val.Fail } {
+    if !ready(mut input)? { return .None }
+    let prefix = exact(mut input, 4, "truncated Baku length")?
+    let size = (prefix[0].to_u64() << 24) | (prefix[1].to_u64() << 16) | (prefix[2].to_u64() << 8) | prefix[3].to_u64()
+    val.ensure(size <= HEADER_LIMIT, "Baku header exceeds 16 MiB")?
+    let delta = read_delta(val.parse_unique(exact(mut input, size, "truncated Baku header")?)?)?
+    if delta.schema != SCHEMA { fail bad("unsupported Baku schema: ${delta.schema}") }
+    .Some(move delta)
+}
+
+/// The whole object: what the patch leaves out stays as it was.
+priv fn merged(p: Patch, old: Option<Object>) -> Object fails { val.Fail } {
+    val.ensure(p.name.len() >= 1 && p.name.len() <= 512, "invalid Baku object name")?
+    let last = match old {
+        .Some(o) => Patch {
+            visible: .Some(o.visible), mesh_hash: .Some(o.mesh_hash.clone()), matrix_world: .Some(o.matrix_world.clone())
+            material_rgba: .Some(o.material_rgba.clone())
+        }
+        .None => Patch {}
+    }
+    let mesh_hash = val.need(if p.mesh_hash.is_some() { p.mesh_hash.clone() } else { last.mesh_hash.clone() }, "missing mesh hash")?
+    val.ensure(mesh_hash.len() >= 1 && mesh_hash.len() <= 128, "invalid mesh hash")?
+    Object {
+        name: p.name.clone(), mesh_hash
+        visible: val.need(if p.visible.is_some() { p.visible } else { last.visible }, "missing visibility")?
+        matrix_world: val.need(if p.matrix_world.is_some() { p.matrix_world.clone() } else { last.matrix_world.clone() }, "missing transform")?
+        material_rgba: val.need(if p.material_rgba.is_some() { p.material_rgba.clone() } else { last.material_rgba.clone() }, "missing material")?
+    }
+}
