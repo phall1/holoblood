@@ -75,7 +75,7 @@ pub fn wrong_type(v: val.Value, expected: str) -> val.Fail {
         .Uint(n) => "integer `$n`"
         .Int(n) => "integer `$n`"
         .Float(_) | .Single(_) => "floating point `${v.encode()}`"
-        .Str(s) => "string \"$s\""
+        .Str(s) => "string ${val.debug(s)}"
         .List(_) => "sequence"
         .Object(_) => "map"
     }
