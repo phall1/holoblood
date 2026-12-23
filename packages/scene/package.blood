@@ -8,5 +8,5 @@ Package {
         Dep { name: "world" }
     ]
     /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
-    ffi: Ffi { symbols: ["sin", "cos"] }
+    ffi: Ffi { symbols: ["sin", "cos", "__sincos_stret", "__sincosf_stret"] }
 }
