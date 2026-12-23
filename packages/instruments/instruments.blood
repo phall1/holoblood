@@ -43,7 +43,7 @@ priv fn plain(x: f64) -> str {
     let zeros = std.num.parse_i64(text[at + 2..]) ?? 1
     let out = if x < 0.0 { "-0." } else { "0." }
     for _ in 1..zeros { out.push("0") }
-    for i in 0..at { if text.byte(i) >= '0' && text.byte(i) <= '9' { out.push_byte(text.byte(i)) } }
+    out.push(text[..at].replace("-", "").replace(".", ""))
     out
 }
 

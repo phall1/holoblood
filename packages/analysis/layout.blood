@@ -162,5 +162,5 @@ priv fn fit(mut points: Vec<real.Vec3>) {
     let center = sum.over(points.len().to_f64())
     let radius: f64 = 1e-6
     for p in points { radius = radius.max(p.distance(center)) }
-    for i in 0..points.len() { points[i] = points[i].sub(center).scale(1.25 / radius) }
+    for p in mut points { p = p.sub(center).scale(1.25 / radius) }
 }
