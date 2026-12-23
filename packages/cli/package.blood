@@ -7,14 +7,12 @@ Package {
         Dep { name: "api", caps: [.Clock, .Fs, .Process, .Stdio], allow_ffi: true }
         Dep { name: "artifact", allow_ffi: true }
         Dep { name: "baku", caps: [.Fs, .Process, .Stdio] }
-        Dep { name: "compare", caps: [.Fs] }
         Dep { name: "engine", allow_ffi: true }
         Dep { name: "feed", allow_ffi: true }
         Dep { name: "gpu", allow_ffi: true }
         Dep { name: "input", caps: [.Fs, .Stdio] }
         Dep { name: "instruments", allow_ffi: true }
         Dep { name: "mcp", caps: [.Clock, .Fs, .Process, .Stdio], allow_ffi: true }
-        Dep { name: "observatory", caps: [.Env, .Fs, .Process, .Stdio] }
         Dep { name: "operations", caps: [.Clock, .Fs], allow_ffi: true }
         Dep { name: "real", allow_ffi: true }
         Dep { name: "room", caps: [.Clock, .Fs, .Scheduler, .Stdio], allow_ffi: true }

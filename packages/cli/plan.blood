@@ -25,7 +25,7 @@ priv fn run_plan(s: store.Store, name: str, maritime: Option<str>, source: [u8])
         if v.is_object() { fail e }
         fail val.Fail { message: "${e.message}${stopped_at(source, v)}" }
     } }
-    if maritime is .Some(dir) { plan.prepend_maritime(observatory.snapshots(dir)?) }
+    if maritime is .Some(dir) { plan.prepend_maritime(snapshots(dir)?) }
     operations.run(s, name, plan, PLAN_LIMIT)?
 }
 
@@ -45,3 +45,14 @@ priv fn stopped_at(source: [u8], v: val.Value) -> str {
 }
 
 priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+/// The four maritime snapshots in a directory, by name.
+priv fn snapshots(directory: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    let data = val.object([])
+    for key in ["ais", "registry", "sanctions", "ports"] {
+        let path = std.path.join(directory, "$key.json")
+        let text = try { input.read(path)? } catch { e => fail e.within("reading $path") }
+        data.set(key, try { val.parse_unique(text)? } catch { e => fail e.within("parsing $path") })
+    }
+    data
+}

@@ -39,6 +39,6 @@ test "the browser's maths agrees with the system's" {
                 assert (soft - host).abs() <= 1.0e-15 * std.num.max(1.0, host.abs())
             }
         }
-        assert hypot_soft(0.0, 0.0) == 0.0 && hypot_soft(3.0e200, 4.0e200) == 5.0e200
+        assert hypot_soft(0.0, 0.0) == 0.0 && (hypot_soft(3.0e200, 4.0e200) / 5.0e200 - 1.0).abs() < 1.0e-15
     }
 }

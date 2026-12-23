@@ -1,4 +1,4 @@
-/// Offline materialization of the documentary graph in maritime/world.js.
+/// The documentary graph of ships, ports, companies and designations.
 namespace maritime
 
 pub const GUIDE: str = r##"Import {ais,ports,registry,sanctions} as in maritime/data/*.json.

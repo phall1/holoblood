@@ -20,33 +20,11 @@ pub struct Frame {
 
 @derive(cli.Command)
 pub enum Cmd {
-    @cli.Command(help: "Package a registered image pair and its analysis into an offline review")
-    Compare {
-        @cli.Command(positional: true) directory: Path
-        @cli.Command(short: "o") out: Path
-        title: str = "Image comparison"
-        before: Option<str> = .None
-        after: Option<str> = .None
-        credit: Option<str> = .None
-    }
     @cli.Command(help: "Execute a native analysis and editing plan atomically. See `holo describe run`")
     Run {
         @cli.Command(positional: true, help: "JSON plan or - for standard input", conflicts: "stream") file: str = "-"
         @cli.Command(help: "Refresh from four local snapshots before the plan's steps") maritime: Option<Path> = .None
         @cli.Command(help: "Read one atomic plan per line from stdin. Stops on the first error") stream: bool
-    }
-    @cli.Command(help: "Validate maritime evidence, trace a path, or export the interactive observatory")
-    Observe {
-        @cli.Command(help: "Directory containing ais, ports, registry and sanctions JSON snapshots") data: Path = Path { text: "maritime/data" }
-        @cli.Command(short: "o", help: "Create a self-contained HTML workspace") out: Option<Path> = .None
-        @cli.Command(help: "Entity ID to inspect, e.g. imo: followed by seven digits") from: Option<str> = .None
-        @cli.Command(help: "Find the shortest documentary path to this entity", require: "from") to: Option<str> = .None
-        @cli.Command(help: "Restrict path evidence to effective time (Unix seconds)") at: Option<i64> = .None
-        @cli.Command(help: "Require evidence fetched by this time (Unix seconds)") known_at: Option<i64> = .None
-        @cli.Command(help: "Omit these sources from traversal", delimiter: ",") exclude: Vec<Source>
-        @cli.Command(help: "Allow paths through shared sanctions regimes") include_regimes: bool
-        @cli.Command(help: "Add derived links to the nearest port within 25 km of each last AIS fix") proximity: bool
-        @cli.Command(help: "Freeze a prefiltered export; never subscribe to a local feed", require: "out") offline: bool
     }
     @cli.Command(help: "Compile data and linked .holo views into one offline interactive page")
     Compose {
@@ -167,10 +145,6 @@ pub enum Cmd {
     @cli.Command(help: "Emit an NDJSON summary when the session revision changes")
     Watch { once: bool }
 }
-
-/// The evidence sources `observe --exclude` takes.
-@derive(cli.Value, Copy, std.Eq, std.Show)
-pub enum Source { Registry, Sanctions }
 
 /// A path. An empty one is a usage error.
 pub struct Path { text: str }

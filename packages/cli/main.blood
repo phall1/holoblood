@@ -32,17 +32,13 @@ priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
     try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
 }
 
-priv fn run(args: Args) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, engine.Math, artifact.Pictures, real.Libm, gpu.Metal } fails { val.Fail } {
+priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, engine.Math, artifact.Pictures, real.Libm, gpu.Metal } fails { val.Fail } {
     let s = store.Store.new(args.root.text)
     let name = args.session.clone()
     match args.command {
         .Run { file, maritime, stream } => run_plans(s, name, file, text_of(maritime), stream)?
-        .Compare { directory, out, title, before, after, credit } => emit(compare.run(compare.Args {
-            directory: directory.text.clone(), out: out.text.clone(), title: title.clone(), before: before.clone(), after: after.clone(), credit: credit.clone()
-        })?)?
         .Eval { .. } | .Compose { .. } => emit(program(args.command)?)?
         .Live => artifact.live()?
-        .Observe { .. } => emit(observe(args.command)?)?
         .Baku { source, stream } => if stream { baku.stream(s, name, source)? } else { emit(import_baku(s, name, source)?)? }
         .Mcp => mcp.serve(s, name)?
         .Stream => stream(s, name)?
@@ -60,14 +56,6 @@ priv fn program(command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, en
         .Compose { file, data, out } => artifact.compose(artifact.Compose { file: file.clone(), data: data.clone(), out: text_of(out) })?
         _ => .Null
     }
-}
-
-priv fn observe(command: Cmd) -> val.Value needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { val.Fail } {
-    let .Observe { data, out, from, to, at, known_at, exclude, include_regimes, proximity, offline } = command else { return .Null }
-    observatory.run(observatory.Args {
-        data: data.text.clone(), out: text_of(out), from: from.clone(), to: to.clone(), at, known_at
-        exclude: [match e { .Registry => "registry", .Sanctions => "sanctions" } for e in exclude], include_regimes, proximity, offline
-    })?
 }
 
 priv fn import_baku(s: store.Store, name: str, source: str) -> val.Value needs { std.sys.Fs, std.sys.Process } fails { val.Fail } {
