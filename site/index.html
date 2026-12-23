@@ -3,84 +3,134 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#08060a">
-  <meta name="description" content="Ask an agent for a world, an animation or a data view. It writes one file, and that file plays anywhere.">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="Ask an agent for a world. It writes one file. That file plays anywhere.">
   <title>HoloBlood</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23d3122a' d='M16 2c5 8 9 12 9 18a9 9 0 0 1-18 0c0-6 4-10 9-18z'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000'/%3E%3Crect x='14' y='6' width='4' height='4' fill='%23fde047'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header>
-  <a class="mark" href="/">HoloBlood</a>
-  <nav><a href="#worlds">Worlds</a><a href="#agents">For agents</a><a href="https://github.com/phall1/holoblood">GitHub</a></nav>
-</header>
+  <a class="skip" href="#name">Skip to the name</a>
 
-<main>
-  <section class="hero">
-    <iframe class="stage" src="/player/?src=/worlds/becoming.json&amp;bare" title="The word HoloRune cracks, melts and pulls itself back together as HoloBlood"></iframe>
-    <div class="say">
-      <h1>One file. Any world.</h1>
-      <p>Ask an agent for a scene, an animation or a data view. It writes one file, and that file plays in any browser. The name above is one of them: drag it.</p>
+  <div class="rail" aria-hidden="true">
+    <div class="rail-move">
+      <p>One file <i></i> Any world <i></i> Drag the name <i></i> The file is the world <i></i> One file <i></i> Any world <i></i> Drag the name <i></i> The file is the world <i></i></p>
+      <p>One file <i></i> Any world <i></i> Drag the name <i></i> The file is the world <i></i> One file <i></i> Any world <i></i> Drag the name <i></i> The file is the world <i></i></p>
     </div>
+  </div>
+
+  <header class="top">
+    <a class="mark" href="/">Holo</a>
+    <nav>
+      <a href="#rooms">Rooms</a>
+      <a href="#agent">An agent</a>
+      <a href="https://github.com/phall1/holoblood">Source</a>
+    </nav>
+  </header>
+
+  <section class="opening" id="name">
+    <iframe class="stage" src="/player/?src=/worlds/becoming.json&amp;bare" title="The word HoloRune cracks, melts, and pulls itself back together as HoloBlood"></iframe>
+    <p class="whisper"><span>00</span> Drag the name.</p>
   </section>
 
-  <section id="worlds">
-    <h2>Every one of these is a file</h2>
-    <p class="lead">Drag to turn, scroll to zoom, click things. One small player opens them all.</p>
-    <div class="wall">
-      <figure class="wide"><iframe loading="lazy" src="/player/?src=/worlds/relay.json" title="Network of cities on a globe"></iframe><figcaption><b>Relay exercise</b> Circuits between 18 cities on NASA’s Earth. The outage is simulated. <a href="https://github.com/phall1/holoblood/blob/main/demo/room.js">Script</a></figcaption></figure>
-      <figure><iframe loading="lazy" src="/player/?src=/worlds/assembly.json" title="Particles assembling into a helix"></iframe><figcaption><b>Assembly</b> 100,000 particles move from a shell to a helix. <a href="https://github.com/phall1/holoblood/blob/main/demo/assembly.js">Script</a></figcaption></figure>
-      <figure><iframe loading="lazy" src="/player/?src=/worlds/sort.json" title="Bubble sort with moving bars"></iframe><figcaption><b>Bubble sort</b> Every swap, in order. <a href="https://github.com/phall1/holoblood/blob/main/demo/bubble-sort.js">Script</a></figcaption></figure>
-      <figure><iframe loading="lazy" src="/player/?src=/worlds/portrait.holo" title="A turning curve computed from a small program"></iframe><figcaption><b>Portrait</b> A curve from a program of a few lines. Move its slider. <a href="https://github.com/phall1/holoblood/blob/main/demo/portrait.holo">Program</a></figcaption></figure>
-      <figure><iframe loading="lazy" src="/player/?src=/worlds/charts.json" title="Sparkline, histogram and vector field"></iframe><figcaption><b>Charts</b> A sparkline, a histogram and a wind field share one space. <a href="https://github.com/phall1/holoblood/blob/main/demo/charts.js">Script</a></figcaption></figure>
-      <figure class="wide"><iframe loading="lazy" src="/player/?src=/worlds/ncsx.json" title="Stellarator coils around a plasma"></iframe><figcaption><b>NCSX stellarator</b> 18 coils and the plasma edge, from published SIMSOPT data. Coil sections are illustrative. <a href="https://github.com/phall1/holoblood/blob/main/demo/ncsx.js">Script</a></figcaption></figure>
-    </div>
+  <section class="creed">
+    <p class="kicker">What it is</p>
+    <h1>Ask for a world.<br>It writes one file.<br><em>The file is the world.</em></h1>
+    <p class="lede">Not a description of a picture. The picture. Motion, evidence, and the thing you can send, all in that file. The name above is one of them, turning HoloRune into HoloBlood.</p>
   </section>
 
-  <section id="agents" class="split">
-    <div>
-      <h2>Built for agents to drive</h2>
-      <p>An agent writes a short script. HoloBlood runs it against the world, checks the result and commits it, or changes nothing. The agent can look at a picture of what it made, compare versions and go back.</p>
-      <p>It works from the command line or as a local MCP server. A desktop window shows each change as it lands.</p>
+  <section class="rooms" id="rooms">
+    <header class="rooms-h">
+      <p class="kicker">Rooms</p>
+      <h2>Six files. The same player.</h2>
+    </header>
+
+    <article class="room wide">
+      <div class="label">
+        <p class="kicker">01 <span>Relay</span></p>
+        <h3>Eighteen cities. One invented delay.</h3>
+        <p>The outage is simulated. The Earth is NASA’s.</p>
+        <a href="https://github.com/phall1/holoblood/blob/main/demo/room.js">The script</a>
+      </div>
+      <iframe loading="lazy" src="/player/?src=/worlds/relay.json" title="Circuits between eighteen cities on a globe"></iframe>
+    </article>
+
+    <article class="room">
+      <div class="label">
+        <p class="kicker">02 <span>Assembly</span></p>
+        <h3>A hundred thousand, finding a helix.</h3>
+        <p>They begin as a shell.</p>
+        <a href="https://github.com/phall1/holoblood/blob/main/demo/assembly.js">The script</a>
+      </div>
+      <iframe loading="lazy" src="/player/?src=/worlds/assembly.json" title="Particles assembling into a helix"></iframe>
+    </article>
+
+    <article class="room flip">
+      <div class="label">
+        <p class="kicker">03 <span>Sort</span></p>
+        <h3>Every swap, in the order it happened.</h3>
+        <p>Nothing is skipped to make it prettier.</p>
+        <a href="https://github.com/phall1/holoblood/blob/main/demo/bubble-sort.js">The script</a>
+      </div>
+      <iframe loading="lazy" src="/player/?src=/worlds/sort.json" title="Bubble sort, every swap"></iframe>
+    </article>
+
+    <article class="room">
+      <div class="label">
+        <p class="kicker">04 <span>Portrait</span></p>
+        <h3>A curve, from a few lines.</h3>
+        <p>There is a slider. Move it.</p>
+        <a href="https://github.com/phall1/holoblood/blob/main/demo/portrait.holo">The program</a>
+      </div>
+      <iframe loading="lazy" src="/player/?src=/worlds/portrait.holo" title="A turning curve computed from a short program"></iframe>
+    </article>
+
+    <article class="room flip">
+      <div class="label">
+        <p class="kicker">05 <span>Charts</span></p>
+        <h3>Three drawings, one room.</h3>
+        <p>A sparkline, a histogram, a wind field.</p>
+        <a href="https://github.com/phall1/holoblood/blob/main/demo/charts.js">The script</a>
+      </div>
+      <iframe loading="lazy" src="/player/?src=/worlds/charts.json" title="A sparkline, a histogram, and a wind field"></iframe>
+    </article>
+
+    <article class="room wide">
+      <div class="label">
+        <p class="kicker">06 <span>Stellarator</span></p>
+        <h3>Eighteen coils, and the edge of a plasma.</h3>
+        <p>From published SIMSOPT data. The coil sections are a drawing, not a measurement.</p>
+        <a href="https://github.com/phall1/holoblood/blob/main/demo/ncsx.js">The script</a>
+      </div>
+      <iframe loading="lazy" src="/player/?src=/worlds/ncsx.json" title="Stellarator coils around a plasma edge"></iframe>
+    </article>
+  </section>
+
+  <section class="agent" id="agent">
+    <div class="agent-copy">
+      <p class="kicker">An agent</p>
+      <h2>It looks, or it changes nothing.</h2>
+      <p>A short script. HoloBlood runs it on a copy, checks the result, and commits it. If the picture is wrong, the file is untouched. The same thing from the command line, or as a local MCP server that opens no port.</p>
+      <p>Host the player once. Point it at any file. No server, and nothing else to install.</p>
     </div>
-    <pre tabindex="0"><code><i># make something</i>
+    <div class="specimen">
+      <pre><code><em># make something</em>
 holo open
 holo script - &lt;&lt;'JS'
-world.put("drop", {kind: "mesh", color: "#d3122a",
+world.put("drop", {kind: "mesh", color: "#fde047",
   data: {points: [[0,1,0], [-1,-1,0], [1,-1,0]]}})
 JS
 
-<i># look at it</i>
+<em># look, then keep the file</em>
 holo render drop.png
-holo show
-
-<i># keep it: this file plays anywhere</i>
 holo export &gt; drop.json</code></pre>
-  </section>
-
-  <section class="split">
-    <div>
-      <h2>Put a world on your page</h2>
-      <p>Host one copy of the player and point it at any file. Nothing else to install, and no server.</p>
+      <pre><code>&lt;iframe src="player/?src=drop.json"&gt;&lt;/iframe&gt;</code></pre>
     </div>
-    <pre tabindex="0"><code>&lt;iframe src="player/?src=drop.json"&gt;&lt;/iframe&gt;</code></pre>
   </section>
 
-  <section class="split">
-    <div>
-      <h2>Written in Blood</h2>
-      <p>The engine, the renderer, the desktop app and the browser player are one <a href="https://blood-lang.org">Blood</a> codebase. The same code builds the scene on your desk and on this page.</p>
-      <p>The desktop tools need a Mac with Apple silicon. The player needs WebGPU or WebGL2.</p>
-    </div>
-    <pre tabindex="0"><code>git clone https://github.com/phall1/holoblood
-cd holoblood &amp;&amp; ./deps.sh
-blood build holo.main --release -o build/holo</code></pre>
-  </section>
-</main>
-
-<footer>
-  <span>Earth imagery: NASA Earth Observatory, Blue Marble: Next Generation.</span>
-  <a href="https://github.com/phall1/holoblood">github.com/phall1/holoblood</a>
-</footer>
+  <footer class="colophon">
+    <p>Written in <a href="https://blood-lang.org">Blood</a>. The desk and this page run the same code. The desk wants a Mac with Apple silicon. The page wants WebGPU, or WebGL2.</p>
+    <p>Earth imagery: NASA Earth Observatory, Blue Marble: Next Generation. <a href="https://github.com/phall1/holoblood">github.com/phall1/holoblood</a></p>
+  </footer>
 </body>
 </html>
