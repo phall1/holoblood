@@ -1,0 +1,203 @@
+Joins longer than a string may be throw "RangeError: Invalid string length".
+`+`, `+=`, replace, replaceAll, encodeURIComponent and String(error) cut the text at 16,777,216 units without a word.
+
+diff -ru a/src/builtin/core.blood b/src/builtin/core.blood
+--- a/src/builtin/core.blood	2026-12-22 22:02:11
++++ b/src/builtin/core.blood	2026-12-22 22:02:11
+@@ -3960,7 +3960,7 @@
+     }
+     if name.len() == 0u64 { return val_str(str_intern(mut vm.strs, msg)) }
+     if msg.len() == 0u64 { return val_str(str_intern(mut vm.strs, name)) }
+-    val_str(str_intern(mut vm.strs, "${name}: ${msg}"))
++    match vm_str_alloc_checked(mut vm, "${name}: ${msg}") { .Some(id) => val_str(id), .None => SLOT_UNDEF }
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff -ru a/src/builtin/web.blood b/src/builtin/web.blood
+--- a/src/builtin/web.blood	2026-12-22 22:02:11
++++ b/src/builtin/web.blood	2026-12-22 22:02:11
+@@ -499,7 +499,7 @@
+             return SLOT_UNDEF
+         }
+         let encoded: str = bi_web_uri_encode(text, kind == 1u64)
+-        return bi_web_str_slot(mut vm, encoded)
++        return match vm_str_alloc_checked(mut vm, encoded) { .Some(id) => val_str(id), .None => SLOT_UNDEF }
+     }
+     let decoded: Option<str> = bi_web_uri_decode(mut vm, text, kind == 2u64)
+     if decoded is .None { return SLOT_UNDEF }
+diff -ru a/src/strings.blood b/src/strings.blood
+--- a/src/strings.blood	2026-12-22 22:02:11
++++ b/src/strings.blood	2026-12-22 22:02:11
+@@ -492,6 +492,15 @@
+     str_alloc_utf16(mut tbl, move units)
+ }
+ 
++/// The longest decimal text of an integer in the i32 range, sign and all.
++priv const INT_DIGITS: u64 = 11u64
++
++/// How many code units the strings `a` and `b` make together.
++@inline
++priv fn str_join_len(tbl: StrTable, a: Slot, b: Slot) -> u64 {
++    str_len_utf16(tbl, val_as_id(a)) + str_len_utf16(tbl, val_as_id(b))
++}
++
+ /// The concatenation `a` ++ `b`, clamped to `MAX_STRING_LEN` code units.
+ ///
+ /// Two ASCII strings are the common case, and the result never copies `a` when it already ends its
+diff -ru a/src/vm/ops.blood b/src/vm/ops.blood
+--- a/src/vm/ops.blood	2026-12-22 22:02:11
++++ b/src/vm/ops.blood	2026-12-22 22:02:11
+@@ -1433,6 +1433,7 @@
+                 if vm.has_fatal { return .None }
+             }
+         }
++        if !vm_join_fits(mut vm, ia, str_len_utf16(vm.strs, ib)) { return .None }
+         if !vm_check_str_limit(mut vm) { return .None }
+         return .Some(val_str(str_concat(mut vm.strs, ia, ib)))
+     }
+@@ -1452,6 +1453,7 @@
+                     }
+                 }
+                 let ni: i64 = if x == 0.0 { 0i64 } else { x.to_i64() }
++                if !vm_join_fits(mut vm, ia, std.text.i64_len(ni)) { return .None }
+                 return .Some(val_str(str_concat_str_i64(mut vm.strs, ia, ni)))
+             }
+         }
+@@ -1493,6 +1495,7 @@
+                 if vm.has_fatal { return .None }
+             }
+         }
++        if !vm_join_fits(mut vm, ia, str_len_utf16(vm.strs, ib)) { return .None }
+         if !vm_check_str_limit(mut vm) { return .None }
+         return .Some(val_str(str_concat(mut vm.strs, ia, ib)))
+     }
+diff -ru a/src/vm.blood b/src/vm.blood
+--- a/src/vm.blood	2026-12-22 22:02:11
++++ b/src/vm.blood	2026-12-22 22:02:11
+@@ -3832,9 +3832,13 @@
+     .Some(str_intern(mut vm.strs, text))
+ }
+ 
+-/// Allocates UTF-8 string `text` with `max_strings` and `max_heap_bytes` checks.
++/// Allocates UTF-8 string `text` with `MAX_STRING_LEN`, `max_strings`, and `max_heap_bytes` checks.
+ priv fn vm_str_alloc_checked(mut vm: Vm, text: str) -> Option<u32> {
+     if text.len() == 0u64 { return .Some(ATOM_EMPTY) }
++    if text.len() > MAX_STRING_LEN && bi_str_utf8_u16_len(text) > MAX_STRING_LEN {
++        vm_throw_range(mut vm, "Invalid string length")
++        return .None
++    }
+     if !vm_check_str_limit(mut vm) { return .None }
+     if vm.limits.has_max_heap_bytes {
+         gc_meter_charge(mut vm.meter, STRING_BYTES + text.len())
+@@ -3842,10 +3846,14 @@
+     .Some(str_alloc(mut vm.strs, text))
+ }
+ 
+-/// Allocates UTF-16 string `units` with `max_strings` and `max_heap_bytes` checks.
++/// Allocates UTF-16 string `units` with `MAX_STRING_LEN`, `max_strings`, and `max_heap_bytes` checks.
+ priv fn vm_str_utf16_checked(mut vm: Vm, move units: Vec<u16>) -> Option<u32> {
+     let n: u64 = units.len()
+     if n == 0u64 { return .Some(ATOM_EMPTY) }
++    if n > MAX_STRING_LEN {
++        vm_throw_range(mut vm, "Invalid string length")
++        return .None
++    }
+     if !vm_check_str_limit(mut vm) { return .None }
+     if vm.limits.has_max_heap_bytes {
+         gc_meter_charge(mut vm.meter, STRING_BYTES + n * 2u64)
+@@ -3889,14 +3897,19 @@
+     .Some(str_slice_utf16(mut vm.strs, id, lo, end))
+ }
+ 
++/// Whether `more` code units still fit after string `a`; throws a RangeError when they do not.
++@inline
++priv fn vm_join_fits(mut vm: Vm, a: u32, more: u64) -> bool {
++    if str_len_utf16(vm.strs, a) + more <= MAX_STRING_LEN { return true }
++    vm_throw_range(mut vm, "Invalid string length")
++    false
++}
++
+ /// Concatenates `a` and `b` with `MAX_STRING_LEN`, `max_strings`, and `max_heap_bytes` checks.
+ priv fn vm_str_concat_checked(mut vm: Vm, a: u32, b: u32) -> Option<u32> {
+     let la: u64 = str_len_utf16(vm.strs, a)
+     let lb: u64 = str_len_utf16(vm.strs, b)
+-    if la + lb > MAX_STRING_LEN {
+-        vm_throw_range(mut vm, "Invalid string length")
+-        return .None
+-    }
++    if !vm_join_fits(mut vm, a, lb) { return .None }
+     if la == 0u64 { return .Some(b) }
+     if lb == 0u64 { return .Some(a) }
+     if !vm_check_str_limit(mut vm) { return .None }
+@@ -5411,8 +5424,9 @@
+                     vm.stack.truncate(n - 1u64)
+                     continue
+                 }
++                // A join past `MAX_STRING_LEN` is left to the general `+`, which throws.
+                 if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(lhs) {
+-                    if val_is_str(rhs) {
++                    if val_is_str(rhs) && str_join_len(vm.strs, lhs, rhs) <= MAX_STRING_LEN {
+                         let joined: u32 = str_concat(mut vm.strs, val_as_id(lhs), val_as_id(rhs))
+                         vm.stack[n - 2u64] = val_str(joined)
+                         vm.stack.truncate(n - 1u64)
+@@ -5420,7 +5434,7 @@
+                     }
+                     if vm_val_is_num(rhs) {
+                         let x: f64 = vm_val_as_num(rhs)
+-                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x {
++                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x && str_len_utf16(vm.strs, val_as_id(lhs)) + INT_DIGITS <= MAX_STRING_LEN {
+                             let joined: u32 = str_concat_str_i64(mut vm.strs, val_as_id(lhs), x.to_i64())
+                             vm.stack[n - 2u64] = val_str(joined)
+                             vm.stack.truncate(n - 1u64)
+@@ -5577,7 +5591,7 @@
+                     // string joined with an integer, whose decimal spelling is written straight into
+                     // the grow arena instead of being formed and then copied. Bounded heaps take the
+                     // cold path so the heap meter accounts for every concatenated grow buffer.
+-                    if !vm.limits.has_max_strings && val_is_str(lhs) && val_is_str(rhs) {
++                    if !vm.limits.has_max_strings && val_is_str(lhs) && val_is_str(rhs) && str_join_len(vm.strs, lhs, rhs) <= MAX_STRING_LEN {
+                         let joined: u32 = str_concat(mut vm.strs, val_as_id(lhs), val_as_id(rhs))
+                         vm.stack[n - 2u64] = val_str(joined)
+                         vm.stack.truncate(n - 1u64)
+@@ -5585,7 +5599,7 @@
+                     }
+                     if !vm.limits.has_max_strings && val_is_str(lhs) && vm_val_is_num(rhs) {
+                         let x: f64 = vm_val_as_num(rhs)
+-                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x {
++                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x && str_len_utf16(vm.strs, val_as_id(lhs)) + INT_DIGITS <= MAX_STRING_LEN {
+                             let joined: u32 = str_concat_str_i64(mut vm.strs, val_as_id(lhs), x.to_i64())
+                             vm.stack[n - 2u64] = val_str(joined)
+                             vm.stack.truncate(n - 1u64)
+@@ -6108,13 +6122,13 @@
+                     continue
+                 }
+                 if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(cur) {
+-                    if val_is_str(rhs) {
++                    if val_is_str(rhs) && str_join_len(vm.strs, cur, rhs) <= MAX_STRING_LEN {
+                         vm.stack[slot] = val_str(str_concat(mut vm.strs, val_as_id(cur), val_as_id(rhs)))
+                         continue
+                     }
+                     if vm_val_is_num(rhs) {
+                         let x: f64 = vm_val_as_num(rhs)
+-                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x {
++                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x && str_len_utf16(vm.strs, val_as_id(cur)) + INT_DIGITS <= MAX_STRING_LEN {
+                             vm.stack[slot] = val_str(str_concat_str_i64(mut vm.strs, val_as_id(cur), x.to_i64()))
+                             continue
+                         }
+@@ -6515,7 +6529,7 @@
+                         vm.stack.truncate(n - 1u64)
+                         continue
+                     }
+-                    if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(cur) && val_is_str(rhs) {
++                    if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(cur) && val_is_str(rhs) && str_join_len(vm.strs, cur, rhs) <= MAX_STRING_LEN {
+                         let joined: u32 = if b == 1u32 {
+                             str_concat_sole(mut vm.strs, val_as_id(cur), val_as_id(rhs))
+                         } else {
+@@ -6527,7 +6541,7 @@
+                     }
+                     if !vm.limits.has_max_heap_bytes && !vm.limits.has_max_strings && val_is_str(cur) && vm_val_is_num(rhs) {
+                         let x: f64 = vm_val_as_num(rhs)
+-                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x {
++                        if x >= -2147483648.0f64 && x <= 2147483647.0f64 && x.trunc() == x && str_len_utf16(vm.strs, val_as_id(cur)) + INT_DIGITS <= MAX_STRING_LEN {
+                             let joined: u32 = str_concat_str_i64(mut vm.strs, val_as_id(cur), x.to_i64())
+                             vm.stack[slot] = val_str(joined)
+                             vm.stack.truncate(n - 1u64)

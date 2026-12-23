@@ -97,6 +97,83 @@ PROGRAMS = {
 }
 
 
+# Texts long enough that a collection runs while they are built. The whole text is compared.
+TEXTS = {
+    "csv of floats, s += x + ','": "let s=''; for(let i=0;i<20000;i++) s+=(i+0.5)+','; return s",
+    "csv, s = s + x": "let s=''; for(let i=0;i<20000;i++) s=s+(i+0.5); return s",
+    "csv, function result": "const f=i=>'<'+i+'>'; let s=''; for(let i=0;i<20000;i++) s+=f(i); return s",
+    "csv, method result": "let s=''; for(let i=0;i<12000;i++) s+=String(i).padStart(6,'0'); return s",
+    "csv, toFixed": "let s=''; for(let i=0;i<20000;i++) s+=(i/7).toFixed(2)+' '; return s",
+    "csv, template": "let s=''; for(let i=0;i<20000;i++) s+=`${i/8},`; return s",
+    "template of itself": "let s=''; for(let i=0;i<20000;i++) s=`${s}${i/8};`; return s",
+    "csv, ints": "let s=''; for(let i=0;i<20000;i++) s+=i; return s",
+    "csv, prefix": "let s=''; for(let i=0;i<20000;i++) s=(i/8)+s; return s",
+    "csv, slice": "const w='abcdefghij'; let s=''; for(let i=0;i<20000;i++) s+=w.slice(i%5,i%5+3); return s",
+    "property": "const o={s:''}; for(let i=0;i<15000;i++) o.s+=(i+0.5)+','; return o.s",
+    "array element": "const o=['']; for(let i=0;i<7000;i++) o[0]+=[i,i+1]; return o[0]",
+    "json": "let s='['; for(let i=0;i<8000;i++) s+=JSON.stringify({i,x:i/3})+','; return s",
+    "replace": "let s='#'.repeat(3000); for(let i=0;i<4000;i++) s=s.replace('#',()=>'<'+i/8+'>'); return s",
+    "toString object": "let s=''; for(let i=0;i<15000;i++) s+={toString:()=>'o'+i}; return s",
+    "concat method": "let s=''; for(let i=0;i<8000;i++) s=s.concat((i/8)+'',','); return s",
+    "array join of temps": "let s=''; for(let i=0;i<8000;i++) s=[s,i/8].join(';'); return s",
+    "object keys": "const o={}; for(let i=0;i<9000;i++) o['k'+i/8+'x'.repeat(900)]=i; return Object.keys(o).map(k=>k.length+k.slice(0,9)).join()",
+}
+PROGRAMS |= {f"text: {name}": code for name, code in TEXTS.items()}
+
+# Every way to make a longer string, one under, at, one over and far over the longest one allowed.
+JOINS = {  # {n} is the wanted length
+    "a + b": "const a=x({n}-3); return a+'end'",
+    "a += b": "let a=x({n}-3); a+='end'; return a",
+    "a += b in loop": "let a=x({n}-6); for(let i=0;i<2;i++) a+='end'; return a",
+    "a += one unit": "let a=x({n}-1); a+='e'; return a",
+    "a += one unit in loop": "let a=x({n}-3); for(const c of 'end') a+=c; return a",
+    "a + int": "const a=x({n}-3); return a+123",
+    "a += int": "let a=x({n}-3); a+=123; return a",
+    "a += int in loop": "let a=x({n}-3); for(let i=0;i<3;i++) a+=i; return a",
+    "a + negative int": "const a=x({n}-3); return a+(-12)",
+    "a + float": "const a=x({n}-3); return a+1.5",
+    "int + a": "const a=x({n}-3); return 123+a",
+    "a + bool": "const a=x({n}-4); return a+true",
+    "a + object": "const a=x({n}-3); return a+{{toString:()=>'end'}}",
+    "a + array": "const a=x({n}-3); return a+[1,2]",
+    "template": "const a=x({n}-3); return `${{a}}end`",
+    "template int": "const a=x({n}-3); return `${{a}}${{123}}`",
+    "template many": "const a=x({n}-6); return `ab${{a}}c${{1}}d${{2}}`",
+    "property +=": "const o={{s:x({n}-3)}}; o.s+='end'; return o.s",
+    "property += int": "const o={{s:x({n}-3)}}; o.s+=123; return o.s",
+    "element +=": "const o=[x({n}-3)]; o[0]+='end'; return o[0]",
+    "closure +=": "let a=x({n}-3); const f=()=>{{a+='end'}}; f(); return a",
+    "class field +=": "class C{{s=x({n}-3); add(){{this.s+='end'}}}} const c=new C(); c.add(); return c.s",
+    "self doubling": "const a=x(Math.floor({n}/2)); return a+a+({n}%2?'e':'')",
+    "two unit text": "const a='\\u00e9'.repeat({n}-3); return a+'end'",
+    "wide text": "const a='\\u4e2d'.repeat({n}-3); return a+'\\u4e2d\\u4e2d\\u4e2d'",
+    "reduce": "return [x({n}-3),'e','nd'].reduce((p,q)=>p+q,'')",
+    "concat": "return x({n}-3).concat('end')",
+    "join": "return [x({n}-3),'nd'].join('e')",
+    "join ints": "return [x({n}-3),1].join('ee')",
+    "String(array)": "return String([x({n}-2),1])",
+    "repeat": "return x({n})",
+    "padStart": "return 'x'.padStart({n},'ab')",
+    "padEnd": "return 'x'.padEnd({n},'ab')",
+    "replace": "return ('a'+x({n}-3)).replace('a','end')",
+    "replaceAll": "return ('a'+x({n}-3)).replaceAll('a','end')",
+    "regex replace": "return ('a'+x({n}-3)).replace(/a/g,'end')",
+    "replace fn": "return ('a'+x({n}-3)).replace(/a/,()=>'end')",
+    "upper of sharp s": "return ('\\u00df'+x({n}-2)).toUpperCase()",
+    "normalize": "return ('\\u00e9'+x({n}-2)).normalize('NFD')",
+    "encodeURIComponent": "return encodeURIComponent(' '+x({n}-3))",
+    "JSON.stringify": "return JSON.stringify(x({n}-2))",
+    "String.raw": "return String.raw`${{x({n}-3)}}end`",
+    "fromCharCode": "return String.fromCharCode(101)+x({n}-1)",
+    "error text": "return String(new Error(x({n}-7)))",
+}
+PROGRAMS |= {
+    f"join: {name}": "const L = 2**24, x = n => 'x'.repeat(n), out = [];\nfor (const n of [L-1, L, L+1, L*1.5]) { try { out.push((() => { "
+    + form.format(n="n") + " })().length) } catch (e) { out.push(e.name + ': ' + e.message) } }\nreturn out"
+    for name, form in JOINS.items()
+}
+
+
 def run(binary, root, code):
     p = subprocess.run([binary, "--root", root, "script", "-", "--dry-run"], input=code.encode(), capture_output=True, timeout=60)
     return p.returncode, p.stdout.decode("utf8", "replace"), p.stderr.decode("utf8", "replace")
