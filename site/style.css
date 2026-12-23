@@ -1,36 +1,11 @@
 @font-face {
-  font-family: Fraunces;
+  font-family: Anton;
   font-style: normal;
-  font-weight: 560;
+  font-weight: 400;
   font-display: swap;
-  src: url("/fonts/fraunces-roman.woff2") format("woff2");
+  src: url("/fonts/anton.woff2") format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
-@font-face {
-  font-family: Fraunces;
-  font-style: italic;
-  font-weight: 520;
-  font-display: swap;
-  src: url("/fonts/fraunces-italic.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: Newsreader;
-  font-style: normal;
-  font-weight: 420;
-  font-display: swap;
-  src: url("/fonts/newsreader-roman.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: Newsreader;
-  font-style: italic;
-  font-weight: 440;
-  font-display: swap;
-  src: url("/fonts/newsreader-italic.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
 @font-face {
   font-family: "Commit Mono";
   font-style: normal;
@@ -40,228 +15,146 @@
 }
 
 :root {
-  --paper: #000;
-  --ink: #e7e5e4;
-  --bright: #fafaf9;
-  --mute: #a8a29e;
-  --rule: #292524;
-  --accent: #fde047;
-  --accent-hot: #fac800;
-  --stage: #181a1d;
-  --serif: Fraunces, "Iowan Old Style", Palatino, serif;
-  --text: Newsreader, "Iowan Old Style", Palatino, serif;
+  --ink: #f2f2ef;
+  --mute: #9b9da3;
+  --dim: #6f6f6f;
+  --rule: #1e1e1e;
+  --yellow: #fde047;
   --mono: "Commit Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --poster: Anton, Impact, sans-serif;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box }
-html { scroll-padding-top: 0 }
+html { background: #000 }
 body {
   margin: 0;
-  background: var(--paper);
+  background: #000;
   color: var(--ink);
-  font: 420 1.2rem/1.45 var(--text);
-  font-optical-sizing: auto;
+  font: 400 1rem/1.5 var(--mono);
   -webkit-font-smoothing: antialiased;
 }
-::selection { background: var(--accent); color: #000 }
+::selection { background: var(--yellow); color: #000 }
 a { color: inherit }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px }
 
 .skip {
   position: absolute;
   left: 1rem;
   top: -4rem;
-  background: var(--bright);
-  color: #000;
-  padding: .4rem .7rem;
   z-index: 3;
+  background: var(--ink);
+  color: #000;
+  padding: .35rem .6rem;
 }
 .skip:focus { top: .6rem }
 
-.rail {
+.shot {
+  position: relative;
+  height: 100svh;
+  background: #000;
   overflow: hidden;
-  border-bottom: 1px solid var(--rule);
-  color: var(--mute);
-  font: .68rem/1 var(--mono);
-  letter-spacing: .22em;
-  text-transform: uppercase;
 }
-.rail-move { display: flex; width: max-content; animation: run 90s linear infinite }
-.rail p { margin: 0; padding: .7rem 0; white-space: nowrap }
-.rail i {
-  display: inline-block;
-  width: .35rem;
-  height: .35rem;
-  margin: 0 1.4rem .08rem;
-  background: var(--accent);
-  vertical-align: middle;
+.shot iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #000;
 }
-@keyframes run { to { transform: translateX(-50%) } }
-
-.top {
+.words {
+  position: relative;
+  z-index: 1;
+  height: 100%;
   display: flex;
+  flex-direction: column;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 1.5rem;
-  width: min(100% - 3rem, 92rem);
-  margin: 0 auto;
-  padding: 1.15rem 0 .9rem;
+  padding: 1.15rem 1.3rem 1.4rem;
+  pointer-events: none;
 }
-.mark {
-  font: 400 .8rem/1 var(--mono);
+.words a, .words nav { pointer-events: auto }
+header, .say { display: flex; justify-content: space-between; gap: 1.5rem; align-items: baseline }
+.words.end { justify-content: flex-end }
+.who {
+  font: .78rem/1 var(--mono);
   letter-spacing: .18em;
   text-transform: uppercase;
   text-decoration: none;
 }
-nav { display: flex; gap: 1.6rem; font: .75rem/1 var(--mono); letter-spacing: .05em; text-transform: uppercase }
+nav { display: flex; gap: 1.25rem }
 nav a { color: var(--mute); text-decoration: none }
-nav a:hover { color: var(--accent-hot) }
+nav a:hover { color: var(--yellow) }
 
-.opening { background: var(--paper) }
-.stage, .room iframe {
-  display: block;
-  width: 100%;
-  border: 0;
-  background: var(--stage);
-}
-.stage { height: calc(100svh - 6.6rem); min-height: 22rem }
-.whisper {
-  display: flex;
-  align-items: baseline;
-  gap: 1rem;
-  width: min(100% - 3rem, 92rem);
-  margin: 0 auto;
-  padding: 1.05rem 0 1.15rem;
-  border-top: 1px solid var(--rule);
-  font: italic 520 clamp(1.6rem, 3vw, 2.4rem)/1 var(--serif);
-  letter-spacing: -.03em;
-}
-.whisper span {
-  font: .68rem/1 var(--mono);
-  font-style: normal;
-  letter-spacing: .18em;
-  color: var(--mute);
-}
-
-.creed, .rooms, .agent, .colophon { width: min(100% - 3rem, 92rem); margin-inline: auto }
-.creed { padding: clamp(5.5rem, 12vw, 9rem) 0 clamp(2rem, 6vw, 4rem) }
-.kicker {
-  margin: 0 0 1rem;
-  font: .68rem/1 var(--mono);
-  letter-spacing: .2em;
-  text-transform: uppercase;
-  color: var(--mute);
-}
-.kicker span { color: var(--mute); letter-spacing: .14em }
-h1, h2, h3 {
+h1 {
   margin: 0;
-  font-family: var(--serif);
-  font-weight: 560;
-  letter-spacing: -.035em;
-  line-height: .92;
+  font: 400 clamp(4.6rem, 16vw, 12.5rem)/.78 var(--poster);
+  letter-spacing: -.02em;
+  text-transform: uppercase;
   text-wrap: balance;
 }
-h1 { font-size: clamp(3.4rem, 8.4vw, 7.6rem); max-width: 14ch }
-h1 em, h3 { font-style: italic; font-weight: 520; color: var(--bright) }
-h2 { font-size: clamp(2.4rem, 5vw, 4.4rem); max-width: 16ch }
-h3 { font-size: clamp(1.8rem, 3vw, 2.7rem); color: var(--bright); max-width: 16ch }
-.lede, .label p, .agent-copy p, .colophon p {
-  max-width: 34rem;
+.say { align-items: flex-end; width: 100% }
+.say p {
+  margin: 0 0 .35rem;
+  max-width: 22rem;
   color: var(--mute);
+  text-align: right;
 }
-.lede { margin: 2rem 0 0; font-size: 1.35rem; line-height: 1.4 }
+.say a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--yellow) }
+.say a:hover { color: var(--yellow) }
 
-.rooms-h { padding-top: clamp(4rem, 10vw, 8rem) }
-.room {
-  display: grid;
-  grid-template-columns: minmax(15rem, 22rem) minmax(0, 1fr);
-  gap: 1.5rem 3.5rem;
-  align-items: end;
-  padding-top: clamp(4.5rem, 9vw, 7.5rem);
+.agent, footer {
+  width: min(100% - 2.6rem, 72rem);
+  margin-inline: auto;
 }
-.room.flip { grid-template-columns: minmax(0, 1fr) minmax(15rem, 22rem) }
-.room.flip .label { order: 2 }
-.room.wide { grid-template-columns: 1fr; align-items: start }
-.room.wide .label { max-width: 36rem; margin-bottom: .4rem }
-.room iframe { height: min(68vh, 36rem) }
-.room.wide iframe { height: min(78vh, 46rem) }
-.label a {
-  display: inline-block;
-  margin-top: 1.1rem;
-  font: .68rem/1 var(--mono);
-  letter-spacing: .16em;
-  text-transform: uppercase;
-  color: var(--bright);
-  text-decoration: none;
-  border-bottom: 1px solid var(--accent);
-  padding-bottom: .15rem;
-}
-.label a:hover { color: var(--accent-hot) }
-.label p { margin: .85rem 0 0 }
-
-.elsewhere {
-  margin-top: clamp(4.5rem, 9vw, 7.5rem);
-  padding-top: 1.4rem;
-  border-top: 1px solid var(--rule);
-  max-width: 38rem;
-}
-.elsewhere p { margin: 0; color: var(--mute) }
-.elsewhere .links { margin-top: 1.1rem; display: flex; flex-wrap: wrap; gap: .4rem 1.2rem }
-.elsewhere a {
-  font: .68rem/1 var(--mono);
-  letter-spacing: .16em;
-  text-transform: uppercase;
-  color: var(--bright);
-  text-decoration: none;
-  border-bottom: 1px solid var(--accent);
-  padding-bottom: .15rem;
-}
-.elsewhere a:hover { color: var(--accent-hot) }
-.elsewhere code { font: .92em var(--mono); color: var(--ink) }
-
 .agent {
   display: grid;
-  grid-template-columns: minmax(16rem, 28rem) minmax(0, 1fr);
+  grid-template-columns: minmax(16rem, 26rem) minmax(0, 1fr);
   gap: 2.5rem 4rem;
-  align-items: start;
-  padding-top: clamp(6rem, 13vw, 10rem);
+  padding: clamp(4.5rem, 10vw, 8rem) 0 2rem;
 }
-.agent-copy p { margin: 1.15rem 0 0 }
-.specimen { border-top: 1px solid var(--rule) }
+h2 {
+  margin: 0;
+  font: 400 clamp(2.4rem, 6vw, 4.6rem)/.84 var(--poster);
+  text-transform: uppercase;
+  letter-spacing: -.02em;
+}
+.agent p { margin: 1.1rem 0 0; color: var(--mute); max-width: 36rem }
+.quiet { color: var(--dim) !important; font-size: .86rem }
+.quiet a { color: var(--mute); margin-left: .7rem; text-decoration: none; border-bottom: 1px solid var(--yellow) }
+.quiet a:hover { color: var(--yellow) }
 .specimen pre {
   margin: 0;
-  padding: 1.4rem 0;
+  padding: 1.15rem 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--rule);
-  font: .92rem/1.65 var(--mono);
-  color: var(--bright);
+  border-top: 1px solid var(--rule);
+  font: .9rem/1.6 var(--mono);
+  color: var(--ink);
 }
-.specimen em { font: italic 440 1.05rem/1.65 var(--text); color: var(--accent) }
+.specimen pre + pre { border-bottom: 1px solid var(--rule) }
+.specimen em { font-style: normal; color: var(--yellow) }
 
-.colophon {
+footer {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 1rem 3rem;
-  margin-top: clamp(5rem, 12vw, 9rem);
-  padding: 1.4rem 0 2.8rem;
+  gap: 1rem 2.5rem;
+  padding: 1.3rem 0 2.4rem;
   border-top: 1px solid var(--rule);
-  font-size: 1rem;
+  color: var(--dim);
+  font-size: .86rem;
 }
-.colophon a { color: var(--bright) }
-.colophon p { margin: 0 }
+footer p { margin: 0; max-width: 36rem }
+footer a { color: var(--mute) }
 
-@media (max-width: 52rem) {
-  .top, .whisper, .creed, .rooms, .agent, .colophon { width: min(100% - 1.6rem, 92rem) }
-  nav { gap: 1rem }
-  .stage { height: 72svh }
-  .room, .room.flip, .agent { grid-template-columns: 1fr }
-  .room.flip .label { order: 0 }
-  .room iframe, .room.wide iframe { height: 62vw; min-height: 16rem }
-  h1 { font-size: clamp(2.8rem, 12vw, 4.2rem) }
+@media (max-width: 46rem) {
+  header, .say { flex-direction: column; align-items: flex-start; gap: .7rem }
+  .say p { text-align: left }
+  h1 { font-size: clamp(3.4rem, 22vw, 6rem) }
+  .agent { grid-template-columns: 1fr }
+  nav { flex-wrap: wrap }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rail-move { animation: none }
+  .shot iframe { pointer-events: auto }
 }

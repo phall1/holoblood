@@ -1,6 +1,7 @@
 // Plays one holoblood.world/1 file. Any page can hold the player:
 //   <script src="PLAYER/gpu.js"></script><script src="PLAYER/player.js" data-src="NAME.json"></script>
-// Without data-src the file is the page's own ?src=NAME.json. Everything about the world itself,
+// Without data-src the file is the page's own ?src=NAME.json. ?bare hides the clock and the
+// note, and starts the motion. Everything about the world itself,
 // its clock and camera included, lives in player.wasm; this handles files, input and labels.
 const script = document.currentScript
 const STYLE = `
@@ -74,7 +75,9 @@ function memory(e) {
 }
 
 async function start() {
-  const name = script.dataset.src ?? new URLSearchParams(location.search).get('src')
+  const params = new URLSearchParams(location.search)
+  const bare = params.has('bare')
+  const name = script.dataset.src ?? params.get('src')
   if (!name) throw Error('Add ?src=NAME.json to the address to choose a world.')
   const [wasm, file] = await Promise.all([load(new URL('player.wasm', script.src)), load(name)])
   stats.wasm_bytes = wasm.length
@@ -178,7 +181,13 @@ async function start() {
     queued = 0
     guard(() => {
       if (last) e.holo_advance(world, Math.min((now - last) / 1000, 0.1))
-      last = draw() ? now : 0
+      let moving = draw()
+      if (bare && !moving && to > from) {
+        e.holo_seek(world, from)
+        e.holo_toggle(world)
+        moving = draw()
+      }
+      last = moving ? now : 0
       if (last) request()
     })
   }
@@ -189,7 +198,11 @@ async function start() {
 
   slider.min = from
   slider.max = to
-  bar.hidden = from === to
+  bar.hidden = bare || from === to
+  if (bare) {
+    $('#note').hidden = true
+    e.holo_toggle(world)
+  }
   slider.addEventListener('input', () => change(() => e.holo_seek(world, slider.valueAsNumber)))
   button.addEventListener('click', () => change(() => e.holo_toggle(world)))
   addEventListener('keydown', (event) => {
