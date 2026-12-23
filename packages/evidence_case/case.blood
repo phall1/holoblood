@@ -1,0 +1,227 @@
+/// Case records are ordinary graph nodes. Durable citations stay separate from live links: removing
+/// an entity prunes links and edge annotations.
+namespace evidence_case
+
+pub const GUIDE: str = r##"Case requests (one per step):
+{"action":"add","case":"audit","id":"claim:1","kind":"claim","text":"Registry links vessel to company","source":"analyst","reference":"registry row 24076","at":1800000000,"supports":["imo:9144782","company:56398"]}
+{"action":"review","case":"audit","id":"claim:1","decision":"accepted","source":"reviewer","text":"Checked registry row","at":1800000001}
+{"action":"report","case":"audit"}
+add creates a new globally unique graph node. kind: annotation, claim, hypothesis, note or source.
+source identifies the author or origin; reference is an optional locator (required on source nodes).
+Optional arrays cites, supports, contradicts, competes name distinct existing entity IDs (32 total).
+supports/contradicts describe the evidence's bearing on this statement. competes links to an earlier
+hypothesis in this case. Claims, hypotheses and annotations need at least one non-competing citation.
+at is integer Unix seconds. Reviews append in nondecreasing time order (64 max per record);
+decision: accepted, rejected, disputed or open. Reviews never change evidence or assign confidence.
+report is read-only. Optional id selects one record; otherwise records are ordered by ID.
+Each citation has its original snapshot, current metadata and state (unchanged, changed or missing).
+Checksums detect content drift, excluding graph layout and styling; they do not authenticate data.
+missing_source flags unavailable provenance. Times and decisions are supplied by the caller.
+Byte limits: case 96, text 4096, source/reference 2048 each, stored record 256 KiB,
+report 1 MiB (select an id to narrow). No files or URLs are fetched."##
+
+const REPORT_BYTES: u64 = 1_048_576
+const ADD_KEYS: [str; 11] = ["case", "id", "kind", "text", "source", "reference", "at", "cites", "supports", "contradicts", "competes"]
+const EVENT_KEYS: [str; 6] = ["case", "id", "decision", "source", "text", "at"]
+const REPORT_KEYS: [str; 2] = ["case", "id"]
+const ACTIONS: [str; 3] = ["add", "review", "report"]
+
+struct Add {
+    record: Record = Record {}
+    id: str = ""
+    cites: Vec<str> = []
+    supports: Vec<str> = []
+    contradicts: Vec<str> = []
+    competes: Vec<str> = []
+}
+
+priv fn read_add(v: val.Value) -> Add fails { val.Fail } {
+    let a = Add {}
+    for i in 0..world.member_count(v, "Add")? {
+        let item = world.member(v, i)
+        match world.member_key(v, i, ADD_KEYS)? {
+            "case" => { a.record.case = world.str_from(item)? }
+            "id" => { a.id = world.str_from(item)? }
+            "kind" => { a.record.kind = kind_from(item)? }
+            "text" => { a.record.text = world.str_from(item)? }
+            "source" => { a.record.source = world.str_from(item)? }
+            "reference" => { a.record.reference = world.opt_str_from(item)? }
+            "at" => { a.record.at = world.i64_from(item)? }
+            "cites" => { a.cites = world.strs_from(item)? }
+            "supports" => { a.supports = world.strs_from(item)? }
+            "contradicts" => { a.contradicts = world.strs_from(item)? }
+            _ => { a.competes = world.strs_from(item)? }
+        }
+    }
+    world.require(v, "Add", ADD_KEYS, ["case", "id", "kind", "text", "source", "at"], [])?
+    a
+}
+
+/// A review request: the case, the record and the event to append.
+priv fn read_event(v: val.Value) -> (str, str, Review) fails { val.Fail } {
+    let (case, id, event) = ("", "", Review {})
+    for i in 0..world.member_count(v, "Review")? {
+        let item = world.member(v, i)
+        match world.member_key(v, i, EVENT_KEYS)? {
+            "case" => { case = world.str_from(item)? }
+            "id" => { id = world.str_from(item)? }
+            "decision" => { event.decision = decision_from(item)? }
+            "source" => { event.source = world.str_from(item)? }
+            "text" => { event.text = world.str_from(item)? }
+            _ => { event.at = world.i64_from(item)? }
+        }
+    }
+    world.require(v, "Review", EVENT_KEYS, EVENT_KEYS, [])?
+    (case, id, event)
+}
+
+priv fn read_report(v: val.Value) -> (str, Option<str>) fails { val.Fail } {
+    let case = ""
+    let id: Option<str> = .None
+    for i in 0..world.member_count(v, "Report")? {
+        let item = world.member(v, i)
+        if world.member_key(v, i, REPORT_KEYS)? == "case" { case = world.str_from(item)? } else { id = world.opt_str_from(item)? }
+    }
+    world.require(v, "Report", REPORT_KEYS, ["case"], [])?
+    (case, id)
+}
+
+priv fn cite(w: world.World, a: Add, relation: Relation, ids: Vec<str>, mut seen: Set<str>, mut out: Vec<Citation>) fails { val.Fail } {
+    for id in ids {
+        if seen.contains(id) { fail val.Fail { message: "duplicate citation $id" } }
+        seen.insert(id.clone())
+        let .Some(e) = w.entities.get(id) else { fail val.Fail { message: "unknown citation $id" } }
+        if relation == .Competes { check_rival(load(w, id, e, a.record.case)?, a.record.at)? }
+        out.push(Citation { id: id.clone(), relation, snapshot: snapshot(e) })
+    }
+}
+
+priv fn citations(w: world.World, a: Add) -> Vec<Citation> fails { val.Fail } {
+    val.ensure(a.cites.len() + a.supports.len() + a.contradicts.len() + a.competes.len() <= 32, "at most 32 citations")?
+    let seen: Set<str> = Set.new()
+    let out: Vec<Citation> = []
+    cite(w, a, .Cites, a.cites, mut seen, mut out)?
+    cite(w, a, .Supports, a.supports, mut seen, mut out)?
+    cite(w, a, .Contradicts, a.contradicts, mut seen, mut out)?
+    cite(w, a, .Competes, a.competes, mut seen, mut out)?
+    out
+}
+
+priv fn added(w: world.World, a: Add) -> world.Entity needs { real.Libm } fails { val.Fail } {
+    val.ensure(!w.entities.has(a.id), "id already exists")?
+    let r = a.record.clone()
+    r.citations = citations(w, a)?
+    check_record(r, a.id)?
+    let record = stored(r)
+    bounded(record)?
+    let edges = [edge(r, c) for c in r.citations]
+    let (y, x) = real.sin_cos(w.entities.len().to_f64() * 2.399963229728653)
+    world.Entity {
+        kind: "node", label: title(r.text), links: [c.id.clone() for c in r.citations], source: r.source.clone(), status: "inferred"
+        observed_at: .Some(r.at.to_f64()), size: 1.2
+        data: val.object([
+            ("owner", val.str(OWNER)), ("graph_only", .Bool(true)), ("graph_position", val.nums([1.1 * x, 1.1 * y, 0.0])),
+            ("edges", .List(move edges)), ("record", move record),
+        ])
+    }
+}
+
+priv fn reviewed(w: world.World, case: str, id: str, move event: Review) -> world.Entity fails { val.Fail } {
+    field(case, "case", 96)?
+    let .Some(e) = w.entities.get(id) else { fail val.Fail { message: "unknown case record" } }
+    let r = load(w, id, e, case)?
+    r.history.push(move event)
+    check_history(r)?
+    let record = stored(r)
+    bounded(record)?
+    let next = e.to_owned()
+    next.data.set("record", move record)
+    next
+}
+
+// Reporting
+
+/// A citation beside what it points to now.
+priv fn compared(w: world.World, c: Citation, mut cache: Map<str, Snapshot>) -> val.Value {
+    let row = citation_value(c)
+    let unsourced = val.is_blank(c.snapshot.source)
+    let .Some(e) = w.entities.get(c.id) else {
+        row.set("missing_source", .Bool(unsourced))
+        row.set("state", val.str("missing"))
+        row.set("current", .Null)
+        return row
+    }
+    let now = cache.get_cloned(c.id) ?? snapshot(e)
+    row.set("current", snapshot_value(now))
+    row.set("state", val.str(if !scene.available(e) { "missing" } else if now == c.snapshot { "unchanged" } else { "changed" }))
+    row.set("missing_source", .Bool(unsourced || val.is_blank(now.source)))
+    cache.insert(c.id.clone(), move now)
+    row
+}
+
+priv fn report_row(w: world.World, id: str, r: Record, mut cache: Map<str, Snapshot>) -> val.Value {
+    let rows: Vec<val.Value> = []
+    for c in r.citations { rows.push(compared(w, c, mut cache)) }
+    let row = record_value(r, move rows)
+    let decision: Decision = if r.history.is_empty() { .Open } else { r.history[r.history.len() - 1].decision }
+    row.set("id", val.str(id))
+    row.set("decision", val.str(decision_name(decision)))
+    row
+}
+
+priv fn report(w: world.World, case: str, only: Option<str>) -> val.Value fails { val.Fail } {
+    field(case, "case", 96)?
+    let cache: Map<str, Snapshot> = Map.new()
+    let rows: Vec<val.Value> = []
+    let bytes = val.object([("case", val.str(case)), ("records", val.list())]).encode().len()
+    for i in 0..w.entities.len() {
+        let id = w.entities.ids[i]
+        let e = w.entities.items[i]
+        let wanted = match only { .Some(x) => x == id, .None => true }
+        if !wanted || !in_case(e, case) { continue }
+        let row = report_row(w, id, load(w, id, e, case)?, mut cache)
+        bytes += row.encode().len() + (if rows.is_empty() { 0u64 } else { 1u64 })
+        val.ensure(bytes <= REPORT_BYTES, "case report exceeds 1 MiB; select an id")?
+        rows.push(move row)
+    }
+    val.ensure(only.is_none() || !rows.is_empty(), "unknown case record")?
+    val.object([("case", val.str(case)), ("records", .List(move rows))])
+}
+
+/// Stores `e`, or restores what was there when the world would no longer be valid.
+priv fn store(mut w: world.World, id: str, move e: world.Entity) fails { val.Fail } {
+    let previous: Option<world.Entity> = match w.entities.get(id) { .Some(old) => .Some(old.to_owned()), .None => .None }
+    w.entities.put(id, move e)
+    let problem: Option<str> = try { w.validate()?; .None } catch { val.Fail { message } => .Some(message) }
+    let .Some(message) = problem else { return }
+    let _ = w.entities.remove(id)
+    match move previous { .Some(old) => w.entities.put(id, move old), .None => () }
+    fail val.Fail { message }
+}
+
+priv fn action_of(request: val.Value) -> u64 fails { val.Fail } {
+    let .Some(tag) = request.get("action") else { fail val.Fail { message: "missing field `action`" } }
+    let name = world.str_from(tag, "variant identifier")?
+    for i in 0..ACTIONS.len() { if ACTIONS[i] == name { return i } }
+    fail world.unknown_variant(name, ACTIONS)
+}
+
+/// Adds or reviews a record, or reports a case without changing anything.
+pub fn apply(mut w: world.World, request: val.Value) -> val.Value needs { real.Libm } fails { val.Fail } {
+    val.ensure(request.is_object(), "expected case request object")?
+    let action = action_of(request)?
+    let body = request.clone()
+    let _ = body.remove("action")
+    if action == 2 {
+        let (case, id) = read_report(body)?
+        return report(w, case, id)?
+    }
+    if action == 0 {
+        let a = read_add(body)?
+        store(mut w, a.id, added(w, a)?)?
+        return val.object([("id", val.str(a.id)), ("case", val.str(a.record.case))])
+    }
+    let (case, id, event) = read_event(body)?
+    store(mut w, id, reviewed(w, case, id, move event)?)?
+    val.object([("id", val.str(id)), ("case", val.str(case))])
+}
