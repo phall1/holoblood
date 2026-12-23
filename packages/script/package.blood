@@ -2,8 +2,15 @@
 Package {
     name: "script"
     deps: [
+        Dep { name: "analysis", allow_ffi: true }
+        Dep { name: "instruments", allow_ffi: true }
         Dep { name: "psychoscript" }
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "traversal" }
         Dep { name: "val" }
         Dep { name: "world" }
     ]
+    caps: [.Clock]
+    /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
+    ffi: Ffi { symbols: ["sin", "cos", "__sincos_stret", "__sincosf_stret", "atan2", "cbrt"] }
 }

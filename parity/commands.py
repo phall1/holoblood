@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Runs a list of `holo` commands in two builds, each on its own copy of the same sessions, and
+compares output, errors, exit codes and the session files they leave.
+
+    parity/commands.py REFERENCE CANDIDATE [GROUP..]
+"""
+import base64, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, zlib
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+TIMED = re.compile(r'"aggregation_seconds":[0-9.e-]+')
+
+
+# A step that gives both builds the reference build's demo, whose own maths differ in last digits.
+SEED = object()
+
+
+def step(*args, stdin=b""):
+    return list(args), stdin.encode() if isinstance(stdin, str) else stdin
+
+
+def groups():
+    pairs = struct.pack("<6f", 0, 0, -122.4, 37.8, 179.99, -89.5)
+    quakes = (HERE / "demo/quakes.geojson").read_text()
+    script = "world.globe('a',{size:2}); world.graph('b',{links:['a'],position:[1,0,0]}); world.view('graph'); return 1"
+    point = '{"type":"FeatureCollection","features":[{"type":"Feature","id":"p","properties":{"name":"P"},"geometry":{"type":"Point","coordinates":[10,20]}}]}'
+    return {
+        "sessions": [
+            step("list"), step("open"), step("open"), step("list"), step("-s", "two", "open"), step("list"),
+            step("export"), step("snapshot", "first"), step("script", "-", stdin=script), step("snapshot", "first"),
+            step("snapshot", "bad/key"), step("restore", "first"), step("restore", "missing"), step("restore"),
+            step("branch", "copy"), step("branch", "copy"), step("branch", "old", "--from", "first"), step("branch", "x", "--from", "nope"),
+            step("-s", "copy", "export"), step("-s", "ghost", "export"), step("-s", "bad/name", "open"), step("-s", "..", "open"),
+            step("watch", "--once"), step("timeline", "--time", "-3.5", "--speed", "2"), step("timeline", "--time=1e300"), step("timeline"),
+            step("timeline", "--time", "nan"), step("import", "-", stdin="{}"), step("import", "-", stdin="{"), step("import", "missing.json"),
+            step("-s", "imported", "import", "-", stdin='{"format":"holorune.world/1","world":{"entities":{"a":{"kind":"node"}}}}'),
+            step("-s", "imported", "export"), step("-s", "bad", "import", "-", stdin='{"format":"holorune.world/1","world":{"entities":{"a":{"kind":"x"}}}}'),
+            step("-s", "nul", "import", "-", stdin='{"format":"holorune.world/1"}'), step("list"),
+        ],
+        "script": [
+            step("open"), step("script", "-", "--dry-run", stdin=script), step("export"), step("script", stdin=script), step("export"),
+            step("script", "nofile.js"), step("script", stdin="return 1"), step("script", stdin="throw Error('x')"), step("script", stdin=b"\xff"),
+        ],
+        "demo": [step("demo"), step("export"), step("demo"), step("-s", "n", "demo", "--nodes", "1500000"), step("-s", "n", "locate", "7"),
+                 step("-s", "n", "locate", "1500000"), step("-s", "n", "cell", "-122.4", "37.7"), step("-s", "s", "demo", "--nodes", "1000", "--seed", "7"),
+                 step("-s", "s", "locate", "999"), step("-s", "z", "demo", "--nodes", "0"), step("locate", "1"), step("cell", "0", "0"),
+                 step("-s", "n", "cell", "181", "0"), step("-s", "s", "script", stdin="return [world.inspect().density, world.cell(0,0)]")],
+        "feed": [
+            step("open"), step("ingest", stdin=quakes), step("export"), step("ingest", stdin=point), step("ingest", stdin="{}"),
+            step("ingest", stdin="["), step("ingest", stdin='{"type":"Nope"}'), step("stream", stdin=point + "\n" + point + "\n{\n" + point),
+            step("stream", stdin=""), step("stream", stdin="\n"), step("export"),
+        ],
+        "density": [
+            step("-s", "a", "density", "--source", "test", stdin="0,0\n10.5, 20\n-180,-90\n180,90"), step("-s", "a", "cell", "0", "0"), step("-s", "a", "export"),
+            step("-s", "b", "density", "--source", "t", "--binary", stdin=pairs), step("-s", "b", "cell", "-122.4", "37.8"),
+            step("-s", "c", "density", "--source", "t", "--binary", stdin=pairs[:-3]), step("-s", "c", "density", "--source", "t", stdin=""),
+            *[step("-s", "c", "density", "--source", "t", stdin=row) for row in
+              ["1", "a,b", "1,", ",1", "200,0", "nan,0", "inf,0", "0x1,0", "1_0,0", " +1 , .5 \n", "1.,2.", "1e1,1E1", "0,0\n\n", "x" * 300, "1,2,3"]],
+            step("-s", "d", "density", "--source", " ", stdin="0,0"), step("-s", "d", "density", "--source", "t", "--status", "maybe", stdin="0,0"),
+            step("-s", "d", "density", "nofile", "--source", "t"), step("list"),
+        ],
+        "analysis": [
+            SEED, step("inspect"), step("inspect", "--width", "320", "--height", "200", "--time", "3.5"), step("inspect", "--width", "0"),
+            step("inspect", "--width", "8192", "--height", "8192"), step("inspect", "--time=-2"), step("query"), step("query", '{"kind":"node"}'), step("query", '{"status":"observed","limit":3}'),
+            step("query", "{"), step("query", '{"radius":1}'), step("query", "[]"), step("measure", "city.sfo", "city.nyc"), step("measure", "city.sfo", "nope"),
+            step("diff"), step("timeline", "--time", "9"), step("diff"), step("diff", "nope"), step("snapshot", "k"),
+            step("script", stdin="world.remove('earth'); world.patch('city.sfo',{label:'x'}); return world.measure('city.sfo','city.nyc')"), step("diff", "k"),
+            step("script", stdin="return [world.query({kind:'node'}).count, world.path({from:'city.sfo'})]"), step("script", stdin="world.path({from:'nope'})"),
+            step("script", stdin="world.query({nope:1})"), step("script", stdin="world.measure('city.sfo','')"),
+            step("explode", "1.5"), step("slice", "x", "-0.5", "0.5"), step("slice", "q", "0", "1"), step("slice", "x", "1", "0"), step("explode", "nan"),
+            step("layout"), step("export"), step("layout", "--planar", "--steps", "12"), step("export"), step("layout", "--steps", "0"), step("layout", "--steps", "100000"),
+        ],
+        "usage": [
+            step(), step("bogus"), step("cell", "1"), step("layout", "--steps", "x"), step("cell", "a", "b"), step("--bogus"), step("demo", "--seed", "3"),
+            step("run", "a", "--stream"), step("slice", "x", "-1", "2", "3"), step("render"), step("layout", "--steps"), step("-V"), step("--version"),
+        ],
+    }
+
+
+def plain_grid(text):
+    """Deflate output may differ between compressors; the counts it holds may not."""
+    def swap(m):
+        try:
+            return b'"grid":"' + zlib.decompress(base64.b64decode(m[1])).hex().encode()[:64] + str(hash(zlib.decompress(base64.b64decode(m[1])))).encode() + b'"'
+        except (ValueError, zlib.error):
+            return m[0]
+    return re.sub(rb'"grid":"([A-Za-z0-9+/=]{100,})"', swap, text)
+
+
+def files(root):
+    out = {}
+    for path in sorted(pathlib.Path(root).rglob("*")):
+        if path.is_file():
+            out[str(path.relative_to(root))] = plain_grid(path.read_bytes())
+    return out
+
+
+def run(binary, cwd, args, stdin):
+    p = subprocess.run([binary, *args], input=stdin, capture_output=True, cwd=cwd, timeout=120)
+    return p.returncode, TIMED.sub('"aggregation_seconds":0', plain_grid(p.stdout).decode("utf8", "replace")), p.stderr.decode("utf8", "replace")
+
+
+def seed(reference, left, right):
+    subprocess.run([reference, "demo"], check=True, capture_output=True, cwd=left)
+    shutil.copytree(f"{left}/.holorune", f"{right}/.holorune")
+
+
+def clip(text, other):
+    at = next((i for i, (a, b) in enumerate(zip(text, other)) if a != b), min(len(text), len(other)))
+    return ("..." if at > 80 else "") + text[max(0, at - 80):at + 240]
+
+
+def main():
+    reference, candidate = (os.path.abspath(p) for p in sys.argv[1:3])
+    chosen = sys.argv[3:]
+    total = differs = 0
+    for name, steps in groups().items():
+        if chosen and name not in chosen:
+            continue
+        with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
+            for one in steps:
+                if one is SEED:
+                    seed(reference, left, right)
+                    continue
+                args, stdin = one
+                total += 1
+                want, got = run(reference, left, args, stdin), run(candidate, right, args, stdin)
+                # Usage text is each parser's own; the exit code and the stream it goes to are not.
+                if want[0] == 2 and got[0] == 2 and not want[1] and not got[1]:
+                    continue
+                if want != got:
+                    differs += 1
+                    a, b = want[1] + want[2], got[1] + got[2]
+                    print(f"DIFFERS {name}: {' '.join(args)}\n  want {want[0]} {clip(a, b)}\n  got  {got[0]} {clip(b, a)}")
+            a, b = files(left), files(right)
+            total += 1
+            if a != b:
+                differs += 1
+                print(f"DIFFERS {name}: session files", sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)))
+    print(json.dumps({"steps": total, "same": total - differs, "different": differs}))
+    return 1 if differs else 0
+
+
+sys.exit(main())

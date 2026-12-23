@@ -1,0 +1,32 @@
+namespace api
+
+pub const FORMAT: str = "holorune.world/1"
+
+/// The world for agents: layer metadata without copying a full binary grid.
+pub fn describe_world(w: world.World) -> val.Value { script.describe_world(w) }
+
+/// Runs one program against a session and commits what it changed.
+pub fn apply(s: store.Store, name: str, code: str, dry_run: bool) -> val.Value needs { std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    let before = s.load(name)?
+    let (after, result) = script.execute(before, code)?
+    after.revision = before.revision
+    after.validate()?
+    let changed = !(after == before)
+    let committed = changed && !dry_run
+    if committed { after = s.commit(name, before.revision, after)? }
+    val.object([
+        ("revision", .Uint(after.revision)),
+        ("changed", .Bool(changed)),
+        ("committed", .Bool(committed)),
+        ("result", move result),
+        ("diff", analysis.diff(before, after)),
+    ])
+}
+
+const MAX_SIDE: u32 = 8192
+const MAX_PIXELS: u64 = 16_777_216
+
+pub fn check_size(width: u32, height: u32) fails { val.Fail } {
+    let sides = width >= 1 && width <= MAX_SIDE && height >= 1 && height <= MAX_SIDE
+    val.ensure(sides && width.to_u64() * height.to_u64() <= MAX_PIXELS, "invalid frame size (1–8192 per axis, max 16 MP)")?
+}

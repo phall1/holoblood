@@ -1,0 +1,166 @@
+/// Force-directed graph layout. The order of every sum matches the Rust build, bit for bit.
+namespace analysis
+
+const WORK_LIMIT: u64 = 200_000_000
+const NEIGHBORS: u64 = 64
+const GOLDEN_ANGLE: f64 = 2.399963229728653
+
+@derive(Copy, Eq)
+enum Space { Volume, Plane }
+
+@derive(Copy)
+struct Edge { from: u64, to: u64 }
+
+/// Lays out graph entities and both endpoints of links in three dimensions. Above the exact work
+/// limit, graphs of at least 2,000 members use repeatable sampled repulsion.
+pub fn layout(mut w: world.World, steps: u32) needs { real.Libm } fails { val.Fail } { arrange(mut w, steps, .Volume)? }
+
+/// `layout` with depth fixed at zero.
+pub fn planar(mut w: world.World, steps: u32) needs { real.Libm } fails { val.Fail } { arrange(mut w, steps, .Plane)? }
+
+priv fn in_graph(e: world.Entity) -> bool {
+    e.kind == "node" || e.kind == "track" || e.kind == "panel" || !e.links.is_empty() || e.data.list_of("graph_position").is_some()
+}
+
+/// Entity slots of the graph's members, in ID order.
+priv fn members(w: world.World) -> Vec<u64> fails { val.Fail } {
+    let wanted: Vec<bool> = Vec.filled(w.entities.len(), false)
+    for i in 0..w.entities.len() {
+        let e = w.entities.items[i]
+        if in_graph(e) { wanted[i] = true }
+        for target in e.links {
+            match w.entities.find(target) {
+                .Some(k) => { wanted[k] = true }
+                .None => fail val.Fail { message: "${w.entities.ids[i]} links to missing entity $target" }
+            }
+        }
+    }
+    let out: Vec<u64> = []
+    for i in 0..wanted.len() { if wanted[i] { out.push(i) } }
+    out
+}
+
+/// Distinct undirected links between members, sorted.
+priv fn graph_edges(w: world.World, slots: Vec<u64>) -> Vec<Edge> fails { val.Fail } {
+    let member: Vec<u64> = Vec.filled(w.entities.len(), 0)
+    for i in 0..slots.len() { member[slots[i]] = i }
+    let keys: Vec<u64> = []
+    for i in 0..slots.len() {
+        let e = w.entities.items[slots[i]]
+        if !e.data.is_null() && !e.data.is_object() { fail val.Fail { message: "${w.entities.ids[slots[i]]}: graph layout needs object data" } }
+        for target in e.links {
+            let j = member[w.entities.find(target) ?? 0]
+            if i != j { keys.push((std.num.min(i, j) << 32) | std.num.max(i, j)) }
+        }
+    }
+    keys.sort()
+    keys.dedup()
+    [Edge { from: k >> 32, to: k & 0xffff_ffff } for k in keys]
+}
+
+priv fn arrange(mut w: world.World, steps: u32, space: Space) needs { real.Libm } fails { val.Fail } {
+    if steps == 0 { return }
+    let slots = members(w)?
+    if slots.is_empty() { return }
+    let points = solve(slots.len(), graph_edges(w, slots)?, steps, space)?
+    for i in 0..slots.len() { w.entities.items[slots[i]].data.set("graph_position", val.nums(points[i].array())) }
+}
+
+/// Sorted IDs on a Fibonacci sphere or a golden-angle disk. Planar seeds stay in the XY plane
+/// because every force is a linear combination of them.
+priv fn seed(i: u64, n: u64, space: Space) -> real.Vec3 needs { real.Libm } {
+    let (sin, cos) = real.sin_cos(i.to_f64() * GOLDEN_ANGLE)
+    let (z, r): (f64, f64) = (0.0, 0.0)
+    if space == .Plane { r = (i.to_f64() / n.to_f64()).sqrt() } else {
+        z = 1.0 - (2.0 * i.to_f64() + 1.0) / n.to_f64()
+        r = (1.0 - z * z).sqrt()
+    }
+    real.vec3(cos * r, sin * r, z)
+}
+
+/// Whether repulsion must be sampled. Refuses work beyond the limit either way.
+priv fn sampled(n: u64, links: u64, steps: u32) -> bool fails { val.Fail } {
+    let share = WORK_LIMIT / steps.to_u64()
+    if n * n <= share { return false }
+    // Both endpoints of each sampled pair and each attraction.
+    val.ensure(n >= 2000 && 2 * (n * NEIGHBORS + links) <= share, "graph layout too large: reduce steps or graph size")?
+    true
+}
+
+@inline
+priv fn repel(points: [real.Vec3], mut forces: [real.Vec3], i: u64, j: u64, strength: f64) {
+    let d = points[i].sub(points[j])
+    let push = d.scale(strength / d.dot(d).max(1e-12))
+    forces[i] = forces[i].add(push)
+    forces[j] = forces[j].sub(push)
+}
+
+/// A repeatable Fisher-Yates shuffle that varies with the step.
+@overflow(wrap)
+priv fn shuffle(mut order: Vec<u64>, step: u32) {
+    let state = step.to_u64() + 1
+    for back in 1..order.len() {
+        let i = order.len() - back
+        state = state * 6364136223846793005 + 1
+        // The high word of `state * (i + 1)`.
+        let j = ((state >> 32) * (i + 1) + (((state & 0xffff_ffff) * (i + 1)) >> 32)) >> 32
+        order.swap(i, j)
+    }
+}
+
+/// Each vertex meets its neighbors on the shuffled ring once, weighted by inverse inclusion
+/// probability to keep the balance with exact link forces.
+priv fn sampled_repulsion(points: [real.Vec3], mut forces: [real.Vec3], order: [u64], k: f64) {
+    let n = order.len()
+    let strength = k * k * (n - 1).to_f64() / (2 * NEIGHBORS).to_f64()
+    for at in 0..n { for offset in 1..NEIGHBORS + 1 { repel(points, mut forces, order[at], order[(at + offset) % n], strength) } }
+}
+
+priv fn exact_repulsion(points: [real.Vec3], mut forces: [real.Vec3], k: f64) {
+    for i in 0..points.len() { for j in 0..i { repel(points, mut forces, i, j, k * k) } }
+}
+
+priv fn attract(points: [real.Vec3], mut forces: [real.Vec3], edges: Vec<Edge>, k: f64) {
+    for e in edges {
+        let d = points[e.from].sub(points[e.to])
+        let pull = d.scale(d.length() / k)
+        forces[e.from] = forces[e.from].sub(pull)
+        forces[e.to] = forces[e.to].add(pull)
+    }
+}
+
+priv fn solve(n: u64, edges: Vec<Edge>, steps: u32, space: Space) -> Vec<real.Vec3> needs { real.Libm } fails { val.Fail } {
+    let sampling = sampled(n, edges.len(), steps)?
+    if n == 1 { return [real.Vec3 {}] }
+    let points: Vec<real.Vec3> = Vec.with_capacity(n)
+    let order: Vec<u64> = []
+    for i in 0..n {
+        points.push(seed(i, n, space))
+        if sampling { order.push(i) }
+    }
+    // Natural link length scales with the area or volume available per vertex.
+    let k = if space == .Plane { (4.0 / n.to_f64()).sqrt() } else { real.cbrt(8.0 / n.to_f64()) }
+    let forces: Vec<real.Vec3> = Vec.filled(n, real.Vec3 {})
+    for step in 0..steps {
+        for i in 0..n { forces[i] = real.vec3(-points[i].x, -points[i].y, -points[i].z).scale(0.15) }
+        if sampling {
+            shuffle(mut order, step)
+            sampled_repulsion(points, mut forces, order, k)
+        } else { exact_repulsion(points, mut forces, k) }
+        attract(points, mut forces, edges, k)
+        let cooling = 0.2 * (steps - step).to_f64() / steps.to_f64()
+        for i in 0..n { points[i] = points[i].add(forces[i].clamp_length(cooling)) }
+    }
+    fit(mut points)
+    points
+}
+
+/// Centers the points and scales the farthest to 1.25.
+priv fn fit(mut points: Vec<real.Vec3>) {
+    let sum = real.Vec3 {}
+    for p in points { sum = sum.add(p) }
+    let center = sum.over(points.len().to_f64())
+    let radius: f64 = 1e-6
+    for p in points { radius = radius.max(p.distance(center)) }
+    for p in mut points { p = p.sub(center).scale(1.25 / radius) }
+}
