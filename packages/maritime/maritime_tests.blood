@@ -24,7 +24,7 @@ priv fn refused(w: world.World, data: val.Value) -> str needs { real.Libm } {
 priv fn entity(w: world.World, id: str) -> world.Entity { (w.entities.get(id) ?? world.Entity {}).to_owned() }
 
 test "a refresh is atomic and touches only its own entities" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         w.entities.put("mine", world.Entity { kind: "node" })
         let stats = apply(mut w, val.parse(TINY)?)?
@@ -49,7 +49,7 @@ test "a refresh is atomic and touches only its own entities" {
 }
 
 test "an observed track starts at its first fix and holds until the next" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         let _ = apply(mut w, val.parse(TINY)?)?
         let ship = entity(w, "imo:9144782")
@@ -61,7 +61,7 @@ test "an observed track starts at its first fix and holds until the next" {
 }
 
 test "fractional retrieval does not leak early" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let data = altered("\"registry\",\"fetched\":\"1970-01-01T01:01:00+01:00\",\"edges\":[]", "\"registry\",\"fetched\":\"1970-01-01T00:01:00.125Z\",\"edges\":[$OWNS]")?
         let w = world.World {}
         let _ = apply(mut w, data)?
@@ -73,7 +73,7 @@ test "fractional retrieval does not leak early" {
 }
 
 test "invalid fixes and sources are refused" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let cases: Vec<(str, str, str)> = [
             ("9144782", "9144783", "invalid IMO checksum 9144783"),
             ("228492700", "123456789", "invalid or duplicate MMSI 123456789"),
@@ -101,7 +101,7 @@ test "regime names keep apart after escaping" {
 }
 
 test "the real snapshots join by IMO and keep their evidence" {
-    provide { real.Libm, std.sys.SystemFs } {
+    provide { real.Libm.Host, real.C, std.sys.SystemFs } {
         let data = val.object([])
         for key in ["ais", "registry", "ports", "sanctions"] {
             data.set(key, val.parse_bytes(std.sys.Fs.read("maritime/data/$key.json")?)?)

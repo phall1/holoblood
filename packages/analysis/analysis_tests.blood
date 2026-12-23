@@ -42,7 +42,7 @@ priv fn layout_fails(mut w: world.World, steps: u32, flat: bool) -> bool needs {
 }
 
 test "layout repeats and keeps coordinates and metadata" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = example()?
         layout(mut w, 50)?
         let a = w.entities.items[0]
@@ -70,7 +70,7 @@ priv fn laid_out(w: world.World) -> Vec<real.Vec3> fails { val.Fail } {
 }
 
 test "layout spans a volume and planar clears depth" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World.from_value(val.parse(TETRAHEDRON)?)?
         let original = w.clone()
         for flat in [false, true] {
@@ -87,7 +87,7 @@ test "layout spans a volume and planar clears depth" {
 }
 
 test "links attract and samples repeat" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let free = solve(6, [], 60, .Volume)?
         let linked = solve(6, [Edge { from: 0, to: 5 }], 60, .Volume)?
         assert linked[0].distance(linked[5]) < free[0].distance(free[5])
@@ -108,7 +108,7 @@ test "work limits keep exact runs and charge sampled links" {
 }
 
 test "the graph view separates coincident nodes without moving atlas anchors" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = example()?
         w.entities.items[0].position = [0.0, 0.0, 0.0]
         w.entities.items[1].hidden = false

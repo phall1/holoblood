@@ -6,7 +6,8 @@ pub struct SinCos { sin: f64, cos: f64 }
 @derive(Copy) @repr(C)
 pub struct SinCos32 { sin: f32, cos: f32 }
 
-pub extern service Libm {
+/// The system's own, which `Libm.Host` calls.
+pub extern service C {
     fn sin(x: f64) -> f64 = "sin";
     fn cos(x: f64) -> f64 = "cos";
     fn asin(x: f64) -> f64 = "asin";
@@ -25,6 +26,49 @@ pub extern service Libm {
     fn both(x: f64) -> SinCos = "__sincos_stret";
     fn both32(x: f32) -> SinCos32 = "__sincosf_stret";
     fn asin32(x: f32) -> f32 = "asinf";
+}
+
+/// Who computes trigonometry and powers: `Libm.Host` with `real.C` natively, `Libm.Soft` in a browser.
+pub service Libm {
+    fn sin(x: f64) -> f64;
+    fn cos(x: f64) -> f64;
+    fn asin(x: f64) -> f64;
+    fn exp(x: f64) -> f64;
+    fn ln(x: f64) -> f64;
+    fn pow(x: f64, y: f64) -> f64;
+    fn atan2(y: f64, x: f64) -> f64;
+    fn hypot(x: f64, y: f64) -> f64;
+    fn cbrt(x: f64) -> f64;
+    fn sin32(x: f32) -> f32;
+    fn cos32(x: f32) -> f32;
+    fn pow32(x: f32, y: f32) -> f32;
+    fn exp32(x: f32) -> f32;
+    fn atan2_32(y: f32, x: f32) -> f32;
+    fn hypot32(x: f32, y: f32) -> f32;
+    fn both(x: f64) -> SinCos;
+    fn both32(x: f32) -> SinCos32;
+    fn asin32(x: f32) -> f32;
+}
+
+pub layer Libm.Host: Libm needs { C } {
+    fn sin(x: f64) -> f64 { C.sin(x) }
+    fn cos(x: f64) -> f64 { C.cos(x) }
+    fn asin(x: f64) -> f64 { C.asin(x) }
+    fn exp(x: f64) -> f64 { C.exp(x) }
+    fn ln(x: f64) -> f64 { C.ln(x) }
+    fn pow(x: f64, y: f64) -> f64 { C.pow(x, y) }
+    fn atan2(y: f64, x: f64) -> f64 { C.atan2(y, x) }
+    fn hypot(x: f64, y: f64) -> f64 { C.hypot(x, y) }
+    fn cbrt(x: f64) -> f64 { C.cbrt(x) }
+    fn sin32(x: f32) -> f32 { C.sin32(x) }
+    fn cos32(x: f32) -> f32 { C.cos32(x) }
+    fn pow32(x: f32, y: f32) -> f32 { C.pow32(x, y) }
+    fn exp32(x: f32) -> f32 { C.exp32(x) }
+    fn atan2_32(y: f32, x: f32) -> f32 { C.atan2_32(y, x) }
+    fn hypot32(x: f32, y: f32) -> f32 { C.hypot32(x, y) }
+    fn both(x: f64) -> SinCos { C.both(x) }
+    fn both32(x: f32) -> SinCos32 { C.both32(x) }
+    fn asin32(x: f32) -> f32 { C.asin32(x) }
 }
 
 pub fn sin(x: f64) -> f64 needs { Libm } { Libm.sin(x) }

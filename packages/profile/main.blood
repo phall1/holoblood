@@ -181,7 +181,7 @@ priv fn run() -> str needs { gpu.Metal, real.Libm, std.sys.Fs } fails { val.Fail
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    provide { gpu.Metal, real.Libm } {
+    provide { gpu.Metal, real.Libm.Host, real.C } {
         try { std.sys.Stdio.write_out("${run()?}\n")?; 0 } catch {
             val.Fail { message } => { std.sys.Stdio.eprintln(message); 1 }
             std.sys.IoError { .. } => 1

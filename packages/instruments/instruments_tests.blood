@@ -7,7 +7,7 @@ priv fn item(w: world.World, id: str) -> world.Entity fails { val.Fail } {
 }
 
 test "distance and projected arc" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = build("{\"a\":{\"kind\":\"node\",\"position\":[3,0,0]},\"b\":{\"kind\":\"node\",\"position\":[0,4,0]},\"o\":{\"kind\":\"node\"}}")?
         let m = measure(w, "a", "b")?
         assert m.f64_of("distance") == .Some(5.0) && m.f64_of("great_circle_degrees") == .Some(90.0)
@@ -42,7 +42,7 @@ test "a decimal plane keeps a coplanar face and node" {
 }
 
 test "explode moves parts and keeps their geometry" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = build("{\"left\":{\"kind\":\"mesh\",\"data\":{\"points\":[[-3,0,0],[-1,0,0],[-2,0,0]]}},\"middle\":{\"kind\":\"node\"},\"right\":{\"kind\":\"path\",\"position\":[1,0,0],\"data\":{\"points\":[[0,0,0],[2,0,0]]}},\"hidden\":{\"kind\":\"node\",\"hidden\":true,\"position\":[90,0,0]}}")?
         let before = w.clone()
         assert explode(mut w, 2.0)? == 2

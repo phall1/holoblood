@@ -70,7 +70,7 @@ priv fn run() needs { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } fa
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } {
+    provide { gpu.Metal, real.Libm.Host, real.C, ui.WindowHost, ui.MacUnsafeHost } {
         try { run()?; 0 } catch { val.Fail { message } => { std.sys.Stdio.eprintln(message); 1 } }
     }
 }

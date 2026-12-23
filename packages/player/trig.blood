@@ -47,7 +47,7 @@ priv fn quarters(x: f64, size: u32) -> (i64, f64) {
         let whole = n.to_f64() * HALF_PI
         return if x < 0.0 { (-n, x + whole) } else { (n, x - whole) }
     }
-    if size >= 0x4dc90fdb { return engine.soft.quarters(x) }
+    if size >= 0x4dc90fdb { return real.soft.quarters(x) }
     let round = 1.5 / 2.2204460492503131e-16
     let n = (x * 6.36619772367581382433e-01 + round) - round
     (n.to_i64(), x - n * 1.57079631090164184570e+00 - n * 1.58932547735281966916e-08)

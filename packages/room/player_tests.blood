@@ -14,7 +14,7 @@ priv fn count(p: Player) -> f64 { match p.engine.state.get("count") { .Some(x) =
 priv fn output(p: Player, name: str) -> Vec<f64> { match p.last.find(name) { .Some(i) => p.last.items[i].clone(), .None => [] } }
 
 test "an atomic save keeps the time and the feedback" {
-    provide { engine.Math.Host, real.Libm, std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { engine.Math.Host, real.Libm.Host, real.C, std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.test.TempDir.with_prefix("holo-play")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = std.path.join(dir.path(), "live.holo")
@@ -32,7 +32,7 @@ test "an atomic save keeps the time and the feedback" {
 }
 
 test "bad edits never lose the live program" {
-    provide { engine.Math.Host, real.Libm } {
+    provide { engine.Math.Host, real.Libm.Host, real.C } {
         let p = player(SOURCE)?
         let _ = p.sample(2.0, 960, 720)?
         let last = p.last.clone()
@@ -50,7 +50,7 @@ test "bad edits never lose the live program" {
 }
 
 test "a numeric failure recovers with the same inputs and state" {
-    provide { engine.Math.Host, real.Libm } {
+    provide { engine.Math.Host, real.Libm.Host, real.C } {
         let source = swap(SOURCE, "\"n\":{\"op\":\"add\",\"args\":[\"s\",\"t\"]}", "\"speed\":{\"op\":\"input\",\"name\":\"speed\"},\"n\":{\"op\":\"div\",\"args\":[\"speed\",\"t\"]}")
         let p = Player.new("live.holo", swap(source, "\"div\"", "\"add\""), engine.Table { names: ["speed"], items: [6.0] })?
         p.reload(source, 2.0, 960, 720)?
@@ -63,7 +63,7 @@ test "a numeric failure recovers with the same inputs and state" {
 }
 
 test "a failed projection does not commit the next state" {
-    provide { engine.Math.Host, real.Libm } {
+    provide { engine.Math.Host, real.Libm.Host, real.C } {
         let source = swap(swap(swap(SOURCE, "\"add\"", "\"sub\""), "\"u\":{\"op\":\"u\"}", "\"u\":{\"op\":\"u\"},\"p\":{\"op\":\"mul\",\"args\":[\"u\",\"s\"]}"), "\"x\":\"u\"", "\"x\":\"p\"")
         let p = player(source)?
         let _ = p.sample(1.0, 960, 720)?

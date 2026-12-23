@@ -18,7 +18,7 @@ priv fn found(out: val.Value) -> str {
 priv fn result(out: val.Value, i: u64) -> val.Value { match out.list_of("results") { .Some(r) => r[i].clone(), .None => .Null } }
 
 test "the seam, poles and ties" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         w.entities.put("b", point(-180.0, 0.0))
         w.entities.put("a", point(180.0, 0.0))
@@ -32,7 +32,7 @@ test "the seam, poles and ties" {
 const TRACKED: str = r##"{"time":11,"entities":{"track":{"kind":"track","position":[1,0,0],"source":"radar","status":"observed","observed_at":12,"data":{"geo":true,"interpolation":"step","samples":[[10,-1,0,2],[12,1,0,0]]}},"local":{"position":[0,0,1]},"zero":{"data":{"geo":true}},"graph":{"kind":"node","data":{"graph_only":true,"geo":true}},"missing":{"kind":"node","data":{"properties":{"missing":true}}}}}"##
 
 test "tracks answer as of a time and absences are counted" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World.from_value(val.parse(TRACKED)?)?
         let before = find(w, "{\"lon\":0,\"lat\":0,\"at\":9}")?
         assert before.encode() == "{\"at\":9.0,\"indexed\":0,\"skipped\":{\"graph_only\":1,\"invalid_position\":1,\"missing_observation\":1,\"missing_sample\":1,\"not_georeferenced\":1},\"count\":0,\"hits\":[]}"
@@ -43,7 +43,7 @@ test "tracks answer as of a time and absences are counted" {
 }
 
 test "the tree agrees with a full scan and keeps its boundary" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         for i in 0..400u64 { w.entities.put("$i", point((i * 137 % 360).to_f64() - 180.0, (i * 71 % 179).to_f64() - 89.0)) }
         let x = index(w, 0.0)?
@@ -64,7 +64,7 @@ test "the tree agrees with a full scan and keeps its boundary" {
 }
 
 test "oversized and escaped metadata stays within the budget" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         let staged = point(0.0, 0.0)
         staged.source = "x".repeat(MAX_BYTES + 1)
@@ -92,7 +92,7 @@ test "oversized and escaped metadata stays within the budget" {
 }
 
 test "invalid queries are refused" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         for bad in [
             "{\"lon\":181,\"lat\":0}", "{\"lat\":91,\"lon\":0}", "{\"lon\":0,\"lat\":0,\"radius_km\":-1}", "{\"lon\":0,\"lat\":0,\"limit\":0}",
             "{\"queries\":[]}", "{\"queries\":[{\"lon\":0}]}", "{\"lon\":0,\"lat\":0,\"at\":null}", "{\"lon\":0,\"lat\":0,\"radius\":4}",

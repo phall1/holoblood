@@ -5,7 +5,7 @@ priv fn example() -> val.Value { (guide().get("example") ?? val.Value.Null).to_o
 priv fn refuses(move spec: val.Value) -> bool needs { engine.Math } { (try compile(move spec)).is_err() }
 
 test "examples compile and preserve identity" {
-    provide { std.sys.Host, engine.Math.Host, real.Libm } {
+    provide { std.sys.Host, engine.Math.Host, real.Libm.Host, real.C } {
         let recipe = val.parse(std.sys.Fs.read_text("demo/seismic.compose.json")?)?
         let rows = val.parse(std.sys.Fs.read_text("demo/seismic.rows.json")?)?
         let ids: Vec<str> = []
@@ -24,7 +24,7 @@ test "examples compile and preserve identity" {
 }
 
 test "rejects bad data and expressions" {
-    provide { engine.Math.Host, real.Libm } {
+    provide { engine.Math.Host, real.Libm.Host, real.C } {
         let row = (example().get("rows") ?? val.Value.Null).at(0) ?? val.Value.Null
         let twice = val.list()
         twice.push(row.to_owned())
@@ -44,7 +44,7 @@ test "rejects bad data and expressions" {
 }
 
 test "untrusted text never enters script source" {
-    provide { engine.Math.Host, real.Libm } {
+    provide { engine.Math.Host, real.Libm.Host, real.C } {
         let attack = "</script><script>alert(42)</script>"
         let spec = example()
         spec.set("title", val.str(attack))

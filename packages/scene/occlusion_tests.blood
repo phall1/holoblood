@@ -7,7 +7,7 @@ priv fn bare_frame() -> Frame needs { real.Libm } { Frame.new(world.Camera {}, 8
 priv fn pins(ids: [str]) -> Vec<Point> { [Point { id: id.clone(), x: 0.0, y: 0.0 } for id in ids] }
 
 test "a wire stroke in a mesh's range costs no pick budget" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let f = bare_frame()
         f.vertices = face([[-1.0, -0.01, 0.0], [1.0, -0.01, 0.0], [0.0, 0.01, 0.0]], 0.44)
         f.opaque.push(Span { from: 0, to: 1 })
@@ -19,7 +19,7 @@ test "a wire stroke in a mesh's range costs no pick budget" {
 }
 
 test "overlapping faces spend one budget in pick order" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let f = bare_frame()
         for _ in 0..2u64 { f.vertices.append_copy(face([[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [0.0, 1.0, 1.0]])) }
         f.opaque.push(Span { from: 0, to: 2 })
@@ -42,7 +42,7 @@ test "depth at an anchor handles slopes, edges, winding and ties" {
 }
 
 test "only solid faces hide picks and their labels" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let f = bare_frame()
         f.vertices = face([[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
         f.vertices.append_copy(face([[0.98, 1.0, 0.5], [1.0, 0.98, 0.5], [1.0, 1.0, 0.5]]))

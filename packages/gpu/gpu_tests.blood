@@ -46,7 +46,7 @@ test "mixed alpha faces keep transparent submission order" {
 }
 
 test "an odd width reads back top down, with glow around the shape" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let s = red_scene()
         s.style.bloom = 1.0
         let p = render(s, .None, 129, 128)?
@@ -58,7 +58,7 @@ test "an odd width reads back top down, with glow around the shape" {
 }
 
 test "the background is flat and linear, with bloom on and off" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let h = Headless.new()?
         defer Headless.close(move h)
         let s = red_scene()
@@ -73,7 +73,7 @@ test "the background is flat and linear, with bloom on and off" {
 }
 
 test "crossing faces test depth per pixel before transparency" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let s = scene.Scene {}
         // Both overlays must blend even though submitted before both solids, and the closer
         // green face must not write depth and hide the black tint.
@@ -92,7 +92,7 @@ test "crossing faces test depth per pixel before transparency" {
 }
 
 test "a reused renderer matches fresh frames after a clear, a resize and an error" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let h = Headless.new()?
         defer Headless.close(move h)
         let (s, empty) = (red_scene(), scene.Scene {})
@@ -123,7 +123,7 @@ priv fn looking(longitude: f32, latitude: f32, distance: f32) -> world.Camera {
 }
 
 test "satellite landmarks from orbit and close up" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let h = Headless.new()?
         defer Headless.close(move h)
         let s = scene.Scene {}
@@ -147,7 +147,7 @@ test "satellite landmarks from orbit and close up" {
 }
 
 test "the density map is hot where the counts are and picking agrees" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let w = world.World {}
         w.camera.pitch = 0.0
         let counts = world.empty_counts()
@@ -170,7 +170,7 @@ priv fn particles(count: u32) -> world.Entity {
 priv fn draw_world(w: world.World) -> Vec<u8> needs { Metal, real.Libm } fails { val.Fail } { render(scene.build(w, 257, 192), .None, 257, 192)? }
 
 test "particle triangles follow the timeline and vanish behind the camera" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let w = world.World {}
         let empty = draw_world(w)?
         w.entities.put("a", particles(1025))
@@ -191,7 +191,7 @@ test "particle triangles follow the timeline and vanish behind the camera" {
 }
 
 test "a morph is the same however its time is reached" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let w = world.World {}
         let data = val.parse("{\"compute\":true,\"mode\":\"shell\",\"morph_to\":\"helix\",\"count\":100000,\"seed\":5,\"pixels\":0.64,\"speed\":0,\"start\":1,\"duration\":5,\"pingpong\":true}")?
         w.entities.put("assembly", world.Entity { kind: "particles", size: 1.04, data })
@@ -207,7 +207,7 @@ test "a morph is the same however its time is reached" {
 test "clouds are laid end to end and capped" {
     let w = world.World {}
     w.entities.put("a", particles(100_000))
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let one = scene.build(w, 64, 64).clouds[0]
         let batch = batch_clouds([one, one, one])
         assert batch.len() == 2 && batch[1].start == 100_000 && batch[1].end == MAX_PARTICLES
@@ -215,7 +215,7 @@ test "clouds are laid end to end and capped" {
 }
 
 test "many frames leave no memory behind" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let h = Headless.new()?
         defer Headless.close(move h)
         let w = world.World {}
@@ -231,7 +231,7 @@ test "many frames leave no memory behind" {
 }
 
 test "a painter hands out four textures in turn" {
-    provide { Metal, real.Libm } {
+    provide { Metal, real.Libm.Host, real.C } {
         let p = Painter.new()?
         let s = red_scene()
         let first = p.paint(s, .None, 64, 48)?

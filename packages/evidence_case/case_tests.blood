@@ -47,7 +47,7 @@ priv fn forget(mut w: world.World, id: str) {
 }
 
 test "reviews append in order and refusals change nothing" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = started("hypothesis")?
         assert refused(w, claim("hypothesis")) == "id already exists"
         assert refused(w, claim("note").replace("\"h1\"", "\"bad id\"")) == "invalid case entity id"
@@ -64,7 +64,7 @@ test "reviews append in order and refusals change nothing" {
 }
 
 test "layout does not count as changed evidence but content does" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = started("claim")?
         let target = entity(w, "imo:9144782")
         target.color = "#ffffff"
@@ -84,7 +84,7 @@ test "checksums ignore key order" {
 }
 
 test "a removed target keeps its citation" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = started("claim")?
         forget(mut w, "imo:9144782")
         let _ = asked(mut w, REVIEW)?
@@ -93,7 +93,7 @@ test "a removed target keeps its citation" {
 }
 
 test "edited records are refused by reports and reviews alike" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = started("claim")?
         let _ = asked(mut w, REVIEW.replace("1800000003", "1800000002"))?
         let cases: Vec<(str, str, str)> = [
@@ -119,7 +119,7 @@ test "edited records are refused by reports and reviews alike" {
 }
 
 test "competitors stay valid hypotheses of the same case, even after a reload" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = started("hypothesis")?
         let other = claim("hypothesis").replace("\"h1\"", "\"other\"")
         w = world.World {}
@@ -136,7 +136,7 @@ test "competitors stay valid hypotheses of the same case, even after a reload" {
 }
 
 test "bad requests name their problem" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let cases: Vec<(str, str)> = [
             ("[]", "expected case request object"),
             ("{}", "missing field `action`"),
@@ -150,7 +150,7 @@ test "bad requests name their problem" {
 }
 
 test "maritime hypotheses are traversable and persist" {
-    provide { real.Libm, std.sys.SystemFs } {
+    provide { real.Libm.Host, real.C, std.sys.SystemFs } {
         let data = val.object([])
         for key in ["ais", "registry", "ports", "sanctions"] { data.set(key, val.parse_bytes(std.sys.Fs.read("maritime/data/$key.json")?)?) }
         let w = world.World {}

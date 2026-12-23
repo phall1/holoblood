@@ -2,7 +2,7 @@
 namespace room
 
 test "a capture is the whole window at two pixels a point, and never replaces a file" {
-    provide { std.sys.Host, gpu.Metal, real.Libm, ui.WindowHost, ui.MacUnsafeHost } {
+    provide { std.sys.Host, gpu.Metal, real.Libm.Host, real.C, ui.WindowHost, ui.MacUnsafeHost } {
         let dir = std.test.TempDir.with_prefix("holo-room")?
         defer std.test.TempDir.close_quiet(move dir)
         let w = hub_world([0.0, 0.0, 0.0], "null")?

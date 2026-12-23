@@ -3,7 +3,7 @@ namespace artifact
 priv fn told(mut s: Session, line: str) -> str needs { engine.Math } { s.answer(line).encode() }
 
 test "a live session answers, keeps its program after a refusal, and advances" {
-    provide { engine.Math.Host, real.Libm } {
+    provide { engine.Math.Host, real.Libm.Host, real.C } {
         let s = Session {}
         assert told(mut s, "{\"op\":\"inspect\"}") == "{\"error\":\"no program loaded\",\"revision\":0}"
         let program = "{\"version\":1,\"size\":1,\"nodes\":{\"a\":{\"op\":\"state\",\"name\":\"q\",\"value\":1},\"b\":{\"op\":\"add\",\"args\":[\"a\",\"a\"]}},\"outputs\":{\"x\":\"a\"},\"next\":{\"q\":\"b\"}}"

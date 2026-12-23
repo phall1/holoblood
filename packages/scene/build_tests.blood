@@ -12,7 +12,7 @@ priv fn crowd(mut w: world.World, one: world.Entity) {
 }
 
 test "every kind emits finite triangles, farthest first" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         for kind in world.KINDS {
             let w = single(kind, "{\"points\":[[-1,0,0],[0,1,0],[1,0,0]],\"samples\":[[0,0,0,0],[1,0,1,0]]}")?
             let s = build(w, 1280, 720)
@@ -42,7 +42,7 @@ priv fn sorted_and_finite(vertices: Vec<Vertex>) -> bool {
 }
 
 test "a sloping face's depth matches perspective" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let f = Frame.new(world.Camera {}, 800, 600, 0.0)
         let near = f.eye.add(f.forward).sub(f.right.scale(0.25))
         let far = f.eye.add(f.forward.scale(4.0)).add(f.right)
@@ -57,7 +57,7 @@ test "a sloping face's depth matches perspective" {
 }
 
 test "a crowd keeps the Earth and the selected marker" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = single("globe", "null")?
         crowd(mut w, world.Entity { kind: "node", position: [0.0, 0.0, 1.0] })
         let s = build(w, 400, 300)
@@ -73,7 +73,7 @@ test "a crowd keeps the Earth and the selected marker" {
 }
 
 test "graph positions and visibility control picking" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = single("node", "{\"graph_position\":[1,1,0]}")?
         w.camera.pitch = 0.0
         let atlas = build(w, 800, 600)
@@ -96,7 +96,7 @@ test "an atlas position ignores the graph's" {
 }
 
 test "tracks hold and interpolate at epoch precision" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = single("track", "{\"samples\":[[1800000000,-1,0,0],[1800000001,1,0,0]]}")?
         let x: Vec<f32> = []
         for time in [1799999999.0f64, 1800000000.0, 1800000000.5, 1800000001.0, 1800000002.0] {
@@ -108,7 +108,7 @@ test "tracks hold and interpolate at epoch precision" {
 }
 
 test "a measured surface keeps its heights" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = single("surface", "{\"values\":[[0,0],[0,100]],\"amplitude\":0.005}")?
         w.view = "field"
         let f = Frame.new(w.camera, 800, 600, 0.0)
@@ -120,7 +120,7 @@ test "a measured surface keeps its heights" {
 }
 
 test "particles are bounded, repeatable and move" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = single("particles", "{\"count\":1000000}")?
         let a = build(w, 1280, 720)
         assert a.vertices.len() <= 4096 * 6 && a.truncated && same_ink(a, build(w, 1280, 720))
@@ -142,7 +142,7 @@ priv fn slab(z: str, label: str) -> world.Entity fails { val.Fail } {
 }
 
 test "a solid mesh hides another's label, never its own" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         w.camera.pitch = 0.0
         w.entities.put("a", slab("0.5", "Solid")?)
@@ -166,7 +166,7 @@ test "equal depths keep their drawing order" {
 }
 
 test "the Earth's uniform follows the camera and the short side" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let camera = world.Camera { yaw: PI / 2.0, pitch: PI / 6.0, target: [3.0, 2.0, -1.0], distance: 8.0 }
         let g = Globe { camera, center: [3.0, 2.0, 1.0], radius: 2.0, land: true }
         let away = g.eye().sub(math.Vec3.new(3.4641016, 2.0, -1.0))

@@ -25,7 +25,7 @@ test "the scripts the mode buttons run are the demo's" {
 }
 
 test "a linked search uses graph edges and centers both views" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let r = Room.new("relay", meridian()?)
         r.link()?
         r.select(.Some("city.nbo"))
@@ -49,7 +49,7 @@ test "a linked search uses graph edges and centers both views" {
 }
 
 test "the mode buttons show the latest session, and save nothing" {
-    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C, std.sys.SystemFs, std.sys.SystemEnv } {
         let w = meridian()?
         let .Some(sfo) = w.entities.find("city.sfo") else { assert false; return }
         assert display_name("city.sfo", w.entities.items[sfo]) == "San Francisco"
@@ -76,7 +76,7 @@ test "the mode buttons show the latest session, and save nothing" {
 }
 
 test "a saved graph can show the atlas, and other sources stay untouched" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let graph = script.execute(meridian()?, GRAPH_JS)?.0
         set_latency(mut graph, "route.nbo.dxb", 215)
         let r = Room.new("demo", graph.clone())
@@ -117,7 +117,7 @@ priv fn check_dense(w: world.World, company: str, count: u64) needs { real.Libm 
 }
 
 test "dense maritime panes keep the selection and the budget" {
-    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C, std.sys.SystemFs } {
         let w = seas()?
         let count = w.entities.len()
         let (company, port): (str, str) = ("", "")
@@ -144,7 +144,7 @@ test "dense maritime panes keep the selection and the budget" {
 }
 
 test "a click reads a density cell at retina scale, and a close zoom stays fine" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let counts = world.empty_counts()
         world.count_point(mut counts, 0.08, 0.08)?
         world.count_point(mut counts, 0.09, 0.09)?
@@ -227,7 +227,7 @@ priv fn as_fresh(p: Option<Projection>, w: world.World) -> bool needs { real.Lib
 }
 
 test "a dense overview that remembers draws what a fresh one does" {
-    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C, std.sys.SystemFs } {
         let w = seas()?
         w.revision = 3
         let r = Room.new("sea", move w)

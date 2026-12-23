@@ -16,7 +16,7 @@ priv fn mesh(w: world.World, id: str) -> Vec<real.Vec3> fails { val.Fail } {
 }
 
 test "orientation, scale and winding" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         let _ = apply(mut w, hill([("exaggeration", "10")])?)?
         let p = mesh(w, "hill")?
@@ -28,7 +28,7 @@ test "orientation, scale and winding" {
 }
 
 test "edges on both sides of the antimeridian are identical" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         let _ = apply(mut w, hill([("lon", "[179,180]")])?)?
         let _ = apply(mut w, hill([("id", "\"other\""), ("lon", "[-180,-179]"), ("heights_m", "[[0,3],[1000,2]]")])?)?
@@ -38,7 +38,7 @@ test "edges on both sides of the antimeridian are identical" {
 }
 
 test "a missing height removes the cells around it" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         let grid = "\"lon\":[0,1,2],\"lat\":[2,1,0]"
         for row in [("5", "8", "0"), ("null", "0", "4")] {
@@ -52,7 +52,7 @@ test "a missing height removes the cells around it" {
 }
 
 test "refused imports leave the world alone" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         let _ = apply(mut w, hill([])?)?
         let original = w.clone()

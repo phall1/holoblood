@@ -1,0 +1,33 @@
+namespace real
+
+/// `soft` for doubles. Singles go through doubles, which rounds them right in all but a few cases
+/// in a billion.
+pub layer Libm.Soft: Libm {
+    fn sin(x: f64) -> f64 { real.soft.sin(x) }
+    fn cos(x: f64) -> f64 { real.soft.cos(x) }
+    fn asin(x: f64) -> f64 { real.soft.atan2(x, ((1.0 - x) * (1.0 + x)).sqrt()) }
+    fn exp(x: f64) -> f64 { real.soft.exp(x) }
+    fn ln(x: f64) -> f64 { real.soft.ln(x) }
+    fn pow(x: f64, y: f64) -> f64 { real.soft.pow(x, y) }
+    fn atan2(y: f64, x: f64) -> f64 { real.soft.atan2(y, x) }
+    fn hypot(x: f64, y: f64) -> f64 { hypot_soft(x, y) }
+    fn cbrt(x: f64) -> f64 { if x < 0.0 { -real.soft.pow(-x, 1.0 / 3.0) } else { real.soft.pow(x, 1.0 / 3.0) } }
+    fn sin32(x: f32) -> f32 { real.soft.sin(x.to_f64()).to_f32() }
+    fn cos32(x: f32) -> f32 { real.soft.cos(x.to_f64()).to_f32() }
+    fn pow32(x: f32, y: f32) -> f32 { real.soft.pow(x.to_f64(), y.to_f64()).to_f32() }
+    fn exp32(x: f32) -> f32 { real.soft.exp(x.to_f64()).to_f32() }
+    fn atan2_32(y: f32, x: f32) -> f32 { real.soft.atan2(y.to_f64(), x.to_f64()).to_f32() }
+    fn hypot32(x: f32, y: f32) -> f32 { hypot_soft(x.to_f64(), y.to_f64()).to_f32() }
+    fn both(x: f64) -> SinCos { SinCos { sin: real.soft.sin(x), cos: real.soft.cos(x) } }
+    fn both32(x: f32) -> SinCos32 { SinCos32 { sin: real.soft.sin(x.to_f64()).to_f32(), cos: real.soft.cos(x.to_f64()).to_f32() } }
+    fn asin32(x: f32) -> f32 { let y = x.to_f64(); real.soft.atan2(y, ((1.0 - y) * (1.0 + y)).sqrt()).to_f32() }
+}
+
+/// Scaled by the larger, so squares neither overflow nor vanish.
+priv fn hypot_soft(x: f64, y: f64) -> f64 {
+    let (a, b) = (x.abs(), y.abs())
+    let (big, small) = if a > b { (a, b) } else { (b, a) }
+    if big == 0.0 || !big.is_finite() { return big }
+    let r = small / big
+    big * (1.0 + r * r).sqrt()
+}

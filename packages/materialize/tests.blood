@@ -39,7 +39,7 @@ test "fits long curves with depth and scalar axes" {
 }
 
 test "bloom draws separate points" {
-    provide { std.sys.Host, engine.Math.Host, real.Libm } {
+    provide { std.sys.Host, engine.Math.Host, real.Libm.Host, real.C } {
         let data = sampled("bloom")?
         assert scene(data, 960, 720)?.vertices.len() == 8192 * 12
         let _ = data.put("radius_px", [0.0])
@@ -48,7 +48,7 @@ test "bloom draws separate points" {
 }
 
 test "resonance decimates only geometry" {
-    provide { std.sys.Host, engine.Math.Host, real.Libm } {
+    provide { std.sys.Host, engine.Math.Host, real.Libm.Host, real.C } {
         let data = sampled("resonance")?
         let mesh = scene(data, 900, 400)?
         assert mesh.truncated && !mesh.vertices.is_empty() && mesh.vertices.len() <= (MAX_POINTS - 1) * 18

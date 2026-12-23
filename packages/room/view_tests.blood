@@ -68,7 +68,7 @@ fn Desk.press(mut d: Desk, key: ui.KeyIn) needs { real.Libm, std.sys.Clock } {
 priv fn hub() -> world.World fails { val.Fail } { hub_world([0.0, 0.0, 0.0], "null")? }
 
 test "linked panes pick with their own pixels and share one clock" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let w = hub_world([0.0, 0.0, 0.0], "{\"graph_position\":[1,0,0]}")?
         w.entities.put("east", node_at([1.0, 0.0, 0.0], "{\"graph_position\":[0,0,0]}")?)
         w.entities.put("west", node_at([-1.0, 0.0, 0.0], "{\"graph_position\":[-1,0,0]}")?)
@@ -93,7 +93,7 @@ test "linked panes pick with their own pixels and share one clock" {
 }
 
 test "submitting a search travels to the far side, but a plain selection shows it at once" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let d = Desk.open(Room.new("earth", hub_world([0.0, 0.0, -1.0], "{\"geo\":true}")?), 1.0)
         d.click("${LIST}search/query")
         assert d.s.typing
@@ -109,7 +109,7 @@ test "submitting a search travels to the far side, but a plain selection shows i
 }
 
 test "focus runs while the clock is paused, stops for a drag, and honors reduced motion" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let w = hub_world([1.0, 0.0, 0.0], "null")?
         w.selected = .Some("hub")
         let d = Desk.open(Room.new("demo", move w), 1.0)
@@ -127,7 +127,7 @@ test "focus runs while the clock is paused, stops for a drag, and honors reduced
 }
 
 test "typing stays in the search field, and hidden controls come back with the selection" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let d = Desk.open(Room.new("demo", hub()?), 1.0)
         d.click("${LIST}search/query")
         let typed: [u32; 3] = ['h', 'u', 'b']
@@ -151,7 +151,7 @@ test "typing stays in the search field, and hidden controls come back with the s
 }
 
 test "a scrub follows the pointer, and controls reach the clock and camera" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let w = hub_world([0.0, 0.0, 0.0], "{\"samples\":[[-5,0,0,0],[15,1,0,0]]}")?
         w.entities.items[0].kind = "track"
         w.speed = 2.0
@@ -168,7 +168,7 @@ test "a scrub follows the pointer, and controls reach the clock and camera" {
 }
 
 test "a pane picks at retina scale, orbits by dragging, zooms by the wheel and resets" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let d = Desk.open(Room.new("default", hub()?), 2.0)
         d.click(ATLAS)
         assert d.s.room.world.selected == .Some("hub")
@@ -195,7 +195,7 @@ test "a pane picks at retina scale, orbits by dragging, zooms by the wheel and r
 }
 
 test "the keyboard reaches the controls" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let d = Desk.open(Room.new("demo", hub()?), 1.0)
         d.press(.Tab)
         assert d.w.focused() == node("${MODES}atlas/press")

@@ -14,7 +14,7 @@ priv fn entity(w: world.World, id: str) -> world.Entity fails { val.Fail } {
 const EVENT: str = r##"{"type":"FeatureCollection","metadata":{"url":"https://earthquake.usgs.gov/feed"},"features":[{"type":"Feature","id":"us6000m0xl","properties":{"mag":7.5,"place":"Noto","time":1704093009476,"status":"reviewed","url":"https://earthquake.usgs.gov/e/us6000m0xl"},"geometry":{"type":"Point","coordinates":[137.2705,37.4874,10]}}]}"##
 
 test "USGS events are timestamped and replayable" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         assert take(mut w, EVENT)? == 1
         let e = entity(w, "us6000m0xl")?
@@ -30,7 +30,7 @@ test "USGS events are timestamped and replayable" {
 const ROUTE: str = "{\"type\":\"FeatureCollection\",\"status\":\"simulated\",\"features\":[{\"type\":\"Feature\",\"id\":4,\"properties\":{\"name\":\"route\",\"observed_at\":42},\"geometry\":{\"type\":\"LineString\",\"coordinates\":LINE}}]}"
 
 test "lines project and keep their properties" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         assert take(mut w, ROUTE.replace("LINE", "[[0,0],[90,0,25]]"))? == 1
         let e = entity(w, "4")?
@@ -43,7 +43,7 @@ test "lines project and keep their properties" {
 }
 
 test "corrections are ordered and backfill keeps freshness" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         assert take(mut w, "{\"source\":\"sensor\",\"samples\":[{\"id\":\"a\",\"time\":5,\"position\":[5,6,7],\"confidence\":0.75,\"label\":\"one\"},{\"id\":\"b\",\"time\":3,\"position\":[0,0,0]},{\"id\":\"a\",\"time\":1,\"position\":[0,0,0],\"source\":\"older\"}]}")? == 3
         let _ = take(mut w, "{\"source\":\"archive\",\"tracks\":{\"a\":[[2,1,2,3],[1,1,1,1],[2,2,2,2]]}}")?
@@ -58,7 +58,7 @@ test "corrections are ordered and backfill keeps freshness" {
 }
 
 test "feature IDs cannot replace tracks or scripted nodes" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         let _ = take(mut w, "{\"tracks\":{\"geo:0\":[[1,2,3,4]]}}")?
         for kind in ["track", "node"] {
@@ -71,7 +71,7 @@ test "feature IDs cannot replace tracks or scripted nodes" {
 }
 
 test "invalid telemetry is refused" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         for bad in [
             "{\"tracks\":{\"space here\":[[1,2,3,4]]}}", "{\"tracks\":{\"x\":[[1,2,3]]}}", "{\"tracks\":{\"x\":[[1,2,3,4]]},\"status\":\"observed\"}",
             "{\"tracks\":{\"x\":[[1,2,3,4]]},\"status\":\"bogus\"}", "{\"samples\":[{\"id\":\"x\",\"position\":[1,2,3]}]}",

@@ -5,7 +5,7 @@ priv fn swarm(count: u32) -> world.Entity {
 }
 
 test "clouds share one budget, the selected first, then by ID" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         for i in 0..100u64 { w.entities.put(if i < 10 { "p0$i" } else { "p$i" }, swarm(1)) }
         assert build(w, 1, 1).clouds.len() == MAX_CLOUDS
@@ -19,7 +19,7 @@ test "clouds share one budget, the selected first, then by ID" {
 }
 
 test "clouds are opt-in and only in the atlas" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = world.World {}
         w.entities.put("hidden", world.Entity { hidden: true, ..swarm(1) })
         w.entities.put("cpu", world.Entity { kind: "particles", data: val.parse("{\"compute\":\"true\",\"count\":2}")? })

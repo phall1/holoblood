@@ -10,6 +10,6 @@ Package {
         Dep { name: "scene", allow_ffi: true }
         Dep { name: "val" }
     ]
-    /// Tests provide `real.Libm` themselves.
+    /// Tests provide `real.C` themselves.
     ffi: Ffi { symbols: ["sin", "cos", "exp", "log", "pow", "atan2"] }
 }

@@ -1,7 +1,7 @@
 /// `real`: double-precision vectors, and the system's own trigonometry. Blood's `std` rounds
 /// about a fifth of all sines differently, which would change stored coordinates.
 /// Callers declare `needs { real.Libm }` and depend on this with `allow_ffi: true`; tests and `main`
-/// write `provide { real.Libm }`.
+/// write `provide { real.Libm.Host, real.C }`.
 Package {
     name: "real"
     ffi: Ffi {

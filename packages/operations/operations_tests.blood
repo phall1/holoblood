@@ -14,7 +14,7 @@ test "strict plan shape" {
 }
 
 test "reads see writes and failures publish nothing" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, real.Libm.Host, real.C } {
         let dir = std.test.TempDir.with_prefix("holo-plan")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = store.Store.new(dir.path())
@@ -33,7 +33,7 @@ test "reads see writes and failures publish nothing" {
 }
 
 test "the output budget fails before creation" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, real.Libm.Host, real.C } {
         let dir = std.test.TempDir.with_prefix("holo-plan")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = store.Store.new(dir.path())

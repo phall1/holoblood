@@ -42,7 +42,7 @@ test "positional arrays never replace live definitions" {
 }
 
 test "rejects escaped duplicate aliases and retains signed zero" {
-    provide { Math.Host, real.Libm } {
+    provide { Math.Host, real.Libm.Host, real.C } {
         let src = "{\"version\":1,\"size\":1,\"nodes\":{\"x\":{\"op\":\"const\",\"value\":-0.0}},\"outputs\":{\"v\":\"x\"}}"
         let e = Engine.new()
         assert refuses(mut e, src.replace("\"v\":\"x\"", "\"v\":\"x\",\"\\u0076\":\"x\""))
@@ -54,7 +54,7 @@ test "rejects escaped duplicate aliases and retains signed zero" {
 }
 
 test "data flows between independent programs" {
-    provide { Math.Host, real.Libm } {
+    provide { Math.Host, real.Libm.Host, real.C } {
         let example = guide()
         let source = loaded((example.get("example") ?? example).encode())?
         let signal = source.frame(0.0, Table {})?
@@ -67,7 +67,7 @@ test "data flows between independent programs" {
 }
 
 test "inspection traces only committed samples" {
-    provide { std.sys.Host, Math.Host, real.Libm } {
+    provide { std.sys.Host, Math.Host, real.Libm.Host, real.C } {
         let e = loaded(demo("portrait")?)?
         let initial = e.inspect()?
         assert recomputed(e)?.encode() == "[]"
@@ -82,7 +82,7 @@ test "inspection traces only committed samples" {
 }
 
 test "inspection isolates an edit at fixed rotation" {
-    provide { std.sys.Host, Math.Host, real.Libm } {
+    provide { std.sys.Host, Math.Host, real.Libm.Host, real.C } {
         let e = loaded(demo("portrait")?)?
         let _ = e.frame(0.0, speed(0.125))?
         let _ = e.patch(edit(definitions(e)?, "lobes", "{\"op\":\"const\",\"value\":7}")?)?
@@ -97,7 +97,7 @@ test "inspection isolates an edit at fixed rotation" {
 }
 
 test "concurrent edits and a portable branch point" {
-    provide { std.sys.Host, Math.Host, real.Libm } {
+    provide { std.sys.Host, Math.Host, real.Libm.Host, real.C } {
         let e = loaded(demo("feedback")?)?
         let start = definitions(e)?
         let _ = e.step(0.0, speed(0.125))?
@@ -113,7 +113,7 @@ test "concurrent edits and a portable branch point" {
 }
 
 test "editing the graph preserves running state and branches" {
-    provide { std.sys.Host, Math.Host, real.Libm } {
+    provide { std.sys.Host, Math.Host, real.Libm.Host, real.C } {
         let live = demo("feedback")?
         let e = loaded(live)?
         assert first(e.step(0.0, speed(0.5))?, "phase") == 0.0
@@ -132,7 +132,7 @@ test "editing the graph preserves running state and branches" {
 }
 
 test "structural identity ignores aliases and checks changed inputs" {
-    provide { Math.Host, real.Libm } {
+    provide { Math.Host, real.Libm.Host, real.C } {
         let src = "{\"version\":1,\"size\":8,\"nodes\":{\"a\":{\"op\":\"time\"},\"b\":{\"op\":\"time\"},\"c\":{\"op\":\"sin\",\"args\":[\"a\"]}},\"outputs\":{\"y\":\"c\"}}"
         let e = loaded(src)?
         let _ = e.frame(0.0, Table {})?
@@ -148,7 +148,7 @@ test "structural identity ignores aliases and checks changed inputs" {
 }
 
 test "failed samples do not poison the cache or advance state" {
-    provide { Math.Host, real.Libm } {
+    provide { Math.Host, real.Libm.Host, real.C } {
         let e = loaded("{\"version\":1,\"size\":1,\"nodes\":{\"x\":{\"op\":\"state\",\"name\":\"a\",\"value\":1},\"y\":{\"op\":\"input\",\"name\":\"speed\"},\"v\":{\"op\":\"div\",\"args\":[\"x\",\"y\"]}},\"outputs\":{\"x\":\"v\"},\"next\":{\"a\":\"v\"}}")?
         let _ = e.frame(0.0, speed(2.0))?
         for bad in [0.0f64, std.f64.NAN, std.f64.INFINITY] { assert (try e.step(0.0, speed(bad))).is_err() }
@@ -186,7 +186,7 @@ priv fn evaluated(op: Op, args: Vec<Vec<f64>>, size: u64) -> Option<Vec<f64>> ne
 }
 
 test "kernels generate, broadcast and refuse" {
-    provide { Math.Host, real.Libm } {
+    provide { Math.Host, real.Libm.Host, real.C } {
         assert evaluated(.Index, [], 3) == .Some([0.0, 1.0, 2.0]) && evaluated(.U, [], 3) == .Some([0.0, 0.5, 1.0])
         assert evaluated(.U, [], 1) == .Some([0.0]) && evaluated(.Add, [[1.0], [2.0]], 1) == .Some([3.0])
         assert evaluated(.Mix, [[2.0], [6.0], [0.0, 0.5, 1.0]], 3) == .Some([2.0, 4.0, 6.0])

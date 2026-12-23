@@ -118,7 +118,7 @@ pub fn Player.orbit(mut p: Player, dx: f64, dy: f64) {
 /// Multiplies the camera distance by `e^amount`.
 pub fn Player.zoom(mut p: Player, amount: f64) {
     let distance = p.directed().distance
-    p.nudge.zoom = held(distance * p.nudge.zoom * engine.soft.exp(amount), 0.01, 1e7) / distance
+    p.nudge.zoom = held(distance * p.nudge.zoom * real.soft.exp(amount), 0.01, 1e7) / distance
 }
 
 pub fn Player.reset(mut p: Player) { p.nudge = Nudge {} }

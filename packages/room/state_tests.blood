@@ -16,7 +16,7 @@ priv fn turned(c: world.Camera) -> f32 { c.yaw * DEGREES }
 const RADIANS: f32 = 0.017453292519943295
 
 test "sync preserves local controls and recovers after a read error" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let r = Room.new("default", hub_world([0.0, 0.0, 0.0], "null")?)
         r.world.camera.yaw = 0.8
         r.world.selected = .Some("hub")
@@ -41,7 +41,7 @@ test "sync preserves local controls and recovers after a read error" {
 }
 
 test "the inspector never reports the origin before the first fix" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let track = world.Entity { kind: "track", status: "observed", data: val.parse("{\"samples\":[[1,1,2,3]]}")? }
         let w = world.World {}
         assert coordinates(track, w) == "No position at this time"
@@ -57,7 +57,7 @@ test "counts keep all digits" {
 }
 
 test "focus eases across the dateline and moves the linked graph on the same clock" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let at = -179.0f32 * RADIANS
         let (x, z) = real.sin_cos32(at)
         let w = hub_world([x, 0.0, z], "{\"geo\":true,\"graph_position\":[8,0,0]}")?
@@ -79,7 +79,7 @@ test "focus eases across the dateline and moves the linked graph on the same clo
 }
 
 test "camera, selection, layout and remote input interrupt a focus" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let w = hub_world([1.0, 2.0, 3.0], "null")?
         w.selected = .Some("hub")
         let r = Room.new("demo", w.clone())
@@ -104,7 +104,7 @@ test "camera, selection, layout and remote input interrupt a focus" {
 }
 
 test "graph-only focus uses the graph anchor without moving the Earth" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let r = Room.new("graph", hub_world([2.0, 3.0, 0.0], "{\"graph_only\":true}")?)
         r.link()?
         let original = r.world.camera
@@ -121,7 +121,7 @@ test "graph-only focus uses the graph anchor without moving the Earth" {
 }
 
 test "a far selection turns the Earth at once and zoom stops above the surface" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let w = hub_world([0.0, 0.0, -1.0], "{\"geo\":true}")?
         w.entities.put("earth", world.Entity { kind: "globe" })
         let r = Room.new("earth", move w)
@@ -170,7 +170,7 @@ test "search reads names, types and links" {
 }
 
 test "a dense overview keeps the selection, the neighbors and the budget" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let w = world.World {}
         let (ids, items): (Vec<str>, Vec<world.Entity>) = ([], [])
         for i in 0..4000u64 {

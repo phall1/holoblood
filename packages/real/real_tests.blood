@@ -1,7 +1,7 @@
 namespace real
 
 test "trigonometry has the system's bits" {
-    provide { Libm } {
+    provide { Libm.Host, C } {
     // Values from the Rust build on macOS.
     assert sin(2.399963229728653) == 0.6754902942615238
     assert cos(0.0) == 1.0 && cbrt(27.0) == 3.0 && hypot(3.0, 4.0) == 5.0 && atan2(1.0, 0.0) == asin(1.0)
@@ -21,11 +21,24 @@ test "vectors follow glam" {
 }
 
 test "sine and cosine together have the merged call's bits" {
-    provide { Libm } {
+    provide { Libm.Host, C } {
         // The longitude of a real AIS fix, where the merged sine is one bit below `sin`.
         let (s, c) = sin_cos(radians(28.327298))
         assert s < sin(radians(28.327298)) && c == cos(radians(28.327298))
         let (s32, c32) = sin_cos32(0.0)
         assert s32 == 0.0 && c32 == 1.0
+    }
+}
+
+test "the browser's maths agrees with the system's" {
+    provide { Libm.Host, C } {
+        for i in 0..2_000u64 {
+            let x = (i.to_f64() - 1_000.0) * 0.01 + 0.003
+            for pair in [(real.soft.sin(x), sin(x)), (real.soft.exp(x), exp(x)), (real.soft.atan2(x, 0.7), atan2(x, 0.7)), (hypot_soft(x, 3.0), hypot(x, 3.0))] {
+                let (soft, host) = pair
+                assert (soft - host).abs() <= 1.0e-15 * std.num.max(1.0, host.abs())
+            }
+        }
+        assert hypot_soft(0.0, 0.0) == 0.0 && hypot_soft(3.0e200, 4.0e200) == 5.0e200
     }
 }

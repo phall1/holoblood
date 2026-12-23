@@ -7,6 +7,6 @@ Package {
         Dep { name: "val" }
         Dep { name: "world" }
     ]
-    /// Tests provide `real.Libm` themselves.
+    /// Tests provide `real.C` themselves.
     ffi: Ffi { symbols: ["sin", "cos", "exp", "log", "pow", "atan2"] }
 }

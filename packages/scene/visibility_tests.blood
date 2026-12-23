@@ -25,7 +25,7 @@ priv fn position_of(w: world.World, id: str) -> Option<[f32; 3]> {
 }
 
 test "a hidden selection and its links leave no ink, label or pick" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"earth\":{\"kind\":\"globe\",\"data\":{\"land\":false}},\"front\":{\"kind\":\"node\",\"position\":[0,0,1],\"label\":\"Here\",\"links\":[\"back\"]},\"back\":{\"kind\":\"node\",\"position\":[0,0,-1],\"label\":\"There\",\"links\":[\"front\"]}}")?
         w.selected = .Some("back")
         let s = draw800(w)
@@ -41,7 +41,7 @@ test "a hidden selection and its links leave no ink, label or pick" {
 }
 
 test "a moved globe hides by perspective and spares what rises above its limb" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"earth\":{\"kind\":\"globe\",\"position\":[3,1,0],\"size\":2,\"data\":{\"land\":false}},\"behind\":{\"kind\":\"node\",\"position\":[3,1,-2]},\"limb\":{\"kind\":\"node\",\"position\":[5,1,0]},\"sat\":{\"kind\":\"node\",\"position\":[5.6,1,-1]},\"near\":{\"kind\":\"node\",\"position\":[3,1,2.1]}}")?
         w.camera.target = [3.0, 1.0, 0.0]
         w.camera.distance = 6.0
@@ -54,7 +54,7 @@ test "a moved globe hides by perspective and spares what rises above its limb" {
 }
 
 test "density is a unit globe without a shell, and picks its cells" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"back\":{\"kind\":\"node\",\"position\":[0,0,-1]}}")?
         assert picked(w) == "back "
         let counts = world.empty_counts()
@@ -70,7 +70,7 @@ test "density is a unit globe without a shell, and picks its cells" {
 }
 
 test "step tracks hold known fixes, and graph-only nodes have no place in the atlas" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"ship\":{\"kind\":\"track\",\"status\":\"observed\",\"source\":\"fixture\",\"position\":[0.25,0,0],\"data\":{\"samples\":[[10,0,0,0],[20,1,0,0]],\"interpolation\":\"step\",\"graph_position\":[0,1,0]}},\"owner\":{\"kind\":\"node\",\"links\":[\"ship\"],\"data\":{\"graph_only\":true,\"graph_position\":[0,-1,0]}}}")?
         assert position_of(w, "owner").is_none() && position_of(w, "ship").is_none() && draw800(w).vertices.is_empty()
         w.view = "graph"
@@ -91,7 +91,7 @@ test "step tracks hold known fixes, and graph-only nodes have no place in the at
 }
 
 test "observed tracks draw no future and keep their visible past" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"earth\":{\"kind\":\"globe\",\"data\":{\"land\":false}},\"ship\":{\"kind\":\"track\",\"status\":\"observed\",\"source\":\"fixture\",\"label\":\"ship\",\"data\":{\"samples\":[[10,0,0,1],[11,0.6,0,0.8],[12,0,0,-1]]}}}")?
         let empty = draw800(w)
         w.time = 9.0
@@ -107,7 +107,7 @@ test "observed tracks draw no future and keep their visible past" {
 }
 
 test "missing and invalid observations never get made-up geometry" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"known\":{\"kind\":\"node\",\"status\":\"observed\",\"source\":\"fixture\",\"links\":[\"unknown\"]},\"unknown\":{\"kind\":\"node\",\"data\":{\"properties\":{\"missing\":true}}}}")?
         let s = draw800(w)
         assert picked(w) == "known "
@@ -119,7 +119,7 @@ test "missing and invalid observations never get made-up geometry" {
 }
 
 test "an uncertainty ring needs a stated radius and changes no picks" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"earth\":{\"kind\":\"globe\",\"data\":{\"land\":false}},\"fix\":{\"kind\":\"node\",\"position\":[0,0,1],\"confidence\":0.01,\"data\":{}}}")?
         let base = draw800(w)
         let .Some(fix) = w.entities.find("fix") else { assert false; return }
@@ -144,7 +144,7 @@ priv fn has_fill(s: Scene) -> bool {
 }
 
 test "a globe's grid and large fills do not show through its near side" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"earth\":{\"kind\":\"globe\",\"color\":\"#0000ff\",\"data\":{\"land\":false,\"graticule\":true}},\"mesh\":{\"kind\":\"mesh\",\"color\":\"#ff0000\",\"data\":{\"points\":[[-4,-2,-2],[4,-2,-2],[0,3,-2]]}}}")?
         let s = draw800(w)
         let blue: u64 = 0
@@ -161,7 +161,7 @@ test "a globe's grid and large fills do not show through its near side" {
 }
 
 test "a path behind the globe is split when both its ends show" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = level("{\"earth\":{\"kind\":\"globe\",\"color\":\"#0000ff\",\"data\":{\"land\":false}},\"route\":{\"kind\":\"path\",\"color\":\"#ff0000\",\"data\":{\"points\":[[-2,0,-1],[2,0,-1]]}}}")?
         let route: Vec<f32> = []
         for v in draw800(w).vertices { if v.color[0] == 1.0 && v.color[3] == 0.72 { route.push(v.pos[0]) } }

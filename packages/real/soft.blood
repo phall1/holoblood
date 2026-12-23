@@ -4,7 +4,7 @@
 /// Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
 /// Permission to use, copy, modify, and distribute this software is freely granted, provided that
 /// this notice is preserved.
-namespace engine.soft
+namespace real.soft
 
 priv fn high(x: f64) -> i64 { ((x.to_bits() >> 32) & 0xffff_ffff).to_u32().to_i32().to_i64() }
 /// The high word without its sign.

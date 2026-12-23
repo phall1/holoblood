@@ -9,7 +9,7 @@ priv layer Pictures: artifact.Pictures needs { gpu.Metal, real.Libm } {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
     try {
-        provide { engine.Math.Host, Pictures, real.Libm, gpu.Metal } {
+        provide { engine.Math.Host, Pictures, real.Libm.Host, real.C, gpu.Metal } {
             if is_viewer(args.command) {
                 provide { std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost } { view(args)? }
             } else if args.command is .Demo { nodes, seed } {

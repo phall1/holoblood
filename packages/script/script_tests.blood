@@ -8,7 +8,7 @@ priv fn result_of(code: str) -> str needs { std.sys.Clock, real.Libm } {
 }
 
 test "staged edits and a JSON result" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let (w, v) = execute(world.World {}, """
             world.globe("a", {size: 2});
             for (let i = 0; i < 3; i++) {
@@ -32,7 +32,7 @@ test "staged edits and a JSON result" {
 }
 
 test "failures are located and isolated" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let said = result_of("world.put('a', {kind:'node'});\nworld.patch('a', {siz: 2});")
         assert said.starts_with("PsychoScript ExecutionFailure at 2:1: TypeError: world.patch: invalid patch for \"a\": unknown field `siz`")
         assert result_of("throw Error(\"stop\")") == "PsychoScript ExecutionFailure at 1:7: Error: stop\n    at <program>:1:7"
@@ -43,7 +43,7 @@ test "failures are located and isolated" {
 }
 
 test "a caught error leaves staged fields and the revision alone" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let (w, v) = execute(world.World { revision: std.u64.MAX, ..world.World {} }, """
             world.put("n", {kind: "node", label: "original"});
             try { world.patch("n", {label: "partial", position: [1]}); }
@@ -54,7 +54,7 @@ test "a caught error leaves staged fields and the revision alone" {
 }
 
 test "reads and whole-world calls see entities put before them" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         let (w, v) = execute(world.World {}, """
             for (let i = 40; i-- > 0;) world.put("n" + i, {kind: "node", label: "first"});
             world.put("n7", {kind: "node", label: "second"});
@@ -70,7 +70,7 @@ test "reads and whole-world calls see entities put before them" {
 }
 
 test "the charts demo redraws in place" {
-    provide { std.sys.Clock.Live, real.Libm, std.sys.SystemFs } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C, std.sys.SystemFs } {
         let raw = std.bytes.Bytes.new()
         std.sys.Fs.read_into("demo/charts.js", mut raw)?
         let demo = std.text.from_utf8_lossy(raw.view_range(0, raw.len()))
@@ -84,7 +84,7 @@ test "the charts demo redraws in place" {
 
 // `while (true) {}` runs for a billion steps before it is stopped; parity/scripts.py covers it.
 test "values outlive the interpreter's collections" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         assert result_of(r#"
             let bad = 0;
             for (let q = 0; q < 6000; q++) {
@@ -98,7 +98,7 @@ test "values outlive the interpreter's collections" {
 }
 
 test "programs are confined and bounded" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         for code in ["fetch('https://example.invalid')", "require('fs')", "const a = []; while (true) a.push('x'.repeat(100000) + a.length)", "return new Array(500001);", "return 'x'.repeat(4 * 1024 * 1024);"] {
             assert result_of(code).starts_with("PsychoScript ")
         }
@@ -106,7 +106,7 @@ test "programs are confined and bounded" {
 }
 
 test "analysis bindings share staged data" {
-    provide { std.sys.Clock.Live, real.Libm } {
+    provide { std.sys.Clock.Live, real.Libm.Host, real.C } {
         assert result_of("""
             world.graph("a",{position:[0,0,1],links:["b"],data:{geo:true,edges:[{to:"b",source:"provider"}]}});
             world.graph("b",{position:[1,0,0]});

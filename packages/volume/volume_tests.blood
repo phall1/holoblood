@@ -15,7 +15,7 @@ priv fn bins(w: world.World, id: str) -> val.Value {
 }
 
 test "native sampling, thresholds and provenance" {
-    provide { real.Libm } {
+    provide { real.Libm.Host, real.C } {
         let w = fixture()?
         let before = scene.build(w, 800, 600)
         assert run(mut w, "{\"id\":\"v\",\"cell\":1,\"threshold\":2}")?.encode() == "{\"id\":\"v\",\"cell\":1.0,\"threshold\":2,\"time\":1.0,\"samples\":3,\"bins\":2,\"voxels\":1,\"triangles\":12}"

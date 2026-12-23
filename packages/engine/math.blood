@@ -27,12 +27,12 @@ pub layer Math.Host: Math needs { real.Libm } {
 }
 
 pub layer Math.Soft: Math {
-    fn sin(x: f64) -> f64 { engine.soft.sin(x) }
-    fn cos(x: f64) -> f64 { engine.soft.cos(x) }
-    fn exp(x: f64) -> f64 { engine.soft.exp(x) }
-    fn ln(x: f64) -> f64 { engine.soft.ln(x) }
-    fn pow(x: f64, y: f64) -> f64 { engine.soft.pow(x, y) }
-    fn atan2(y: f64, x: f64) -> f64 { engine.soft.atan2(y, x) }
+    fn sin(x: f64) -> f64 { real.soft.sin(x) }
+    fn cos(x: f64) -> f64 { real.soft.cos(x) }
+    fn exp(x: f64) -> f64 { real.soft.exp(x) }
+    fn ln(x: f64) -> f64 { real.soft.ln(x) }
+    fn pow(x: f64, y: f64) -> f64 { real.soft.pow(x, y) }
+    fn atan2(y: f64, x: f64) -> f64 { real.soft.atan2(y, x) }
     fn min(x: f64, y: f64) -> f64 { if x < y { x } else { y } }
     fn max(x: f64, y: f64) -> f64 { if x > y { x } else { y } }
 }
