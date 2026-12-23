@@ -1,0 +1,64 @@
+/// What changed between two revisions.
+namespace analysis
+
+/// The members of `before` that differ in `after`.
+priv fn changes(before: val.Value, after: val.Value) -> val.Value {
+    let out = val.Fields {}
+    if before is .Object(f) {
+        for i in 0..f.len() {
+            let now = match after.get(f.keys[i]) { .Some(v) => v.to_owned(), .None => val.Value.Null }
+            if !(f.items[i] == now) { out.push(f.keys[i], val.object([("before", f.items[i].clone()), ("after", move now)])) }
+        }
+    }
+    .Object(move out)
+}
+
+priv fn settings(w: world.World) -> val.Value {
+    val.object([
+        ("camera", w.camera.to_value()), ("time", val.num(w.time)), ("speed", val.num(w.speed)), ("view", val.str(w.view)),
+        ("selected", val.opt_str(w.selected)), ("style", w.style.to_value()),
+    ])
+}
+
+pub fn diff(before: world.World, after: world.World) -> val.Value {
+    let (added, removed): (Vec<val.Value>, Vec<val.Value>) = ([], [])
+    let changed = val.Fields {}
+    for id in after.entities.ids { if !before.entities.has(id) { added.push(val.str(id)) } }
+    for i in 0..before.entities.len() {
+        let id = before.entities.ids[i]
+        match after.entities.get(id) {
+            .None => removed.push(val.str(id))
+            .Some(now) => {
+                let old = before.entities.items[i]
+                if !(old == now) { changed.push(id, changes(old.to_value(), now.to_value())) }
+            }
+        }
+    }
+    let delta = changes(settings(before), settings(after))
+    match density_change(before, after) { .Some(change) => delta.set("density", move change), .None => () }
+    val.object([
+        ("from", .Uint(before.revision)), ("to", .Uint(after.revision)), ("added", .List(move added)), ("removed", .List(move removed)),
+        ("changed", .Object(move changed)), ("settings", move delta),
+    ])
+}
+
+/// Distributions can change even when totals and metadata are identical.
+priv fn changed_cells(a: world.Density, b: world.Density) -> u64 {
+    let n: u64 = 0
+    for i in 0..a.grid.levels[0].len() { if a.grid.levels[0][i] != b.grid.levels[0][i] { n += 1 } }
+    n
+}
+
+priv fn density_change(before: world.World, after: world.World) -> Option<val.Value> {
+    let cells = match before.density {
+        .Some(a) => match after.density {
+            .Some(b) => {
+                if a == b { return .None }
+                changed_cells(a, b)
+            }
+            .None => a.grid.occupied
+        }
+        .None => match after.density { .Some(b) => b.grid.occupied, .None => return .None }
+    }
+    .Some(val.object([("before", summary(before)), ("after", summary(after)), ("changed_cells", .Uint(cells))]))
+}

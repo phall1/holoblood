@@ -1,0 +1,11 @@
+/// `analysis`: inspect, compare, search and lay out a world.
+Package {
+    name: "analysis"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "scene", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+    ffi: Ffi { symbols: ["cbrt", "__sincos_stret", "__sincosf_stret"] }
+}

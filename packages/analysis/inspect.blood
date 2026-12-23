@@ -1,0 +1,133 @@
+/// What a world holds and how one viewport shows it.
+namespace analysis
+
+const COMPARISONS: u64 = 100_000
+const OVERLAPS: u64 = 100
+
+/// Names with how often each occurred, in name order.
+struct Tally { counts: std.BTreeMap<str, u64> }
+
+priv fn Tally.add(mut t: Tally, key: str) {
+    let n = t.counts.get_cloned(key) ?? 0
+    t.counts.insert(key.clone(), n + 1)
+}
+
+priv fn Tally.to_value(t: Tally) -> val.Value {
+    let f = val.Fields {}
+    for entry in t.counts.entries_cloned() { f.push(entry.0, .Uint(entry.1)) }
+    .Object(move f)
+}
+
+/// The IDs of anchors inside and outside the viewport.
+struct Anchors { visible: std.BTreeSet<str>, offscreen: std.BTreeSet<str> }
+
+priv fn anchors(s: scene.Scene, width: f32, height: f32) -> Anchors {
+    let out = Anchors { visible: std.BTreeSet.new(), offscreen: std.BTreeSet.new() }
+    for p in s.points {
+        let inside = p.x >= 0.0 && p.x < width && p.y >= 0.0 && p.y < height
+        let _ = if inside { out.visible.insert(p.id.clone()) } else { out.offscreen.insert(p.id.clone()) }
+    }
+    out
+}
+
+pub fn inspect(w: world.World, s: scene.Scene, width: u32, height: u32) -> val.Value {
+    let kinds = Tally { counts: std.BTreeMap.new() }
+    let (hidden, unprojected, dangling): (Vec<val.Value>, Vec<val.Value>, Vec<val.Value>) = ([], [], [])
+    let links: u64 = 0
+    let shown = anchors(s, width.to_f32(), height.to_f32())
+    for i in 0..w.entities.len() {
+        let id = w.entities.ids[i]
+        let e = w.entities.items[i]
+        kinds.add(e.kind)
+        if e.hidden { hidden.push(val.str(id)) } else if !shown.visible.contains(id) && !shown.offscreen.contains(id) { unprojected.push(val.str(id)) }
+        links += e.links.len()
+        for target in e.links { if !w.entities.has(target) { dangling.push(val.strs([id.clone(), target.clone()])) } }
+    }
+    val.object([
+        ("revision", .Uint(w.revision)), ("view", val.str(w.view)), ("time", val.num(w.time)), ("speed", val.num(w.speed)),
+        ("camera", w.camera.to_value()), ("selected", val.opt_str(w.selected)), ("style", w.style.to_value()),
+        ("entities", .Uint(w.entities.len())), ("kinds", kinds.to_value()), ("hidden", .List(move hidden)), ("density", summary(w)),
+        ("links", .Uint(links)), ("dangling_links", .List(move dangling)), ("provenance", provenance(w)),
+        ("viewport", viewport(s, width, height, shown, .List(move unprojected))),
+    ])
+}
+
+priv fn summary(w: world.World) -> val.Value { match w.density { .Some(d) => d.summary(), .None => .Null } }
+
+priv fn viewport(s: scene.Scene, width: u32, height: u32, shown: Anchors, move unprojected: val.Value) -> val.Value {
+    let particles: u64 = 0
+    for c in s.clouds { particles += (c.end - c.start).to_u64() }
+    let points: Vec<val.Value> = Vec.with_capacity(s.points.len())
+    for p in s.points { points.push(.List([val.str(p.id), val.wide(p.x), val.wide(p.y)])) }
+    val.object([
+        ("width", .Uint(width.to_u64())), ("height", .Uint(height.to_u64())), ("triangles", .Uint(s.vertices.len() / 3)), ("truncated", .Bool(s.truncated)),
+        ("gpu_clouds", .Uint(s.clouds.len())), ("gpu_particles", .Uint(particles)),
+        ("point_scope", val.str("Scene anchors only. Unprojected includes anchors culled by the camera or excluded by the view.")),
+        ("visible", val.strs(shown.visible.to_vec_cloned())), ("offscreen", val.strs(shown.offscreen.to_vec_cloned())), ("unprojected", move unprojected),
+        ("points", .List(move points)), ("labels", label_diagnostics(s, width.to_f32(), height.to_f32())),
+    ])
+}
+
+priv fn provenance(w: world.World) -> val.Value {
+    let sources = Tally { counts: std.BTreeMap.new() }
+    let statuses = Tally { counts: std.BTreeMap.new() }
+    let (unsourced, unrated, doubtful): (Vec<val.Value>, Vec<val.Value>, Vec<val.Value>) = ([], [], [])
+    let (undated, future): (Vec<val.Value>, Vec<val.Value>) = ([], [])
+    let (oldest, newest): (Option<f64>, Option<f64>) = (.None, .None)
+    for i in 0..w.entities.len() {
+        let id = w.entities.ids[i]
+        let e = w.entities.items[i]
+        statuses.add(e.status)
+        if world.blank(e.source) { unsourced.push(val.str(id)) } else { sources.add(e.source) }
+        match e.confidence { .None => unrated.push(val.str(id)), .Some(c) => { if c < 0.5 { doubtful.push(val.str(id)) } } }
+        match e.observed_at {
+            .Some(t) => {
+                oldest = .Some((oldest ?? t).min(t))
+                newest = .Some((newest ?? t).max(t))
+                if t > w.time { future.push(val.str(id)) }
+            }
+            .None => undated.push(val.str(id))
+        }
+    }
+    val.object([
+        ("sources", sources.to_value()), ("statuses", statuses.to_value()), ("missing_source", .List(move unsourced)),
+        ("missing_confidence", .List(move unrated)), ("confidence_below_0_5", .List(move doubtful)), ("missing_observed_at", .List(move undated)),
+        ("earliest", val.opt_num(oldest)), ("latest", val.opt_num(newest)), ("future", .List(move future)),
+    ])
+}
+
+struct LabelBox { id: str, x: f32, y: f32, right: f32 }
+
+/// Font metrics differ between the interactive and headless renderers, so widths are estimates.
+priv fn label_boxes(s: scene.Scene) -> Vec<LabelBox> {
+    let boxes: Vec<LabelBox> = Vec.with_capacity(s.labels.len())
+    for l in s.labels { boxes.push(LabelBox { id: l.id.clone(), x: l.x, y: l.y, right: l.x + l.text.char_count().to_f32() * 7.0 }) }
+    boxes.sort_by { a, b => if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { .Equal } }
+    boxes
+}
+
+priv fn label_diagnostics(s: scene.Scene, width: f32, height: f32) -> val.Value {
+    let boxes = label_boxes(s)
+    let (clipped, overlaps): (Vec<val.Value>, Vec<val.Value>) = ([], [])
+    let comparisons: u64 = 0
+    let truncated = false
+    for i in 0..boxes.len() {
+        let a = boxes[i]
+        if a.x < 0.0 || a.y < 0.0 || a.right > width || a.y + 14.0 > height { clipped.push(val.str(a.id)) }
+        for k in i + 1..boxes.len() {
+            let b = boxes[k]
+            if b.y >= a.y + 14.0 { break }
+            if comparisons >= COMPARISONS || overlaps.len() >= OVERLAPS {
+                truncated = true
+                break
+            }
+            comparisons += 1
+            if a.x < b.right && b.x < a.right { overlaps.push(val.strs([a.id.clone(), b.id.clone()])) }
+        }
+    }
+    val.object([
+        ("count", .Uint(boxes.len())), ("estimated_glyph_px", .List([.Uint(7), .Uint(14)])), ("clipped", .List(move clipped)),
+        ("scope", val.str("Estimated at scene label positions before export callout placement.")),
+        ("overlaps", .List(move overlaps)), ("overlaps_truncated", .Bool(truncated)),
+    ])
+}
