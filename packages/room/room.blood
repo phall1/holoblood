@@ -257,7 +257,7 @@ priv fn surface_rate(c: world.Camera, d: Drag) -> f32 {
 
 // Selection
 
-priv fn Room.set_selection(mut r: Room, move id: Option<str>) {
+pub fn Room.set_selection(mut r: Room, move id: Option<str>) {
     r.transition = .None
     r.world.selected = id
     r.cell = .None

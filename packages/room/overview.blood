@@ -40,13 +40,13 @@ struct Tile { x: i32, y: i32 }
 
 /// The unit vector from the target to the camera.
 priv fn outward(c: world.Camera) -> math.Vec3 needs { real.Libm } {
-    let (s, k) = (real.sin32(c.yaw), real.cos32(c.yaw))
-    let (p, q) = (real.sin32(c.pitch), real.cos32(c.pitch))
+    let (s, k) = real.sin_cos32(c.yaw)
+    let (p, q) = real.sin_cos32(c.pitch)
     math.Vec3.new(s * q, p, k * q)
 }
 
 priv fn Bins.new(c: world.Camera, width: u32, height: u32, scale: f32) -> Bins needs { real.Libm } {
-    let (s, k) = (real.sin32(c.yaw), real.cos32(c.yaw))
+    let (s, k) = real.sin_cos32(c.yaw)
     let forward = outward(c).neg()
     let right = math.Vec3.new(k, 0.0, -s)
     let half = math.Vec2.new(width.to_f32() * 0.5, height.to_f32() * 0.5)

@@ -1,0 +1,269 @@
+/// One moment of the viewer laid out as plain values: the panes with their labels, and what each
+/// panel says. Drawing it needs no maths and no session.
+namespace room
+
+const HEADER: f32 = 52.0
+const RAIL: f32 = 302.0
+
+/// A name beside its anchor, in points inside the pane.
+pub struct Tag { id: str, text: str, x: f32, y: f32, w: f32, active: bool }
+
+pub struct Pane {
+    graph: bool = false
+    w: f32 = 1.0
+    h: f32 = 1.0
+    tags: Vec<Tag> = []
+    hint: Option<(str, Tone)> = .None
+    empty: bool = false
+}
+
+pub struct Row { id: str, name: str, caption: str, help: str, tone: Tone, active: bool }
+
+/// The selection, a cell or the whole density map, as text.
+pub struct Card {
+    focus: bool = false
+    /// Whether this is a selection, which can be cleared.
+    chosen: bool = true
+    title: str = ""
+    id: str = ""
+    status: Option<str> = .None
+    confidence: str = ""
+    kind: str = ""
+    place: str = ""
+    facts: Vec<Fact> = []
+}
+
+pub struct Face {
+    name: str = ""
+    mode: str = ""
+    linked: bool = false
+    stale: bool = false
+    revision: u64 = 0
+    chrome: bool = true
+    inspector: bool = true
+    labels: bool = true
+    playing: bool = false
+    rate: str = ""
+    reversed: bool = false
+    clock: str = ""
+    clock_help: str = ""
+    /// The clock's place in the tracks' range, with the range's ends.
+    span: Option<(f32, str, str)> = .None
+    panes: Vec<Pane> = []
+    card: Option<Card> = .None
+    density: Option<Card> = .None
+    cell_hint: bool = false
+    kinds: Vec<Kind> = []
+    search: str = ""
+    selected: bool = false
+    related: bool = false
+    has_records: bool = true
+    count: u64 = 0
+    index: u64 = 0
+    last: u64 = 0
+    rows: Vec<Row> = []
+}
+
+/// The pane sizes in a window of `w` by `h` points.
+priv fn Room.pane_sizes(r: Room, w: f32, h: f32) -> Vec<(f32, f32)> {
+    let (width, height) = (w, h)
+    if r.chrome {
+        height -= HEADER + 2.0 + 47.0 + (if r.samples.is_some() { 24.0 } else { 0.0 })
+        if r.inspector { width -= RAIL + 1.0 }
+    }
+    width = width.max(1.0)
+    height = height.max(1.0)
+    if !r.linked { return [(width, height)] }
+    let half = ((width - 1.0) * 0.5).max(1.0)
+    [(half, height), (half, height)]
+}
+
+/// Projects the panes for a window of `w` by `h` points at `scale` pixels each, and describes them.
+pub fn Room.face(mut r: Room, w: f32, h: f32, scale: f32) -> Face needs { real.Libm } {
+    let panes: Vec<Pane> = []
+    let sizes = r.pane_sizes(w, h)
+    for i in 0..sizes.len() { panes.push(r.pane(i == 1, sizes[i].0, sizes[i].1, scale)) }
+    if !r.linked { r.graph_projection = .None }
+    let listing = r.results()
+    let rows: Vec<Row> = []
+    if r.chrome && r.inspector { for i in listing.rows { rows.push(r.record(i)) } }
+    let playing = r.world.speed != 0.0
+    let rate = if playing { r.world.speed } else { r.resume }
+    let shows_map = r.world.shows_density()
+    let selected = r.world.selected.is_some()
+    Face {
+        name: r.name.clone(), mode: if r.world.view.is_empty() { "atlas" } else { r.world.view.clone() }
+        linked: r.linked, stale: r.stale, revision: r.world.revision, chrome: r.chrome, inspector: r.inspector, labels: r.labels
+        playing, rate: "${plain(rate)}×", reversed: rate < 0.0
+        clock: r.clock.display(r.world.time), clock_help: r.clock.help(), span: r.timeline(), panes: move panes
+        card: r.card(), density: if selected { Option<Card>.None } else { density_card(r.world) }
+        cell_hint: shows_map && !selected && r.cell.is_none()
+        kinds: if selected || shows_map || r.kinds.len() < 2 { [] } else { copy_kinds(r.kinds) }
+        search: r.search.clone(), selected, related: r.related
+        has_records: !(r.world.entities.len() == 0 && shows_map)
+        count: listing.count, index: listing.index, last: listing.last, rows: move rows
+    }
+}
+
+priv fn copy_kinds(kinds: Vec<Kind>) -> Vec<Kind> {
+    let out: Vec<Kind> = []
+    for k in kinds { out.push(Kind { name: k.name.clone(), count: k.count }) }
+    out
+}
+
+priv fn Room.timeline(r: Room) -> Option<(f32, str, str)> {
+    let .Some(span) = r.samples else { return .None }
+    let at = ((r.world.time - span.start) / (span.end - span.start)).clamp(0.0, 1.0)
+    .Some((at.to_f32(), r.clock.bound(span.start, span.end), r.clock.bound(span.end, span.start)))
+}
+
+// Panes
+
+priv fn Room.pane(mut r: Room, graph: bool, w: f32, h: f32, scale: f32) -> Pane needs { real.Libm } {
+    let (pw, ph) = ((w * scale).round().max(1.0).to_u32(), (h * scale).round().max(1.0).to_u32())
+    if graph { r.share_clock() }
+    let p = if graph { Projection.build(r.graph, pw, ph, scale) } else { Projection.build(r.world, pw, ph, scale) }
+    let pane = Pane {
+        graph, w, h, tags: if r.labels { r.tags(p, graph, w, h) } else { [] }
+        hint: if r.chrome { r.hint(p, graph) } else { Option<(str, Tone)>.None }, empty: is_blank(p.scene)
+    }
+    if graph { r.graph_projection = .Some(move p) } else { r.projection = .Some(move p) }
+    pane
+}
+
+priv fn is_blank(s: scene.Scene) -> bool {
+    s.vertices.is_empty() && s.earth.is_none() && s.density.is_none() && s.clouds.is_empty() && s.points.is_empty()
+}
+
+priv fn Room.hint(r: Room, p: Projection, graph: bool) -> Option<(str, Tone)> {
+    if r.view_error { return .Some(("Projection unavailable", .Select)) }
+    if p.scene.truncated { return .Some(("Partial scene · Rendering limit reached", .Select)) }
+    if !r.linked && !p.sampled { return .None }
+    let title = if graph || r.world.view == "graph" { "Graph" } else { "Atlas" }
+    let detail = if p.sampled { "sampled" } else { "visible" }
+    .Some(("$title   ·   ${grouped(p.scene.points.len())} $detail", if graph == r.graph_active { .Sage } else { .Muted }))
+}
+
+/// Linked records in either direction, which are labelled first.
+priv fn Room.neighbors(r: Room, graph: bool) -> std.Set<str> {
+    let near: std.Set<str> = []
+    let .Some(id) = r.world.selected else { return near }
+    if graph && r.linked { add_neighbors(r.graph.entities, id, mut near) } else { add_neighbors(r.world.entities, id, mut near) }
+    near
+}
+
+priv fn add_neighbors(entities: world.Entities, id: str, mut near: std.Set<str>) {
+    let .Some(selected) = entities.get(id) else { return }
+    let left: u64 = 512
+    for link in selected.links {
+        if left == 0 { return }
+        near.insert(link.clone())
+        left -= 1
+    }
+    for i in 0..entities.len() {
+        if left == 0 { return }
+        if !holds(entities.items[i].links, id) { continue }
+        near.insert(entities.ids[i].clone())
+        left -= 1
+    }
+}
+
+/// Label indexes in the order they claim room: the selection, its neighbors, then an even sample.
+priv fn label_order(labels: Vec<scene.Label>, selected: Option<str>, near: std.Set<str>, limit: u64) -> Vec<u64> {
+    let (first, next, rest): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let stride = std.num.max(labels.len() / (limit * 3), 1)
+    for i in 0..labels.len() {
+        let id = labels[i].id
+        let is_selected = match selected { .Some(s) => s == id, .None => false }
+        if is_selected { first.push(i) }
+        if near.contains(id) { next.push(i) } else if !is_selected && i % stride == 0 { rest.push(i) }
+    }
+    for i in next { first.push(i) }
+    for i in rest { first.push(i) }
+    if first.len() > 512 { first.truncate(512) }
+    first
+}
+
+priv fn Room.tags(r: Room, p: Projection, graph: bool, w: f32, h: f32) -> Vec<Tag> {
+    let limit = std.num.min(std.num.max((w * h / 44000.0).to_u64(), 4), 36)
+    let tags: Vec<Tag> = []
+    for i in label_order(p.scene.labels, r.world.selected, r.neighbors(graph), limit) {
+        if tags.len() >= limit { break }
+        let label = p.scene.labels[i]
+        if place_tag(tags, label, p.scale, w, h) is .Some(at) {
+            let (x, y, width) = at
+            tags.push(Tag { id: label.id.clone(), text: label.text.clone(), x, y, w: width, active: is_selected(r.world, label.id) })
+        }
+    }
+    tags
+}
+
+/// Right of the anchor, or left of it when another tag is there.
+priv fn place_tag(tags: Vec<Tag>, label: scene.Label, scale: f32, w: f32, h: f32) -> Option<(f32, f32, f32)> {
+    let letters: u64 = 0
+    for _ in label.text.chars() { letters += 1 }
+    let width = (letters.to_f32() * 6.8 + 16.0).min(174.0)
+    let anchor_x = label.x / scale
+    let right = anchor_x + 8.0
+    let x = if right + width > w - 6.0 { (right - width - 28.0).max(0.0) } else { right }
+    let y = (label.y / scale - 10.0).clamp(0.0, (h - 32.0).max(0.0))
+    for at in [x, anchor_x - width - 24.0] { if fits(tags, at, y, width) { return .Some((at, y, width)) } }
+    .None
+}
+
+priv fn fits(tags: Vec<Tag>, x: f32, y: f32, width: f32) -> bool {
+    if x < 0.0 { return false }
+    for t in tags { if (y - t.y).abs() < 25.0 && x < t.x + t.w && x + width > t.x { return false } }
+    true
+}
+
+/// The tag under a point of a pane.
+pub fn Pane.tag_at(p: Pane, x: f32, y: f32) -> bool {
+    for t in p.tags { if x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + 21.0 { return true } }
+    false
+}
+
+// The rail
+
+priv fn Room.card(r: Room) -> Option<Card> needs { real.Libm } {
+    if r.world.selected is .Some(id) { if r.world.entities.get(id) is .Some(e) { return .Some(r.entity_card(id, e)) } }
+    let .Some(cell) = r.cell else { return .None }
+    let unit = if cell.count == 1 { "node" } else { "nodes" }
+    .Some(Card {
+        focus: true, title: "${grouped(cell.count.to_u64())} $unit", place: lat_lon(cell.lat, cell.lon)
+        facts: [
+            fact("Latitude", "${degree_text(cell.south)}° to ${degree_text(cell.north)}°"),
+            fact("Longitude", "${degree_text(cell.west)}° to ${degree_text(cell.east)}°"),
+        ]
+    })
+}
+
+priv fn Room.entity_card(r: Room, id: str, e: world.Entity) -> Card needs { real.Libm } {
+    let title = display_name(id, e)
+    let has_place = e.kind == "node" || e.kind == "track" || e.kind == "panel"
+    Card {
+        focus: r.can_focus(e), id: if title == id { "" } else { id.clone() }, title: move title
+        status: .Some(e.status.clone()), kind: kind(e).to_owned(), facts: facts(e)
+        confidence: match e.confidence { .Some(v) => "${std.text.fmt_f32_fixed_ties_even(v * 100.0, 0)}% confidence", .None => "" }
+        place: if has_place { coordinates(e, r.world) } else { "" }
+    }
+}
+
+priv fn density_card(w: world.World) -> Option<Card> {
+    if !w.shows_density() { return .None }
+    let .Some(d) = w.density else { return .None }
+    .Some(Card {
+        chosen: false, title: grouped(d.grid.total.to_u64()), status: .Some(d.status.clone())
+        place: "${grouped(d.grid.occupied)} occupied cells", facts: [fact("Source", d.source)]
+    })
+}
+
+priv fn Room.record(r: Room, i: u64) -> Row {
+    let id = r.world.entities.ids[i]
+    let e = r.world.entities.items[i]
+    let name = display_name(id, e)
+    let active = is_selected(r.world, id)
+    let (caption, help) = r.relation(id) ?? ((if e.hidden { "hidden" } else { kind(e).to_owned() }), "$name  ·  $id")
+    let tone: Tone = if active { .Select } else if e.status == "observed" { .Sage } else { .Muted }
+    Row { id: id.clone(), name, caption, help, tone, active }
+}

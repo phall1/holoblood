@@ -59,7 +59,8 @@ test "counts keep all digits" {
 test "focus eases across the dateline and moves the linked graph on the same clock" {
     provide { real.Libm } {
         let at = -179.0f32 * RADIANS
-        let w = hub_world([real.sin32(at), 0.0, real.cos32(at)], "{\"geo\":true,\"graph_position\":[8,0,0]}")?
+        let (x, z) = real.sin_cos32(at)
+        let w = hub_world([x, 0.0, z], "{\"geo\":true,\"graph_position\":[8,0,0]}")?
         w.camera.yaw = 179.0f32 * RADIANS
         w.selected = .Some("hub")
         let r = Room.new("linked", move w)

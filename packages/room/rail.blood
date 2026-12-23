@@ -1,0 +1,165 @@
+/// The evidence rail: the selection or density map, record types, and the searchable record list.
+namespace room
+
+/// The text width inside the rail's padding.
+const RAIL_TEXT: f32 = 270.0
+
+priv fn rail(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    v.col("rail", ui.Box { w: fixed(RAIL), h: .Fill, gap: 14.0, pad: ui.Insets.all(16.0), style: paint(mut v, PANEL) }) { mut v =>
+        if f.card is .Some(card) {
+            selection(card, mut v, mut tip)
+            rule(mut v, "under-card")
+        }
+        if f.density is .Some(map) {
+            density(map, mut v, mut tip)
+            rule(mut v, "under-map")
+            if f.cell_hint { words(mut v, "hint", "Select a cell to inspect its bounds.", 12.0, MUTED) }
+        }
+        if f.kinds.len() > 1 {
+            breakdown(f, mut v, mut tip)
+            rule(mut v, "under-kinds")
+        }
+        if f.has_records { records(f, mut v, mut tip) }
+    }
+}
+
+priv fn status_line(value: str, mut v: ui.View<Action>) {
+    let (name, tone) = status_text(value)
+    v.row("status", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        dot(mut v, tone.hex())
+        words(mut v, "name", name, 12.0, tone.hex())
+    }
+}
+
+/// `value` cut in the middle, with the whole of it as its tip.
+priv fn cut(mut v: ui.View<Action>, mut tip: str, key: str, value: str, help: str, size: f32, hex: u32, width: f32, face: u8 = 0) {
+    let id = v.scope_id().child(key)
+    v.text_box(key, middle(mut v, value, size, width, face), .Fill, .Hug, type_style(mut v, size, hex, face))
+    if v.is_hovered(id) { tip = help.clone() }
+}
+
+priv fn fact_rows(facts: Vec<Fact>, mut v: ui.View<Action>, mut tip: str) {
+    for i in 0..facts.len() {
+        let x = facts[i]
+        v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "title", x.title, 12.0, MUTED, fixed(66.0))
+            cut(mut v, mut tip, "value", x.value, x.help, 12.0, INK, RAIL_TEXT - 74.0)
+        }
+    }
+}
+
+priv fn selection(card: Card, mut v: ui.View<Action>, mut tip: str) {
+    v.col("card", ui.Box { gap: 7.0 }) { mut v =>
+        v.row("tools", ui.Box { gap: 2.0, align: .Center }) { mut v =>
+            line(mut v, "name", "Selection", 12.0, SELECT)
+            if card.focus { tool(mut v, mut tip, "focus", "Center selection (F)", .Center, false, .Focus) }
+            tool(mut v, mut tip, "clear", "Clear selection (Esc)", .Close, false, .Clear)
+        }
+        cut(mut v, mut tip, "title", card.title, card.title, 19.0, INK, RAIL_TEXT, ui.FACE_SEMIBOLD)
+        if !card.id.is_empty() { cut(mut v, mut tip, "id", card.id, card.id, 11.5, MUTED, RAIL_TEXT) }
+        if card.status is .Some(status) {
+            v.row("about", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                status_line(status, mut v)
+                if !card.confidence.is_empty() { words(mut v, "confidence", card.confidence, 11.5, MUTED) }
+                v.space()
+                words(mut v, "kind", card.kind, 11.5, MUTED)
+            }
+        }
+        if !card.place.is_empty() { line(mut v, "place", card.place, 13.0, INK) }
+        fact_rows(card.facts, mut v, mut tip)
+    }
+}
+
+priv fn density(map: Card, mut v: ui.View<Action>, mut tip: str) {
+    v.col("map", ui.Box { gap: 7.0 }) { mut v =>
+        v.row("about", ui.Box { align: .Center }) { mut v =>
+            line(mut v, "name", "Node density", 12.0, MUTED)
+            status_line(map.status ?? "", mut v)
+        }
+        title(mut v, "total", map.title, 27.0)
+        words(mut v, "cells", map.place, 13.0, INK)
+        fact_rows(map.facts, mut v, mut tip)
+    }
+}
+
+priv fn breakdown(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    let most = f.kinds[0].count.to_f32()
+    v.col("kinds", ui.Box { gap: 3.0 }) { mut v =>
+        title(mut v, "title", "Record types", 14.0)
+        for k in f.kinds {
+            let query = "type:${k.name}"
+            let active = f.search == query
+            let count = grouped(k.count)
+            let look = Press { label: "Filter ${k.name}, $count", w: .Fill, bg: ui.Color.clear(), gap: 12.0, active }
+            v.stack(query, look.outer()) { mut v =>
+                hit(mut v, mut tip, look, .Filter(query.clone()))
+                v.row("body", look.inner()) { mut v =>
+                    v.decorative()
+                    line(mut v, "name", k.name, 12.0, if active { SAGE } else { INK }, fixed(74.0))
+                    let full = RAIL_TEXT - 74.0 - 58.0 - 24.0
+                    v.stack("bar", ui.Box { w: fixed(full), h: fixed(4.0), style: paint(mut v, LINE, 2.0) }) { mut v =>
+                        v.rect("part", ui.Box { w: fixed((full * k.count.to_f32() / most).max(2.0)), h: fixed(4.0), style: paint(mut v, SAGE, 2.0) })
+                    }
+                    v.row("count", ui.Box { w: fixed(58.0), justify: .End }) { mut v => words(mut v, "text", count, 12.0, MUTED) }
+                }
+            }
+        }
+    }
+}
+
+priv fn records(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    v.col("records", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+        v.row("title", ui.Box { h: fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            title(mut v, "name", "Records", 14.0)
+            words(mut v, "count", grouped(f.count), 12.0, MUTED)
+            v.space()
+            if f.selected { segment(mut v, mut tip, "related", "Connected", f.related, .Related, "Filter to incoming and outgoing links") }
+        }
+        search_row(f, mut v, mut tip)
+        // A new page starts at its top.
+        v.scroll("page-${f.index}", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..f.rows.len() { record_row(f.rows[i], mut v, mut tip) }
+            if f.count == 0 {
+                v.row("none", ui.Box { pad: inset(0.0, 8.0, 0.0, 0.0) }) { mut v => words(mut v, "text", "No matching records", 12.0, MUTED) }
+            }
+        }
+        if f.last > 0 { pager(f, mut v, mut tip) }
+    }
+}
+
+priv fn search_row(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    v.row("search", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        let style = v.style(ui.Style {
+            font: ui.Font.sized(12.5, 0), color: .Some(shade(if f.search.is_empty() { MUTED } else { INK }, 1.0)), caret_ink: .Some(shade(INK, 1.0))
+            bg: .Some(shade(BASE, 1.0)), hover_bg: .Some(shade(BASE, 1.0)), pressed_bg: .Some(shade(BASE, 1.0))
+            border_w: 1.0, border: .Some(shade(LINE, 1.0)), pressed_border: .Some(shade(SAGE, 1.0)), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0)
+        })
+        // The label is also what an empty field shows.
+        v.field("query", "Search records   /", f.search, ui.FieldSpec { h: fixed(33.0), style }) { move text => .Search(move text) }
+        if !f.search.is_empty() { tool(mut v, mut tip, "clear", "Clear search", .Close, false, .ClearSearch) }
+    }
+}
+
+priv fn record_row(r: Row, mut v: ui.View<Action>, mut tip: str) {
+    let bg = if r.active { over(shade(PANEL, 1.0), shade(SELECT, 1.0), 0.10) } else { shade(PANEL, 1.0) }
+    let look = Press { label: "${r.name}, ${r.caption}, ${r.help}", tip: r.help.clone(), w: .Fill, h: 33.0, bg, pad: 8.0, gap: 9.0, active: r.active }
+    v.stack("item:${r.id}", look.outer()) { mut v =>
+        hit(mut v, mut tip, look, .Select(r.id.clone()))
+        v.row("body", look.inner()) { mut v =>
+            v.decorative()
+            dot(mut v, r.tone.hex())
+            line(mut v, "name", r.name, 12.5, if r.active { SELECT } else { INK })
+            words(mut v, "caption", r.caption, 11.5, MUTED)
+        }
+    }
+}
+
+priv fn pager(f: Face, mut v: ui.View<Action>, mut tip: str) {
+    v.row("pager", ui.Box { align: .Center }) { mut v =>
+        tool(mut v, mut tip, "previous", "Previous page", .Back, false, .Page(if f.index == 0 { 0 } else { f.index - 1 }))
+        v.space()
+        words(mut v, "place", "${f.index + 1} / ${f.last + 1}", 12.0, MUTED)
+        v.space()
+        tool(mut v, mut tip, "next", "Next page", .Forward, false, .Page(std.num.min(f.index + 1, f.last)))
+    }
+}
