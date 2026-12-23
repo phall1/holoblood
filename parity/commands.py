@@ -88,6 +88,20 @@ def groups():
             step("run", "--stream", stdin='{"steps":[{"op":"view","input":"atlas"}]}\n{"steps":[{"op":"timeline","input":{"time":1}}]}\n{\n{"steps":[{"op":"timeline","input":{"time":2}}]}'), step("export"),
             step("run", "--maritime", str(HERE / "maritime/data"), stdin='{"dry_run":true,"steps":[{"op":"query","input":{"kind":"node","limit":2}}]}'), step("run", "--maritime", "nowhere", stdin='{"steps":[]}'), step("run", "nofile.json"),
         ],
+        "bindings": [
+            step("open"), step("script", str(HERE / "demo/charts.js")), step("export"), step("script", str(HERE / "demo/charts.js")), step("export"),
+            *[step("script", stdin=code) for code in [
+                "world.chart('', {})", "world.chart(3, {})", "world.chart('c', {})", "world.chart('c', {kind:'sparkline',source:'s',status:'observed',values:[1,2,3]}); return world.get('c:plot')",
+                "world.graph('a',{position:[0,0,1],links:['b'],data:{geo:true,edges:[{to:'b',source:'provider'}]}}); world.graph('b',{position:[1,0,0]}); const p=world.path({from:'a',to:'b'}); const n=world.nearby({lon:0,lat:0}); world.remove('b'); const c=world.volume({id:'bins',cell:0.1}).samples; return [p.path.hops,n.hits[0].id,world.path({from:'a'}).neighbors.length,c]",
+                "return world.nearby({lon:0,lat:0,radius_km:9000,limit:3})", "world.nearby({lon:500,lat:0})", "world.nearby(3)", "world.volume({id:'v',cell:0})", "world.volume({})",
+                "return world.terrain({id:'hill',source:'survey A',datum:'EGM96',status:'observed',lon:[-1,0,1],lat:[1,0],heights_m:[[10,20,null],[0,-1,5]],exaggeration:1})", "world.terrain({id:'x'})", "return world.get('hill')",
+                "return world.project({axes:['observed_at','confidence']})", "world.graph('q',{observed_at:3,confidence:0.4}); return world.project({axes:['observed_at',{field:'confidence',domain:[0,1]}]})", "world.project([])", "world.project({preset:'zzz'})",
+            ]],
+            step("export"),
+            step("run", stdin=json.dumps({"steps": [{"op": "nearby", "input": {"lon": 0, "lat": 0}}, {"op": "volume", "input": {"id": "vv", "cell": 0.5}}, {"op": "project", "input": {"axes": ["observed_at", "confidence"]}}]})),
+            step("run", stdin='{"steps":[{"op":"project","input":[]}]}'), step("run", stdin='{"steps":[{"op":"nearby","input":[]}]}'), step("run", stdin='{"steps":[{"op":"terrain","input":3}]}'),
+            step("render", "x.png", "--width", "0"), step("render", "x.png", "--width", "9000"),
+        ],
         "usage": [
             step(), step("bogus"), step("cell", "1"), step("layout", "--steps", "x"), step("cell", "a", "b"), step("--bogus"), step("demo", "--seed", "3"),
             step("run", "a", "--stream"), step("slice", "x", "-1", "2", "3"), step("render"), step("layout", "--steps"), step("-V"), step("--version"),

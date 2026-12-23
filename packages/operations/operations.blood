@@ -84,7 +84,11 @@ priv fn apply(mut w: world.World, step: Step) -> val.Value needs { std.sys.Clock
             val.object([("view", val.str(name))])
         }
         .Layout { steps, planar } => arrange(mut w, steps, planar)?
-        .Project { .. } | .Case { .. } | .Nearby { .. } | .Terrain { .. } | .Volume { .. } => fail val.Fail { message: "not available yet" }
+        .Project { request } => projection.apply(mut w, request)?
+        .Nearby { request } => spatial.query(w, request.clone())?
+        .Terrain { request } => terrain.apply(mut w, request)?
+        .Volume { request } => volume.apply(mut w, request)?
+        .Case { .. } => fail val.Fail { message: "not available yet" }
     }
 }
 

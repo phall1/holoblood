@@ -4,7 +4,7 @@ namespace holo
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
     try {
-        provide { real.Libm } {
+        provide { real.Libm, gpu.Metal } {
             // The one command that spreads work over threads.
             if args.command is .Demo { nodes, seed } {
                 provide { std.tasks.PoolTasks } { emit(demo(store.Store.new(args.root), args.session, nodes, seed)?)? }
@@ -26,7 +26,7 @@ priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
     try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
 }
 
-priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm, gpu.Metal } fails { val.Fail } {
     let s = store.Store.new(args.root)
     let name = args.session.clone()
     match args.command {
@@ -39,7 +39,7 @@ priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.L
 }
 
 /// The commands that end in one JSON result.
-priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, real.Libm, gpu.Metal } fails { val.Fail } {
     match command {
         .Open => open(s, name)?
         .List => val.strs(s.list()?)
@@ -67,8 +67,16 @@ priv fn report(s: store.Store, name: str, command: Cmd) -> val.Value needs { std
             let (before, current) = s.comparison(name, key)?
             analysis.diff(before, current)
         }
+        .Render { clean, file, frame } => render(s, name, file, frame, clean)?
         _ => edit(s, name, command)?
     }
+}
+
+priv fn render(s: store.Store, name: str, file: str, f: Frame, clean: bool) -> val.Value needs { std.sys.Fs, real.Libm, gpu.Metal } fails { val.Fail } {
+    let w = frame_world(s, name, f)?
+    let png = api.png_frame(w, f.width, f.height, !clean)?
+    try { store.write_synced(file, png)? } catch { e => fail store.io_fail(e).within("choose a new PNG path") }
+    val.object([("file", val.str(file)), ("revision", .Uint(w.revision)), ("width", .Uint(f.width.to_u64())), ("height", .Uint(f.height.to_u64())), ("time", val.num(w.time))])
 }
 
 /// The session at the time and size a frame asks for.
