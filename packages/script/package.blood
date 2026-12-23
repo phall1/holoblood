@@ -8,5 +8,6 @@ Package {
         Dep { name: "world" }
     ]
     caps: [.Clock]
-    ffi: Ffi {}
+    /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
+    ffi: Ffi { symbols: ["sin", "cos"] }
 }

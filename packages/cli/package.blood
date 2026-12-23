@@ -3,6 +3,7 @@ Package {
     name: "holo"
     entry: "holo.main"
     deps: [
+        Dep { name: "feed", allow_ffi: true }
         Dep { name: "real", allow_ffi: true }
         Dep { name: "script", caps: [.Clock], allow_ffi: true }
         Dep { name: "store", caps: [.Fs] }

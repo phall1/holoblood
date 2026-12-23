@@ -3,8 +3,10 @@ Package {
     name: "scene"
     deps: [
         Dep { name: "math", source: .Blood }
+        Dep { name: "real", allow_ffi: true }
         Dep { name: "val" }
         Dep { name: "world" }
     ]
-    caps: []
+    /// Tests provide `real.Libm` themselves, which a workspace with a program in it only allows here.
+    ffi: Ffi { symbols: ["sin", "cos", "__sincos_stret", "__sincosf_stret"] }
 }

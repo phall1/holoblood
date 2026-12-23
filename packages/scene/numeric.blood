@@ -1,0 +1,51 @@
+/// `f32` arithmetic that has to round exactly as the Rust build does.
+namespace scene
+
+const PI: f32 = 3.1415927
+const TAU: f32 = 6.2831855
+
+@inline
+priv fn sin_cos32(x: f32) -> (f32, f32) needs { real.Libm } { real.sin_cos32(x) }
+
+/// A NaN stays NaN, unlike `max` then `min`.
+@inline
+priv fn clamp32(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
+
+@inline
+priv fn clamp64(x: f64, low: f64, high: f64) -> f64 { if x < low { low } else if x > high { high } else { x } }
+
+// `math.Vec3` adds, multiplies, dots and crosses in glam's order. Its lerp, normalize and division
+// by a number do not, so those three are here.
+
+/// `a` to `b`, exact at both ends.
+@inline
+pub fn mix(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 { a.scale(1.0 - t).add(b.scale(t)) }
+
+/// The unit vector, or zero when there is none.
+@inline
+pub fn unit(v: math.Vec3) -> math.Vec3 {
+    let k = 1.0 / v.length()
+    if k.is_finite() && k > 0.0 { v.scale(k) } else { math.Vec3.ZERO }
+}
+
+@inline
+priv fn over(v: math.Vec3, k: f32) -> math.Vec3 { math.Vec3.new(v.x / k, v.y / k, v.z / k) }
+
+/// The point at angle `a` on the unit circle.
+priv fn polar(a: f32) -> math.Vec3 needs { real.Libm } {
+    let (s, c) = sin_cos32(a)
+    math.Vec3.new(c, s, 0.0)
+}
+
+/// Orders like IEEE `totalOrder`, as an unsigned integer.
+@inline
+priv fn order32(x: f32) -> u32 {
+    let b = x.to_bits()
+    if (b >> 31) == 1 { ~b } else { b | 0x8000_0000 }
+}
+
+@inline
+priv fn order64(x: f64) -> u64 {
+    let b = x.to_bits()
+    if (b >> 63) == 1 { ~b } else { b | 0x8000_0000_0000_0000 }
+}

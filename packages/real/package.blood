@@ -5,7 +5,7 @@
 Package {
     name: "real"
     ffi: Ffi {
-        symbols: ["sin", "cos", "asin", "atan2", "hypot", "cbrt", "sinf", "cosf", "powf", "expf", "atan2f", "hypotf"]
+        symbols: ["sin", "cos", "asin", "atan2", "hypot", "cbrt", "sinf", "cosf", "powf", "expf", "atan2f", "hypotf", "asinf", "__sincos_stret", "__sincosf_stret"]
         common: Link { libs: ["m"] }
     }
 }

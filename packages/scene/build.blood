@@ -1,0 +1,261 @@
+/// CPU projection and tessellation. `data` keys (all optional except geometry):
+/// - `graph_position`: [x,y,z] overrides the anchor in graph view.
+/// - `points`: local XYZ triples for paths and triangle-list meshes.
+/// - `samples`: ascending [seconds,x,y,z] track keys, local to position. Observed tracks start at
+///   the first fix. `interpolation: "step"` holds each fix without drawing a connecting trail.
+///   `trail` is history in seconds.
+/// - `graph_only: true`: entity has no physical position.
+/// - `values`: rectangular rows of heights for a surface, rows along +Z, columns along +X.
+///   `amplitude` scales heights (default 1).
+/// - `tilt`: ring inclination around X in radians; `speed`: radians/sec for ring sweep and
+///   particle motion. `count`: particles (1..4096).
+/// - `land`: false hides the Earth texture. `graticule` overrides the world grid.
+/// - `width`, `height`: panel dimensions in pixels.
+/// - `missing: true` suppresses an unavailable observation. `uncertainty_km` is a horizontal
+///   great-circle radius on Earth. Both keys can also live in GeoJSON `properties`. Unknown
+///   confidence or time never implies either.
+namespace scene
+
+/// An entity that was drawn, where links can end.
+@derive(Copy)
+struct Target { drawn: bool = false, at: math.Vec3 = math.Vec3.ZERO, ink: math.Vec3 = math.Vec3.ZERO }
+
+const NOBODY: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn ink(e: world.Entity, style: world.Style) -> math.Vec3 {
+    match world.hex_color(e.color) { .Some(n) => vec3(world.linear(n)), .None => vec3(style.ink) }
+}
+
+priv fn radius(e: world.Entity, default: f32) -> f32 { if e.size > 0.0 { e.size } else { default } }
+
+/// Where an entity is drawn: its place in the graph, or in space.
+priv fn anchor(e: world.Entity, w: world.World) -> math.Vec3 {
+    if w.view == "graph" {
+        if e.data.get("graph_position") is .Some(v) { if xyz(v, 0) is .Some(p) { return p } }
+    }
+    if e.kind == "track" { vec3(position(e, w)) } else { vec3(e.position) }
+}
+
+priv fn present(w: world.World, e: world.Entity) -> bool {
+    if e.hidden { return false }
+    if w.view == "graph" && e.data.is_true("graph_only") {
+        return available(e) && (e.kind != "track" || track_at(e, w.time).is_some())
+    }
+    observed_position(w, e).is_some()
+}
+
+priv fn is_marker(kind: str) -> bool { kind == "node" || kind == "track" || kind == "panel" }
+
+priv fn in_field(kind: str) -> bool { is_marker(kind) || kind == "surface" || kind == "grid" || kind == "path" || kind == "mesh" }
+
+priv fn in_graph(e: world.Entity) -> bool {
+    is_marker(e.kind) || e.data.is_true("graph_only") || !e.links.is_empty() || e.data.list_of("graph_position").is_some()
+}
+
+/// Which entities a present one links to. Only the graph view needs to know.
+priv fn linked(w: world.World) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(w.entities.len(), false)
+    if w.view != "graph" { return out }
+    for e in w.entities.items {
+        if e.links.is_empty() || !present(w, e) { continue }
+        for id in e.links { if w.entities.find(id) is .Some(i) { out[i] = true } }
+    }
+    out
+}
+
+/// Work that is charged even if projection rejects every triangle.
+priv fn cost(e: world.Entity, view_name: str) -> u64 {
+    if view_name == "graph" { return 0 }
+    if e.kind == "globe" { return GLOBE_COST }
+    if e.kind == "surface" { return 10_000 }
+    if e.kind == "particles" && !world.is_computed(e) { return clamp64(e.data.f64_of("count") ?? 850.0, 1.0, 4096.0).to_u64() }
+    if e.kind == "ring" { return 192 }
+    if e.kind == "grid" { return 82 }
+    0
+}
+
+/// Visible entities in drawing order: the selected one, globes, markers, then the rest by ID.
+priv fn queue(w: world.World, chosen: u64, mut truncated: bool) -> Vec<u64> {
+    let incoming = linked(w)
+    let ranked: [Vec<u64>; 4] = [[], [], [], []]
+    let count: u64 = 0
+    for i in 0..w.entities.len() {
+        let e = w.entities.items[i]
+        if w.view == "field" && !in_field(e.kind) { continue }
+        if w.view == "graph" && !incoming[i] && !in_graph(e) { continue }
+        if !present(w, e) { continue }
+        let rank: u64 = if i == chosen { 0 } else if e.kind == "globe" { 1 } else if is_marker(e.kind) { 2 } else { 3 }
+        ranked[rank].push(i)
+        count += 1
+    }
+    if count > MAX_POINTS { truncated = true }
+    let work = MAX_TRIANGLES * 2
+    let order: Vec<u64> = Vec.with_capacity(std.num.min(count, MAX_POINTS))
+    let taken: u64 = 0
+    for r in 0..4u64 {
+        for i in ranked[r] {
+            if taken == MAX_POINTS { break }
+            taken += 1
+            let c = cost(w.entities.items[i], w.view)
+            if c > work {
+                truncated = true
+                continue
+            }
+            work -= c
+            order.push(i)
+        }
+    }
+    order
+}
+
+/// Everything a renderer, a picker and a label painter need to show `w` at this size.
+pub fn build(w: world.World, width: u32, height: u32) -> Scene needs { real.Libm } {
+    if width == 0 || height == 0 { return Scene {} }
+    if w.is_animated() { build_still(w.sample(), width, height) } else { build_still(w, width, height) }
+}
+
+priv fn build_still(w: world.World, width: u32, height: u32) -> Scene needs { real.Libm } {
+    let scene = Scene { style: w.style }
+    if w.shows_density() { scene.density = .Some(Layer { camera: w.camera, width, height }) }
+    let f = Frame.new(w.camera, width, height, w.time)
+    f.style = w.style
+    let chosen: u64 = match w.selected { .Some(id) => w.entities.find(id) ?? NOBODY, .None => NOBODY }
+    let order = queue(w, chosen, mut f.truncated)
+    if w.view == "" || w.view == "atlas" { set_horizons(mut f, w, order) }
+    let targets: Vec<Target> = Vec.filled(w.entities.len(), Target {})
+    for i in order {
+        if f.full() {
+            f.truncated = true
+            break
+        }
+        let e = w.entities.items[i]
+        let (at, tint) = (anchor(e, w), ink(e, w.style))
+        if draw(mut f, mut scene, w, i, at, tint, i == chosen) && !f.blocked(at) { targets[i] = Target { drawn: true, at, ink: tint } }
+    }
+    let links = MAX_POINTS
+    for i in order { if targets[i].drawn { draw_links(mut f, w, targets, chosen, i, mut links) } }
+    scene.truncated = f.truncated
+    f.occlude(mut scene)
+    scene.vertices = far_first(f.vertices)
+    scene
+}
+
+priv fn set_horizons(mut f: Frame, w: world.World, order: Vec<u64>) {
+    for i in order {
+        let e = w.entities.items[i]
+        if e.kind == "globe" { f.add_horizon(vec3(e.position), radius(e, 1.0)) }
+    }
+    if w.density.is_some() { f.add_horizon(math.Vec3.ZERO, 1.0) }
+}
+
+/// Triangles by falling mean depth. Equal ones keep their drawing order.
+priv fn far_first(vertices: Vec<Vertex>) -> Vec<Vertex> {
+    let keys: Vec<u64> = Vec.with_capacity(vertices.len() / 3)
+    for i in 0..vertices.len() / 3 {
+        let depth = vertices[i * 3].pos[2] + vertices[i * 3 + 1].pos[2] + vertices[i * 3 + 2].pos[2]
+        keys.push(((~order32(depth)).to_u64() << 32) | i)
+    }
+    keys.sort_unstable()
+    let out: Vec<Vertex> = Vec.with_capacity(vertices.len())
+    for key in keys {
+        let at = (key & 0xffff_ffff) * 3
+        for k in 0..3u64 { out.push(vertices[at + k]) }
+    }
+    out
+}
+
+priv fn draw_links(mut f: Frame, w: world.World, targets: Vec<Target>, chosen: u64, source: u64, mut budget: u64) {
+    let from = targets[source]
+    for id in w.entities.items[source].links {
+        if budget == 0 || f.full() {
+            f.truncated = true
+            return
+        }
+        budget -= 1
+        let .Some(i) = w.entities.find(id) else { continue }
+        let to = targets[i]
+        if !to.drawn { continue }
+        let active = source == chosen || i == chosen
+        let tint = if active { vec3(f.style.accent) } else { mix(from.ink, to.ink, 0.45) }
+        let (opacity, width): (f32, f32) = if active { (0.94, 2.0) } else { (0.32, 1.0) }
+        f.atlas_line(from.at, to.at, tint, opacity, width)
+        if !f.style.motion { continue }
+        let phase = (std.f64.fract(f.time * 0.24).to_f32() + from.at.x * 0.27 + from.at.y).rem_euclid(1.0)
+        f.atlas_line(mix(from.at, to.at, (phase - 0.055).max(0.0)), mix(from.at, to.at, phase), tint, 0.88, 1.7)
+    }
+}
+
+/// Draws one entity. False when nothing of it reached the screen, not even off to a side.
+priv fn draw(mut f: Frame, mut scene: Scene, w: world.World, i: u64, p: math.Vec3, rgb: math.Vec3, selected: bool) -> bool needs { real.Libm } {
+    let e = w.entities.items[i]
+    if e.kind == "globe" && w.view != "graph" {
+        draw_globe(mut f, mut scene, w, e, p, rgb)
+        return true
+    }
+    let (before, clouds) = (f.triangles(), scene.clouds.len())
+    if w.view != "graph" && world.is_computed(e) {
+        if !append(mut scene.clouds, w.entities.ids[i], e, f, rgb) { f.truncated = true }
+        if clouds == scene.clouds.len() { return false }
+    }
+    let (picks, labels) = (scene.points.len(), scene.labels.len())
+    mark(mut f, mut scene, w, i, p, rgb, selected)
+    geometry(mut f, w, e, p, rgb)
+    if f.triangles() == before && scene.clouds.len() == clouds {
+        scene.points.truncate(picks)
+        f.anchors.truncate(picks)
+        scene.labels.truncate(labels)
+        return false
+    }
+    for k in picks..f.anchors.len() { f.anchors[k].own = Span { from: before, to: f.triangles() } }
+    true
+}
+
+priv fn draw_globe(mut f: Frame, mut scene: Scene, w: world.World, e: world.Entity, p: math.Vec3, rgb: math.Vec3) needs { real.Libm } {
+    let r = radius(e, 1.0)
+    if scene.earth.is_some() { return f.globe(p, r, rgb, e) }
+    scene.earth = .Some(Globe { camera: w.camera, center: [p.x, p.y, p.z], radius: r, land: !(e.data.bool_of("land") is .Some(false)) })
+    if e.data.bool_of("graticule") ?? f.style.graticule { f.graticule(p, r, rgb) }
+}
+
+priv fn geometry(mut f: Frame, w: world.World, e: world.Entity, p: math.Vec3, rgb: math.Vec3) needs { real.Libm } {
+    if w.view == "graph" { return }
+    let kind: view str = e.kind
+    if kind == "ring" { return f.ring(p, radius(e, 1.0), rgb, e) }
+    if kind == "particles" && !world.is_computed(e) { return f.particles(p, radius(e, 1.0), rgb, e) }
+    if kind == "surface" { return f.surface(p, radius(e, 1.0), rgb, e) }
+    if kind == "grid" { return f.grid(p, radius(e, 1.0), rgb) }
+    if kind == "path" { return f.path(p, rgb, e) }
+    if kind == "mesh" { return f.mesh(p, rgb, e) }
+    if kind == "track" { f.trail(w.time, p, rgb, e) }
+}
+
+/// An entity's anchor: its pick, its symbol or panel, its selection ring and its label.
+priv fn mark(mut f: Frame, mut scene: Scene, w: world.World, i: u64, p: math.Vec3, rgb: math.Vec3, selected: bool) needs { real.Libm } {
+    let .Some(at) = f.atlas_project(p) else { return }
+    if at.x.abs() > f.half.x || at.y.abs() > f.half.y { return }
+    let e = w.entities.items[i]
+    let (id, x, y) = (w.entities.ids[i].clone(), f.half.x + at.x, f.half.y - at.y)
+    f.anchors.push(Anchor { at })
+    let r: f32 = 4.0
+    if e.kind == "panel" {
+        f.panel(at, rgb, e)
+    } else if w.view == "graph" || e.kind == "node" || e.kind == "track" {
+        r = clamp32(radius(e, 3.0) * f.style.marker_scale, 1.0, 96.0)
+        f.symbol(at, r, rgb, e.data.str_of("symbol") ?? "")
+        f.uncertainty(e, p, rgb)
+    }
+    if selected { f.selection(at, r + 5.0) }
+    if !e.label.is_empty() { scene.labels.push(Label { id: id.clone(), text: e.label.clone(), x: x + r + 5.0, y: y - 7.0 }) }
+    scene.points.push(Point { id: move id, x, y })
+}
+
+priv fn Frame.panel(mut f: Frame, p: math.Vec3, rgb: math.Vec3, e: world.Entity) {
+    let x = math.Vec3.X.scale(clamp32(number_of(e.data, "width") ?? 150.0, 24.0, 800.0))
+    let y = math.Vec3.Y.scale(clamp32(number_of(e.data, "height") ?? 32.0, 12.0, 400.0)).scale(0.5)
+    let (low, high) = (p.sub(y), p.add(y))
+    f.triangle([low, p.add(x).sub(y), p.add(x).add(y)], rgb, [0.13, 0.02, 0.02])
+    f.triangle([low, p.add(x).add(y), high], rgb, [0.13, 0.02, 0.13])
+    f.stroke(low, high, rgb, 0.9, 2.5)
+    f.stroke(low, low.add(x), rgb, 0.36, 1.0)
+    f.stroke(high, high.add(x), rgb, 0.36, 1.0)
+}

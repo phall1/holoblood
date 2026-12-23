@@ -1,0 +1,155 @@
+/// Globes, rings and particles.
+namespace scene
+
+priv fn sphere(lon: f32, lat: f32) -> math.Vec3 needs { real.Libm } {
+    let (x, z) = sin_cos32(lon)
+    let (y, r) = sin_cos32(lat)
+    math.Vec3.new(x * r, y, z * r)
+}
+
+/// Land as points of the unit sphere, about a degree apart. Public domain Natural Earth 1:110m
+/// land, scan converted: each row is a latitude, then inclusive start, exclusive end longitudes.
+priv fn land_points() -> Vec<math.Vec3> needs { real.Libm } {
+    let points: Vec<math.Vec3> = []
+    let degree: f32 = PI / 180.0
+    for line in world.LAND.split("\n") {
+        let row: Vec<f32> = []
+        for field in line.split(" ") {
+            if !field.is_empty() { row.push((std.num.parse_i64(field) ?? 0).to_f32()) }
+        }
+        if row.is_empty() { continue }
+        let lat = row[0] * degree
+        let width = real.cos32(lat)
+        let step: f32 = 1.0 / (if width > 0.05 { width } else { 0.05 })
+        for i in 0..(row.len() - 1) / 2 {
+            let lon = row[i * 2 + 1]
+            while lon < row[i * 2 + 2] {
+                points.push(sphere(lon * degree, lat))
+                lon += step
+            }
+        }
+    }
+    points
+}
+
+/// A globe drawn in line and dots. The first one in a scene is textured by the GPU instead.
+pub fn Frame.globe(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3, e: world.Entity) needs { real.Libm } {
+    let eye = over(f.eye.sub(p), r)
+    let axis = unit(eye)
+    let tangent = unit(axis.cross(f.up))
+    let bitangent = tangent.cross(axis)
+    // Tangency circle for a perspective eye; also works off axis.
+    let away = eye.length()
+    let offset: f32 = 1.0 / (if away > 1.0 { away } else { 1.0 })
+    let center = p.add(axis.scale(r).scale(offset))
+    let limb = r * (1.0 - offset * offset).sqrt()
+    for i in 0..192u32 {
+        let a = around(center, limb, tangent, bitangent, TAU * i.to_f32() / 192.0)
+        let b = around(center, limb, tangent, bitangent, TAU * (i + 1).to_f32() / 192.0)
+        f.line(a, b, rgb, 0.13, 7.0)
+        f.line(a, b, rgb, 0.95, 1.6)
+        f.rim(center, a, b, rgb)
+    }
+    if e.data.bool_of("graticule") ?? f.style.graticule { f.graticule(p, r, rgb) }
+    if e.data.bool_of("land") is .Some(false) { return }
+    f.land(p, r, rgb, eye, offset)
+}
+
+priv fn around(center: math.Vec3, limb: f32, x: math.Vec3, y: math.Vec3, a: f32) -> math.Vec3 needs { real.Libm } {
+    let (s, c) = sin_cos32(a)
+    center.add(x.scale(c).add(y.scale(s)).scale(limb))
+}
+
+priv fn Frame.rim(mut f: Frame, center: math.Vec3, a: math.Vec3, b: math.Vec3, rgb: math.Vec3) {
+    let .Some(c) = f.project(center) else { return }
+    let .Some(x) = f.project(a) else { return }
+    let .Some(y) = f.project(b) else { return }
+    f.triangle([c, x, y], rgb, [0.015, 0.13, 0.13])
+}
+
+priv fn Frame.land(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3, eye: math.Vec3, offset: f32) needs { real.Libm } {
+    let (s, c) = sin_cos32(f.angle(0.48))
+    let sweep = math.Vec3.new(s, 0.0, c)
+    for n in land_points() {
+        let facing = eye.dot(n) - 1.0
+        if facing <= 0.0 { continue }
+        let at = p.add(n.scale(r))
+        let .Some(q) = f.atlas_project(at) else { continue }
+        let pitch = f.focal * r * PI / 180.0 / at.sub(f.eye).dot(f.forward)
+        let strength = (facing * offset * 2.4).min(1.0)
+        let band: f32 = if f.style.motion { (1.0 - (n.dot(sweep) - 0.82).abs() * 16.0).max(0.0) } else { 0.0 }
+        f.dot(q, clamp32(pitch * 0.34, 0.65, 4.0), rgb, (0.62 + band * 0.37) * strength)
+    }
+}
+
+/// Meridians and parallels every fifteen degrees.
+pub fn Frame.graticule(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3) needs { real.Libm } {
+    let step: f32 = PI / 48.0
+    for i in 0..24i32 {
+        let lon = i.to_f32() * PI / 12.0
+        for j in -24..24i32 {
+            let lat = j.to_f32() * step
+            f.arc(p, r, rgb, sphere(lon, lat), sphere(lon, lat + step), i % 6 == 0)
+        }
+    }
+    for i in -5..6i32 {
+        let lat = i.to_f32() * PI / 12.0
+        for j in 0..96i32 {
+            let lon = j.to_f32() * step
+            f.arc(p, r, rgb, sphere(lon, lat), sphere(lon + step, lat), i == 0)
+        }
+    }
+}
+
+priv fn Frame.arc(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3, a: math.Vec3, b: math.Vec3, major: bool) {
+    f.atlas_line(p.add(a.scale(r)), p.add(b.scale(r)), rgb, 0.21, if major { 1.45 } else { 0.85 })
+}
+
+/// A tilted circle's offset from its center at angle `a`; `s` and `c` are the tilt's.
+priv fn orbit(a: f32, r: f32, s: f32, c: f32) -> math.Vec3 needs { real.Libm } {
+    let (sin, cos) = sin_cos32(a)
+    math.Vec3.new(cos, sin * s, sin * c).scale(r)
+}
+
+pub fn Frame.ring(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3, e: world.Entity) needs { real.Libm } {
+    let (s, c) = sin_cos32(number_of(e.data, "tilt") ?? 0.0)
+    let phase = f.angle((number_of(e.data, "speed") ?? 0.0).to_f64())
+    let moving = e.data.has("speed") || f.style.motion
+    let step: f32 = TAU / 192.0
+    for i in 0..192u32 {
+        let a = step * i.to_f32()
+        let v = orbit(a, r, s, c)
+        let tail: f32 = if moving { (1.0 - (phase - a).rem_euclid(TAU)).max(0.0) } else { 0.0 }
+        f.atlas_line(p.add(v), p.add(orbit(a + step, r, s, c)), rgb, 0.55 + tail * 0.45, 1.1 + tail * 1.8)
+        if i % 2 == 0 {
+            let scale: f32 = if i % 12 == 0 { 1.045 } else { 1.015 }
+            f.atlas_line(p.add(v.scale(1.006)), p.add(v.scale(scale)), rgb, 0.78, 1.0)
+        }
+    }
+    if !moving { return }
+    if f.atlas_project(p.add(orbit(phase, r, s, c))) is .Some(q) { f.symbol(q, 2.5, rgb, "") }
+}
+
+/// The next of a fixed sequence in 0..=1.
+priv fn chance(mut seed: u32) -> f32 {
+    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    seed.to_f32() / 4294967295.0
+}
+
+/// Particles moved on the CPU. See `cloud.blood` for the GPU's.
+pub fn Frame.particles(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3, e: world.Entity) needs { real.Libm } {
+    let count = (e.data.f64_of("count") ?? 850.0).to_u64()
+    if count > 4096 { f.truncated = true }
+    let speed = number_of(e.data, "speed") ?? 0.085
+    let glow = f.angle(1.7)
+    let seed: u32 = 0x6ab09f31
+    for _ in 0..std.num.clamp(count, 1, 4096) {
+        let a = chance(mut seed) * TAU
+        let lon = a + f.angle((speed * (0.6 + chance(mut seed))).to_f64())
+        let lat = real.asin32(2.0 * chance(mut seed) - 1.0)
+        let at = p.add(sphere(lon, lat).scale(r).scale(0.72 + chance(mut seed) * 0.28))
+        let x = chance(mut seed)
+        let size = 0.65 + (x * x) * (x * x) * 1.7
+        if f.atlas_project(at) is .Some(q) { f.dot(q, size, rgb, 0.36 + 0.23 * real.sin32(glow + a * 9.0)) }
+    }
+}
