@@ -8,4 +8,6 @@ Package {
         Dep { name: "val" }
         Dep { name: "world" }
     ]
+    /// The tests provide `real.Libm` themselves.
+    ffi: Ffi { symbols: ["sin", "cos"] }
 }
