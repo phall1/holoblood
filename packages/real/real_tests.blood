@@ -19,3 +19,13 @@ test "vectors follow glam" {
     assert Vec3 {}.try_normalize().is_none()
     assert vec3(0.0, 2.0, 0.0).lerp(vec3(2.0, 2.0, 0.0), 0.5) == vec3(1.0, 2.0, 0.0)
 }
+
+test "sine and cosine together have the merged call's bits" {
+    provide { Libm } {
+        // The longitude of a real AIS fix, where the merged sine is one bit below `sin`.
+        let (s, c) = sin_cos(radians(28.327298))
+        assert s < sin(radians(28.327298)) && c == cos(radians(28.327298))
+        let (s32, c32) = sin_cos32(0.0)
+        assert s32 == 0.0 && c32 == 1.0
+    }
+}
