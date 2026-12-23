@@ -1,0 +1,6 @@
+/// `traversal`: paths and neighborhoods over a world's declared links and their evidence.
+Package {
+    name: "traversal"
+    deps: [Dep { name: "val" }, Dep { name: "world" }]
+    caps: []
+}

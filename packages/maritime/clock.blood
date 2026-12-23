@@ -1,0 +1,66 @@
+/// Snapshot dates and times as Unix seconds.
+namespace maritime
+
+priv fn digits(s: str) -> i64 fails { val.Fail } {
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        val.ensure(c >= '0' && c <= '9', "expected digits")?
+        n = n * 10 + (c - '0').to_i64()
+    }
+    n
+}
+
+/// Days before January 1 in the proleptic Gregorian calendar.
+priv fn days_before(year: i64) -> i64 {
+    let y = year - 1
+    365 * y + y / 4 - y / 100 + y / 400
+}
+
+priv fn midnight(s: str) -> i64 fails { val.Fail } {
+    let invalid = "invalid date $s"
+    val.ensure(s.is_ascii() && s.len() == 10 && s.byte(4) == '-' && s.byte(7) == '-', invalid)?
+    let year = digits(s[..4])?
+    let month = digits(s[5..7])?.to_u64()
+    let day = digits(s[8..])?
+    let february = days_before(year + 1) - days_before(year) - 337
+    let months: [i64; 12] = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    val.ensure(year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= months[month - 1], invalid)?
+    let days = days_before(year) - days_before(1970) + day - 1
+    for m in 0..month - 1 { days += months[m] }
+    days * 86_400
+}
+
+priv fn hours_minutes(s: str) -> i64 fails { val.Fail } {
+    val.ensure(s.len() == 5 && s.byte(2) == ':', "expected HH:MM")?
+    let h = digits(s[..2])?
+    let m = digits(s[3..])?
+    val.ensure(h < 24 && m < 60, "invalid time $s")?
+    h * 3600 + m * 60
+}
+
+/// An ISO timestamp with a zone, keeping fractional seconds.
+priv fn timestamp(s: str) -> f64 fails { val.Fail } {
+    val.ensure(s.is_ascii() && s.len() >= 20 && s.byte(10) == 'T' && s.byte(16) == ':', "invalid timestamp $s")?
+    let base = midnight(s[..10])? + hours_minutes(s[11..16])?
+    let seconds = digits(s[17..19])?
+    val.ensure(seconds < 60, "invalid seconds")?
+    let offset: i64 = 0
+    let end = s.len() - 1
+    if s.byte(end) != 'Z' {
+        val.ensure(s.len() >= 25, "expected timezone")?
+        end = s.len() - 6
+        let sign = s.byte(end)
+        val.ensure(sign == '+' || sign == '-', "expected timezone")?
+        offset = hours_minutes(s[end + 1..])?
+        if sign == '-' { offset = -offset }
+    }
+    (base + seconds - offset).to_f64() + fraction(s[19..end])?
+}
+
+priv fn fraction(s: str) -> f64 fails { val.Fail } {
+    if s.is_empty() { return 0.0 }
+    val.ensure(s.byte(0) == '.' && s.len() > 1, "invalid fractional seconds")?
+    for i in 1..s.len() { val.ensure(std.text.is_ascii_digit(s.byte(i)), "invalid fractional seconds")? }
+    std.num.parse_f64("0$s") ?? 0.0
+}

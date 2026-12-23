@@ -1,0 +1,120 @@
+namespace maritime
+
+const TINY: str = """
+    {"ais":{"source":"https://example.org","title":"ais","fetched":"1970-01-01T01:01:00+01:00","vessels":[
+        {"name":"A","imo":"9144782","mmsi":"228492700","points":[[1,0,0],[60,90,0]],"confidence":0.25}]},
+     "registry":{"source":"https://example.org","title":"registry","fetched":"1970-01-01T01:01:00+01:00","edges":[]},
+     "ports":{"source":"https://example.org","title":"ports","fetched":"1970-01-01T01:01:00+01:00","ports":[]},
+     "sanctions":{"source":"https://example.org","title":"sanctions","fetched":"1970-01-01T01:01:00+01:00","vessels":[]}}
+    """
+const OWNS: str = "{\"imo\":\"9144782\",\"name\":\"A\",\"company\":\"B\",\"company_id\":\"1\",\"relation\":\"owns\",\"reference\":\"r\",\"confidence\":0.5}"
+
+/// `TINY` with one piece of its text replaced.
+priv fn altered(from: str, to: str) -> val.Value fails { val.Fail } {
+    val.ensure(TINY.contains(from), "nothing to replace: $from")?
+    val.parse(TINY.replace(from, to))?
+}
+
+priv fn refused(w: world.World, data: val.Value) -> str needs { real.Libm } {
+    let next = w.clone()
+    let said = try { let _ = apply(mut next, data)?; "accepted" } catch { val.Fail { message } => message }
+    if next == w { said } else { "changed the world" }
+}
+
+priv fn entity(w: world.World, id: str) -> world.Entity { (w.entities.get(id) ?? world.Entity {}).to_owned() }
+
+test "a refresh is atomic and touches only its own entities" {
+    provide { real.Libm } {
+        let w = world.World {}
+        w.entities.put("mine", world.Entity { kind: "node" })
+        let stats = apply(mut w, val.parse(TINY)?)?
+        assert stats.encode() == "{\"entities\":1,\"edges\":0,\"vessels\":1,\"tracks\":1,\"fixes\":2,\"first\":1.0,\"last\":60.0,\"matched\":0,\"interrupted\":1,\"listed\":0,\"ports\":0,\"companies\":0,\"relationships\":0}"
+        let ship = entity(w, "imo:9144782")
+        assert ship.confidence == .Some(0.25) && ship.status == "observed" && ship.source == "https://example.org"
+        assert w.time == 60.0 && (match ship.data.get("breaks") { .Some(b) => b.encode(), .None => "" }) == "[1]"
+        w.selected = .Some("imo:9144782")
+        let before = w.clone()
+        let _ = apply(mut w, val.parse(TINY)?)?
+        assert w == before
+        let empty = val.parse(TINY)?
+        empty.set("ais", val.parse("{\"source\":\"https://example.org\",\"title\":\"ais\",\"fetched\":\"1970-01-01T00:01:00Z\",\"vessels\":[]}")?)
+        w.entities.put("mine", world.Entity { kind: "node", links: ["imo:9144782"] })
+        assert refused(w, empty) == "entity mine: missing link target imo:9144782"
+        w = before
+        let _ = apply(mut w, empty)?
+        assert w.selected.is_none() && w.entities.ids == ["mine"]
+        w.entities.put("imo:9144782", world.Entity { kind: "node" })
+        assert refused(w, val.parse(TINY)?) == "maritime ID collision: imo:9144782"
+    }
+}
+
+test "an observed track starts at its first fix and holds until the next" {
+    provide { real.Libm } {
+        let w = world.World {}
+        let _ = apply(mut w, val.parse(TINY)?)?
+        let ship = entity(w, "imo:9144782")
+        w.time = 0.0
+        assert scene.observed_position(w, ship).is_none()
+        w.time = 59.0
+        assert scene.observed_position(w, ship) == .Some([0.0, 0.0, 1.0])
+    }
+}
+
+test "fractional retrieval does not leak early" {
+    provide { real.Libm } {
+        let data = altered("\"registry\",\"fetched\":\"1970-01-01T01:01:00+01:00\",\"edges\":[]", "\"registry\",\"fetched\":\"1970-01-01T00:01:00.125Z\",\"edges\":[$OWNS]")?
+        let w = world.World {}
+        let _ = apply(mut w, data)?
+        let early = traversal.query(w, val.parse("{\"from\":\"imo:9144782\",\"known_at\":60}")?)?
+        assert early.encode() == "{\"neighbors\":[],\"edges\":[]}"
+        let known = traversal.query(w, val.parse("{\"from\":\"imo:9144782\",\"known_at\":61}")?)?.encode()
+        assert known.contains("{\"from\":\"imo:9144782\",\"to\":\"company:1\",\"source\":\"registry\",\"relation\":\"owns\",\"reference\":\"r\",\"observed_at\":60.125,\"confidence\":0.5}")
+    }
+}
+
+test "invalid fixes and sources are refused" {
+    provide { real.Libm } {
+        let cases: Vec<(str, str, str)> = [
+            ("9144782", "9144783", "invalid IMO checksum 9144783"),
+            ("228492700", "123456789", "invalid or duplicate MMSI 123456789"),
+            ("0.25", "1.1", "invalid confidence"),
+            ("[60,90,0]", "[1,90,0]", "invalid AIS timestamp 1"),
+            ("[60,90,0]", "[61,90,0]", "invalid AIS timestamp 61"),
+            ("[60,90,0]", "[60,90,91]", "invalid coordinates"),
+            ("\"registry\",\"fetched\":\"1970-01-01T01:01:00+01:00\"", "\"registry\",\"fetched\":\"2024-01-01T00:00:00\"", "invalid timestamp 2024-01-01T00:00:00"),
+            ("\"ports\":{\"source\":\"https://example.org\"", "\"ports\":{\"source\":\"file:///x\"", "invalid source URL"),
+            ("\"ports\":{\"source\":\"https://example.org\"", "\"ports\":{\"source\":\" \u{a0}\"", "missing source"),
+        ]
+        for c in cases { assert refused(world.World {}, altered(c.0, c.1)?) == c.2 }
+    }
+}
+
+test "leap days follow the Gregorian calendar" {
+    assert midnight("2000-02-29")? == 951_782_400
+    let bad = try { let _ = midnight("1900-02-29")?; "accepted" } catch { val.Fail { message } => message }
+    assert bad == "invalid date 1900-02-29"
+    assert timestamp("1970-01-01T01:00:00.5+01:00")? == 0.5
+}
+
+test "regime names keep apart after escaping" {
+    assert regime_id("Russia (EU)") == "regime:Russia.20.28EU.29" && regime_id("a.20") == "regime:a.2E20"
+}
+
+test "the real snapshots join by IMO and keep their evidence" {
+    provide { real.Libm, std.sys.SystemFs } {
+        let data = val.object([])
+        for key in ["ais", "registry", "ports", "sanctions"] {
+            data.set(key, val.parse_bytes(std.sys.Fs.read("maritime/data/$key.json")?)?)
+        }
+        let w = world.World {}
+        let stats = apply(mut w, data)?
+        assert (stats.u64_of("matched") ?? 0) > 0 && stats.u64_of("ports") == .Some(3806)
+        let vessel = entity(w, "imo:9144782")
+        assert vessel.links == ["designation:RUS2187", "company:56398"]
+        assert entity(w, "company:56398").data.is_true("graph_only") && entity(w, "port:WPI-41670").data.is_true("geo")
+        let path = traversal.query(w, val.parse("{\"from\":\"company:56398\",\"to\":\"designation:RUS2187\"}")?)?.encode()
+        assert path.starts_with("{\"path\":{\"ids\":[\"company:56398\",\"imo:9144782\",\"designation:RUS2187\"]")
+        let before = w.clone()
+        assert apply(mut w, data)? == stats && w == before
+    }
+}
