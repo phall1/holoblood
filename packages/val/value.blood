@@ -51,7 +51,7 @@ pub fn Fields.push(mut f: Fields, key: str, move v: Value) {
 /// Takes `key` out and puts the last member in its place, as serde_json does.
 pub fn Fields.swap_remove(mut f: Fields, key: str) -> Option<Value> {
     let i = f.find(key)?
-    let _ = try f.keys.swap_remove(i)
+    let _ = f.keys.swap_remove(i) ?? ""
     (try f.items.swap_remove(i)).ok()
 }
 

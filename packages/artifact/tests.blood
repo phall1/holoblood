@@ -1,0 +1,31 @@
+namespace artifact
+
+priv fn told(mut s: Session, line: str) -> str needs { engine.Math } { s.answer(line).encode() }
+
+test "a live session answers, keeps its program after a refusal, and advances" {
+    provide { engine.Math.Host, real.Libm } {
+        let s = Session {}
+        assert told(mut s, "{\"op\":\"inspect\"}") == "{\"error\":\"no program loaded\",\"revision\":0}"
+        let program = "{\"version\":1,\"size\":1,\"nodes\":{\"a\":{\"op\":\"state\",\"name\":\"q\",\"value\":1},\"b\":{\"op\":\"add\",\"args\":[\"a\",\"a\"]}},\"outputs\":{\"x\":\"a\"},\"next\":{\"q\":\"b\"}}"
+        assert told(mut s, "[\"load\",0,$program]") == "{\"revision\":1,\"reused\":0,\"changed\":2,\"removed\":0}"
+        assert told(mut s, "{\"op\":\"load\",\"revision\":0,\"program\":$program}") == "{\"error\":\"stale revision; current 1\",\"revision\":1}"
+        let _ = told(mut s, "{\"op\":\"sample\",\"advance\":true}")
+        assert told(mut s, "[\"sample\"]") == "{\"revision\":1,\"evaluated\":2,\"outputs\":{\"x\":{\"len\":1,\"min\":2.0,\"max\":2.0}},\"state\":{\"q\":2.0}}"
+    }
+}
+
+test "exports are all or nothing and never replace a file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("artifact")?
+        defer { let _ = try dir.close() }
+        let (a, b) = (dir.join("a")?, dir.join("b")?)
+        write_exports([Export { path: b.clone(), bytes: [1] }])?
+        let message = try {
+            write_exports([Export { path: a.clone(), bytes: [2] }, Export { path: b.clone(), bytes: [3] }])?
+            ""
+        } catch { val.Fail { message } => message }
+        assert message == "File exists (os error 17)" && !std.sys.Fs.exists(a)?
+        assert std.sys.Fs.read(b)? == [1u8]
+        assert input(b)? == "\u{1}"
+    }
+}

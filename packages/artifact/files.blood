@@ -1,0 +1,84 @@
+namespace artifact
+
+priv const INPUT_LIMIT: u64 = 33_554_432
+
+priv fn refused(message: str) -> val.Fail { val.Fail { message: message.clone() } }
+
+/// The Rust build's text for a failed file operation.
+priv fn os_fail(e: std.sys.IoError) -> val.Fail {
+    let code: i32 = match e.kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .UnexpectedEof => return refused("failed to fill whole buffer")
+        .Other { code } => code
+    }
+    refused("${e.kind.message()} (os error $code)")
+}
+
+priv fn to_text(bytes: [u8]) -> str fails { val.Fail } {
+    (try std.text.from_utf8_slice(bytes)).ok() ?? (fail refused("stream did not contain valid UTF-8"))
+}
+
+/// A file's text, or standard input's for `-`.
+pub fn input(file: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    let data = std.bytes.Bytes.new()
+    if file == "-" { read_stdin(mut data)? } else { read_file(file, mut data)? }
+    let kept = std.num.min(data.len(), INPUT_LIMIT + 1)
+    let text = to_text(data.view_of()[0..kept])?
+    if text.len() > INPUT_LIMIT { fail refused("input exceeds 32 MiB") }
+    text
+}
+
+priv fn read_stdin(mut data: std.bytes.Bytes) needs { std.sys.Stdio } fails { val.Fail } {
+    try {
+        while data.len() <= INPUT_LIMIT { if std.sys.Stdio.read_in(mut data)? == 0 { return } }
+    } catch { e => fail os_fail(e) }
+}
+
+priv fn read_file(file: str, mut data: std.bytes.Bytes) needs { std.sys.Fs } fails { val.Fail } {
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { e => fail os_fail(e).within(file) }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        while data.len() <= INPUT_LIMIT { if std.sys.Fs.read_some(fd, mut data)? == 0 { return } }
+    } catch { e => fail os_fail(e) }
+}
+
+pub struct Export { path: str, bytes: Vec<u8> }
+
+/// Creates every file or none, and never replaces one.
+pub fn write_exports(files: Vec<Export>) needs { std.sys.Fs } fails { val.Fail } {
+    let made: Vec<std.os.Fd> = []
+    let failed: Option<val.Fail> = .None
+    for f in files {
+        let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(f.path), .CreateNew, 438)
+        match move opened {
+            .Ok(fd) => made.push(move fd)
+            .Err(e) => { failed = .Some(os_fail(e)); break }
+        }
+    }
+    let count = made.len()
+    if failed.is_none() {
+        for i in 0..count {
+            let wrote = try { write_all(made[i], files[i].bytes)? }
+            if wrote is .Err(e) { failed = .Some(os_fail(e)); break }
+        }
+    }
+    for fd in move made { std.sys.Fs.close_quiet(move fd) }
+    if failed is .Some(f) {
+        for i in 0..count { std.sys.Fs.remove(files[i].path) ?? () }
+        fail f.clone()
+    }
+}
+
+priv fn write_all(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(fd, bytes)?
+    std.sys.Fs.sync(fd, .Stable)?
+}

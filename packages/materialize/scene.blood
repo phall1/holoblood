@@ -65,10 +65,10 @@ priv fn project(mut points: Vec<real.Vec3>, half: [f32; 2]) fails { val.Fail } {
     let eye = normalized(real.vec3(0.36, 0.28, 1.0))
     let right = normalized(real.vec3(0.0, 1.0, 0.0).cross(eye))
     let up = eye.cross(right)
-    for i in 0..points.len() {
-        let p = points[i].sub(center).over(radius)
+    for at in mut points {
+        let p = at.sub(center).over(radius)
         let distance = 4.0 - p.dot(eye)
-        points[i] = real.vec3(p.dot(right) / distance, p.dot(up) / distance, distance)
+        at = real.vec3(p.dot(right) / distance, p.dot(up) / distance, distance)
     }
     fit(mut points, half)?
 }
@@ -79,9 +79,9 @@ priv fn fit(mut points: Vec<real.Vec3>, half: [f32; 2]) fails { val.Fail } {
     let span = upper(extent.x / half[0].to_f64(), extent.y / half[1].to_f64())
     if !(span > 0.0) { fail refused("curve projects to a single point") }
     let depth = extent.z.max(0.25)
-    for i in 0..points.len() {
-        let p = points[i].sub(center)
-        points[i] = real.vec3(p.x / span * 0.84, p.y / span * 0.84, 0.5 + 0.45 * p.z / depth)
+    for at in mut points {
+        let p = at.sub(center)
+        at = real.vec3(p.x / span * 0.84, p.y / span * 0.84, 0.5 + 0.45 * p.z / depth)
     }
 }
 

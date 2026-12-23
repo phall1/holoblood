@@ -37,9 +37,7 @@ priv fn rescale(mut values: Vec<f64>) {
         low = low.min(x)
         high = high.max(x)
     }
-    for i in 0..values.len() {
-        values[i] = if low == high { 0.0 } else { 2.0 * ((values[i] - low) / (high - low)) - 1.0 }
-    }
+    for x in mut values { x = if low == high { 0.0 } else { 2.0 * ((x - low) / (high - low)) - 1.0 } }
 }
 
 priv fn Graph.expr(mut g: Graph, rows: Vec<engine.Table<val.Value>>, v: val.Value) -> str fails { val.Fail } {
