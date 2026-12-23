@@ -42,7 +42,7 @@ priv fn null_or(v: val.Value, key: str) -> val.Value { match v.get(key) { .Some(
 
 priv fn text(row: val.Value, key: str) -> str fails { val.Fail } {
     let s = (row.str_of(key) ?? "").to_owned()
-    if world.blank(s) { fail val.Fail { message: "missing $key" } }
+    if val.is_blank(s) { fail val.Fail { message: "missing $key" } }
     s
 }
 
@@ -63,17 +63,12 @@ struct Source {
     rows: Vec<val.Value>
 }
 
-priv fn has_space(s: str) -> bool {
-    for c in s.chars() { if std.text.is_whitespace(c) { return true } }
-    false
-}
-
 priv fn source_url(doc: val.Value) -> str fails { val.Fail } {
     let url = text(doc, "source")?
     let mark = try { url.find("://")? } catch { NotFound => fail val.Fail { message: "expected HTTP(S) source" } }
     let scheme = std.text.ascii_lower_str(url[..mark].clone())
     let host = mark + 3 < url.len() && url.byte(mark + 3) != '/' && url.byte(mark + 3) != '?' && url.byte(mark + 3) != '#'
-    val.ensure((scheme == "http" || scheme == "https") && host && !has_space(url) && url.len() <= 2048, "invalid source URL")?
+    val.ensure((scheme == "http" || scheme == "https") && host && !val.has_space(url) && url.len() <= 2048, "invalid source URL")?
     url
 }
 
