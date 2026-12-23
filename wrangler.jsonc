@@ -1,5 +1,6 @@
 {
   "name": "holoblood",
+  "account_id": "c3f165d818338f3e550df0e69c818e45",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./site" },
   "workers_dev": false,

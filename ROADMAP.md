@@ -24,4 +24,4 @@ If a patch no longer applies, check whether upstream fixed the problem before po
 - Linux and Windows desktop builds. Blood's window library runs there; our renderer only speaks Metal.
 - Upstream our PsychoScript fixes.
 
-Checks run locally. GitHub Actions stay disabled.
+Checks run locally. A push to `main` publishes `site/` to holoblood.phall.io. It does not rebuild the world files; those need the macOS `holo` binary, and the committed `site/` is what ships.
