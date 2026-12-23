@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Runs the same programs through two `holo` builds and compares output, errors and exit codes.
 
-    parity/scripts.py REFERENCE CANDIDATE
+    parity/scripts.py REFERENCE CANDIDATE [--no-diff] [PROGRAM..]
+
+--no-diff leaves the receipt's `diff` out, for a build without the analysis package.
 """
 import json, pathlib, subprocess, sys, tempfile
 
@@ -74,6 +76,23 @@ PROGRAMS = {
     "empty": "",
     "null": "return null",
     "typed-marker": "return {__ps_typed:['a']}",
+    "blank": " \n\t",
+    "comment-only": "// nothing",
+    "memory": "const a = []; for (let i = 0; i < 100; i++) a.push('x'.repeat(1024 * 1024) + i); return a.length",
+    "objects": "const a = []; for (let i = 0; i < 260000; i++) a.push({}); return a.length",
+    "strings": "const a = []; for (let i = 0; i < 260000; i++) a.push('s' + i); return a.length",
+    "depth": "let a = 1; for (let i = 0; i < 60; i++) a = [a]; return a",
+    "depth-fits": "let a = 1; for (let i = 0; i < 40; i++) a = [a]; return a",
+    "depth-argument": "let a = 1; for (let i = 0; i < 60; i++) a = [a]; world.put('a', {kind:'node', data:{a}})",
+    "output": "for (let i = 0; i < 100; i++) console.log('x'.repeat(1024)); return 1",
+    "stack-in-data": "try { world.get('') } catch (e) { world.put('a', {kind:'node', label:e.stack}) } return world.get('a').label",
+    "json-parse": "return JSON.parse('{\"a\":[1,2.50,1e3]}')",
+    "sort": "return [3,1,2].sort().map(x => x * 1.5)",
+    "date-parts": "return new Date(1700000000000).toISOString()",
+    "regex": "return 'a1b22'.replace(/[0-9]+/g, m => '<' + m + '>')",
+    "to-fixed": "return [(1.005).toFixed(2), (1234.5678).toFixed(1), (0.000001234).toString(), (255).toString(16)]",
+    "class": "class A { #x = 1; get x() { return this.#x } } return new A().x",
+    "destructure": "const {a, ...r} = {a:1,b:2,c:3}; return [a, r, [...'héy']]",
     "source-limit": "//" + "x" * 262_143,
 }
 
@@ -83,9 +102,15 @@ def run(binary, root, code):
     return p.returncode, p.stdout.decode("utf8", "replace"), p.stderr.decode("utf8", "replace")
 
 
+def without_diff(run):
+    head = run[1].split(',"diff":{"from":')[0].rstrip()
+    return run[0], head if head.endswith("}") and ',"diff"' not in run[1] else head + "}", run[2]
+
+
 def main():
     reference, candidate = sys.argv[1:3]
-    only = set(sys.argv[3:])
+    no_diff = "--no-diff" in sys.argv
+    only = {a for a in sys.argv[3:] if not a.startswith("--")}
     differs = 0
     with tempfile.TemporaryDirectory() as tmp:
         root = str(pathlib.Path(tmp) / "r")
@@ -94,6 +119,8 @@ def main():
             if only and name not in only:
                 continue
             want, got = run(reference, root, code), run(candidate, root, code)
+            if no_diff and want[0] == 0 and got[0] == 0:
+                want, got = without_diff(want), without_diff(got)
             if want != got:
                 differs += 1
                 print(f"DIFFERS {name}\n  want {want[0]} {(want[1] + want[2])[:600]}\n  got  {got[0]} {(got[1] + got[2])[:600]}")

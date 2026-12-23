@@ -3,6 +3,7 @@
 namespace script
 
 const MIB: u64 = 1_048_576
+const MAX_STEPS: u64 = 2_000_000
 const MAX_SOURCE: u64 = 262_144
 /// Any value past the interpreter's own callback numbers; `Bridge` goes by the function's name.
 const CALLBACK: u64 = 4096
@@ -37,7 +38,7 @@ pub fn execute(w: world.World, code: str) -> (world.World, val.Value) needs { st
 priv fn limits() -> ps.VmLimits {
     ps.VmLimits {
         has_timeout_ms: true, timeout_ms: 3000,
-        has_max_steps: true, max_steps: 2_000_000,
+        has_max_steps: true, max_steps: MAX_STEPS,
         has_max_heap_bytes: true, max_heap_bytes: 64 * MIB,
         has_max_objects: true, max_objects: 250_000,
         has_max_strings: true, max_strings: 250_000,
@@ -54,7 +55,12 @@ priv fn evaluate(tx: std.sync.Shared<std.sync.Mutex<Transaction>>, code: str) ->
     let rt = ps.rt_new()
     let _ = ps.rt_set_limits(mut rt, limits())
     // The program alone first, so a syntax error reports its own text and place.
-    match ps.rt_compile(mut rt, code) { .Ok(_) => (), .Err(d) => fail stopped(d, 0) }
+    if code.len() > MAX_SOURCE { fail val.Fail { message: "PsychoScript ParseError: Program is larger than $MAX_SOURCE bytes." } }
+    match ps.rt_compile(mut rt, code) { .Ok(_) => (), .Err(d) => {
+        // Only blank code is refused as empty; code that is all comments does nothing.
+        if d.message == "Code cannot be empty." && !code.trim().is_empty() { return .Null }
+        fail stopped(d, 0)
+    } }
     let intro = prologue()
     let roomy = limits()
     roomy.max_source_bytes = MAX_SOURCE + intro.len()
@@ -63,8 +69,12 @@ priv fn evaluate(tx: std.sync.Shared<std.sync.Mutex<Transaction>>, code: str) ->
     let _ = ps.abi_register_namespace(mut rt, HANDLE, 0, 0, 0, BLOOD_NAMESPACE)
     for m in METHODS { ps.rt_register_host_fn(mut rt, "world.${m.0}", 0, HOST_SYNC, CALLBACK, 0) }
     let done = provide { Lookup, ps.InternalSecrets, ps.NoCodeStore, Bridge(tx) } { ps.rt_eval(mut rt, "$intro$code") }
-    if !done.ok { fail stopped(done.error, intro.len()) }
-    val.parse(done.value_json)?
+    if !done.ok {
+        // Returning a function itself reports nothing, as a function inside an object does.
+        if kind_name(done.error) == "InvalidDataValue" && done.error.message.starts_with("A function cannot cross") { return .Null }
+        fail stopped(done.error, intro.len())
+    }
+    val.parse(unshift(done.value_json, intro.len()))?
 }
 
 /// Hangs the host functions on the plain `world` object, on the program's own first line. Each
@@ -78,9 +88,11 @@ priv fn prologue() -> str {
 
 /// The program's failure, with first-line columns counted from the program's own start.
 priv fn stopped(d: ps.Diagnostic, shift: u64) -> val.Fail {
+    let kind = kind_name(d)
+    if kind == "StepExceeded" { return val.Fail { message: "PsychoScript StepExceeded: The program ran more than $MAX_STEPS steps." } }
     let place: str = ""
-    if d.has_loc { place = " at ${d.line}:${if d.line == 1 { d.col.to_u64() - std.num.min(shift, d.col.to_u64() - 1) } else { d.col.to_u64() }}" }
-    val.Fail { message: "PsychoScript ${kind_name(d)}$place: ${unshift(d.message, shift)}" }
+    if d.has_loc && d.message != "Code cannot be empty." { place = " at ${d.line}:${if d.line == 1 { d.col.to_u64() - std.num.min(shift, d.col.to_u64() - 1) } else { d.col.to_u64() }}" }
+    val.Fail { message: "PsychoScript $kind$place: ${unshift(d.message, shift)}" }
 }
 
 const KINDS: [str; 9] = ["ParseError", "UnsupportedSyntax", "InvalidDataValue", "TimeoutExceeded", "SliceExceeded", "MemoryLimitExceeded", "StepExceeded", "ExecutionFailure", "Truncated"]
@@ -94,7 +106,7 @@ priv fn kind_name(d: ps.Diagnostic) -> str {
     d.host_kind.clone()
 }
 
-/// Rewrites `<program>:1:COL` in a stack.
+/// Rewrites `<program>:1:COL` in a stack, wherever the program passes it: the prologue shares line 1.
 priv fn unshift(text: str, shift: u64) -> str {
     let mark = "<program>:1:"
     if shift == 0 || !text.contains(mark) { return text.clone() }
