@@ -3,203 +3,84 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#06090c">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%239ef4da' stroke-width='2'%3E%3Cellipse id='a' cx='20' cy='20' rx='8' ry='19'/%3E%3Cuse href='%23a' transform='rotate(60 20 20)'/%3E%3Cuse href='%23a' transform='rotate(120 20 20)'/%3E%3C/svg%3E">
-  <meta name="description" content="HoloBlood is an embeddable engine for turning computation into interactive media. Edit a running program, follow the graph, and take the executable curve with you.">
-  <title>HoloBlood — computation into interactive media</title>
+  <meta name="theme-color" content="#08060a">
+  <meta name="description" content="Ask an agent for a world, an animation or a data view. It writes one file, and that file plays anywhere.">
+  <title>HoloBlood</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23d3122a' d='M16 2c5 8 9 12 9 18a9 9 0 0 1-18 0c0-6 4-10 9-18z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/portrait.js"></script>
-  <script type="module" src="/ncsx.js"></script>
 </head>
-<body id="top">
-<header class="bar">
-  <a class="brand" href="#top">
-    <svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="8" ry="19" transform="rotate(120 20 20)"/></svg>
-    HoloBlood
-  </a>
-  <nav aria-label="Explore">
-    <a href="#live">Live program</a>
-    <a href="#ncsx">NCSX</a>
-    <a href="#embed">Embed</a>
-    <a href="https://github.com/phall1/holoblood" rel="me">GitHub ↗</a>
-  </nav>
+<body>
+<header>
+  <a class="mark" href="/">HoloBlood</a>
+  <nav><a href="#worlds">Worlds</a><a href="#agents">For agents</a><a href="https://github.com/phall1/holoblood">GitHub</a></nav>
 </header>
 
 <main>
-  <section class="hero" aria-labelledby="title">
-    <div class="orb" aria-hidden="true">
-      <svg viewBox="0 0 40 40"><ellipse cx="20" cy="20" rx="8" ry="19"/><ellipse cx="20" cy="20" rx="13" ry="19" transform="rotate(60 20 20)"/><ellipse cx="20" cy="20" rx="5" ry="19" transform="rotate(120 20 20)"/></svg>
-    </div>
-    <div class="hero-copy">
-      <small class="eyebrow">Embeddable engine · Blood + Wasm</small>
-      <h1 id="title">HoloBlood<span>.</span></h1>
-      <p class="lede">Turn computation into interactive media. Supply a numeric program, time and inputs; take back signals for geometry, audio or another computation.</p>
-      <div class="actions">
-        <a class="button primary" href="#live">Edit a running program ↓</a>
-        <a class="button" href="#ncsx">Explore the stellarator ↓</a>
-      </div>
+  <section class="hero">
+    <iframe class="stage" src="/player/?src=/worlds/becoming.json&amp;bare" title="The word HoloRune cracks, melts and pulls itself back together as HoloBlood"></iframe>
+    <div class="say">
+      <h1>One file. Any world.</h1>
+      <p>Ask an agent for a scene, an animation or a data view. It writes one file, and that file plays in any browser. The name above is one of them: drag it.</p>
     </div>
   </section>
 
-  <section id="live" class="section" aria-labelledby="live-title">
-    <div class="head">
-      <div>
-        <small class="eyebrow">01 · Live edit</small>
-        <h2 id="live-title">Change the math while it runs.</h2>
-      </div>
-      <p>Two copies of <code>portrait.holo</code> run in lockstep in WebAssembly. Move a control to patch one definition, follow the edit through the graph, and compare the new curve with the shape before it.</p>
-    </div>
-
-    <fieldset id="experiment" class="controls" disabled>
-      <legend>Live program controls</legend>
-      <label>Petals <input type="range" min="2" max="12" value="7" id="petals"><output for="petals" id="petal-count">7</output></label>
-      <label>Radius <input type="range" min="105" max="225" value="145" id="core-radius"><output for="core-radius" id="radius-count">1.45</output></label>
-      <div class="control-buttons">
-        <button id="freeze">Pause</button>
-        <button id="pin" title="Use the current graph as the comparison baseline">Set as before</button>
-        <button id="undo-portrait">Revert</button>
-      </div>
-    </fieldset>
-
-    <div class="portrait-grid">
-      <div class="wiring">
-        <div class="plate"><strong>Definitions</strong><span id="diff-summary" role="status">Loading engine…</span></div>
-        <div id="network" aria-label="Program dependencies. Select a definition to inspect it." role="group">
-          <svg viewBox="0 0 480 396" aria-hidden="true"></svg>
-        </div>
-        <div class="key"><span>● Edited</span><span>◉ Downstream</span><span>○ Unchanged</span><span>┄ Next step</span></div>
-      </div>
-      <div class="print">
-        <div class="plate"><strong>Output</strong>
-          <div id="compare" role="group" aria-label="Output comparison">
-            <button aria-pressed="false" data-layer="before">Before</button>
-            <button aria-pressed="true" data-layer="both">Overlay</button>
-            <button aria-pressed="false" data-layer="after">After</button>
-          </div>
-        </div>
-        <div class="drawing-wrap">
-          <canvas id="drawing" aria-label="Overlaid curves from two HoloBlood programs sharing the same rotation"></canvas>
-        </div>
-        <div class="key"><span id="before-label"></span><span id="after-label"></span></div>
-      </div>
-    </div>
-
-    <div class="probe-row">
-      <div><small>Definition · <span id="definition-status"></span></small><code id="expression"></code></div>
-      <div><small>Address · before → after</small><code id="addresses"></code></div>
-      <div><small>State · rotation</small><code id="rotation"></code></div>
-      <div><small>Last edit · same frame</small><code id="recomputed"></code></div>
-    </div>
-
-    <div class="trace">
-      <div class="trace-head">
-        <strong>Execution order</strong>
-        <span id="trace-count"></span>
-        <button id="single-step">Step once</button><button id="repeat">Repeat frame</button>
-      </div>
-      <div id="plan" role="group" aria-label="After program, in compiler order"></div>
-      <p>Filled names ran in the latest frame. The rest came from cache. Step once to advance rotation, then repeat the frame to see what the engine can reuse.</p>
-    </div>
-
-    <div class="boundary" aria-label="Live path through the library">
-      <div><small>Host → Wasm</small><code id="host-input"></code><span id="revision"></span></div>
-      <div><small>Plan::compile</small><code id="plan-position"></code><span id="read-set"></span></div>
-      <div><small>Frame::compute</small><code id="cache-result"></code><span id="state-write"></span></div>
-      <div><small>Outputs → Canvas</small><code id="binding"></code><canvas id="signals" width="480" height="74" aria-label="The first turn of the after program’s x and y outputs"></canvas></div>
-    </div>
-
-    <details id="live-source" class="source-details">
-      <summary>Inspect the running programs &amp; download</summary>
-      <p>The host sends a speed to two copies of <code>portrait.holo</code>. The engine is written in Blood and runs in WebAssembly. Each step returns coordinates, then updates the rotation slot. The browser draws the coordinates as lines. Both copies keep the same rotation through edits.</p>
-      <p>Each address includes the operation and its dependencies. Editing a constant changes addresses downstream. The last edit count measures work immediately after the patch, with rotation held still. The dashed connection writes state for the next step.</p>
-      <p>The wiring is a second HoloBlood program. The viewer supplies node locations and reads dependencies from the running program. HoloBlood computes the curves connecting them.</p>
-      <div class="source">
-        <div><label>Source <select id="which-source"><option value="after">After</option><option value="before">Before</option><option value="edit">Last patch</option><option value="diagram">Wiring</option></select></label>
-          <button id="save-portrait">Download</button></div>
-        <pre tabindex="0"><code id="portrait-code"></code></pre>
-      </div>
-      <p>Run the downloaded curve locally: <code>holo play after.holo --inputs '{"speed":0.01}'</code>. The program starts with its original rotation. A patch is an address-checked edit to its preceding revision.</p>
-    </details>
-  </section>
-
-  <section id="ncsx" class="section" aria-labelledby="ncsx-title">
-    <div class="head">
-      <div>
-        <small class="eyebrow">02 · Native study</small>
-        <h2 id="ncsx-title">Stellarator<span>.</span></h2>
-      </div>
-      <p>Eighteen modular-coil envelopes and a three-period plasma boundary, rebuilt as a HoloBlood mesh scene from pinned SIMSOPT Fourier coefficients. Drag to orbit the field.</p>
-    </div>
-
-    <div class="ncsx-frame">
-      <canvas id="ncsx-canvas" tabindex="0" aria-label="Interactive 18-coil NCSX stellarator and plasma boundary mesh. Drag, scroll or use arrow keys to orbit."></canvas>
-      <img id="ncsx-fallback" src="/ncsx.webp" width="1600" height="1000" alt="HoloBlood render of 18 NCSX modular coils around the plasma boundary" hidden>
-      <small class="hint">Drag to orbit · scroll to zoom · double-click resets</small>
-      <div class="ncsx-readout">
-        <span>18 coils · 3 field periods</span>
-        <span>9,216 coil + 1,728 plasma triangles</span>
-        <span id="ncsx-mode">Loading mesh…</span>
-      </div>
-    </div>
-
-    <div class="split">
-      <div class="prose">
-        <h3>From Fourier modes to mesh</h3>
-        <p>This browser viewer evaluates the same pinned source tables as <code>demo/ncsx.js</code>: 30 coil Fourier modes expanded through three field periods and stellarator symmetry, plus a 136-mode FOCUS plasma boundary. Geometry is built locally when the page loads.</p>
-        <p>In a native session the same scene runs through Psychoscript and HoloBlood’s mesh renderer. Coil-pack sections are illustrative rectangles; the plasma boundary is not the vacuum vessel.</p>
-        <p><a href="/ncsx.js">Viewer source ↗</a> &nbsp; <a href="/ncsx.LICENSE.simsopt">SIMSOPT license ↗</a></p>
-      </div>
-      <div class="source">
-        <div><small>Native reproduction</small><button id="copy-ncsx">Copy</button></div>
-        <pre tabindex="0"><code>holo -s ncsx open
-holo -s ncsx script demo/ncsx.js
-holo -s ncsx render ncsx.png --clean --width 1600 --height 1000</code></pre>
-      </div>
+  <section id="worlds">
+    <h2>Every one of these is a file</h2>
+    <p class="lead">Drag to turn, scroll to zoom, click things. One small player opens them all.</p>
+    <div class="wall">
+      <figure class="wide"><iframe loading="lazy" src="/player/?src=/worlds/relay.json" title="Network of cities on a globe"></iframe><figcaption><b>Relay exercise</b> Circuits between 18 cities on NASA’s Earth. The outage is simulated. <a href="https://github.com/phall1/holoblood/blob/main/demo/room.js">Script</a></figcaption></figure>
+      <figure><iframe loading="lazy" src="/player/?src=/worlds/assembly.json" title="Particles assembling into a helix"></iframe><figcaption><b>Assembly</b> 100,000 particles move from a shell to a helix. <a href="https://github.com/phall1/holoblood/blob/main/demo/assembly.js">Script</a></figcaption></figure>
+      <figure><iframe loading="lazy" src="/player/?src=/worlds/sort.json" title="Bubble sort with moving bars"></iframe><figcaption><b>Bubble sort</b> Every swap, in order. <a href="https://github.com/phall1/holoblood/blob/main/demo/bubble-sort.js">Script</a></figcaption></figure>
+      <figure><iframe loading="lazy" src="/player/?src=/worlds/portrait.holo" title="A turning curve computed from a small program"></iframe><figcaption><b>Portrait</b> A curve from a program of a few lines. Move its slider. <a href="https://github.com/phall1/holoblood/blob/main/demo/portrait.holo">Program</a></figcaption></figure>
+      <figure><iframe loading="lazy" src="/player/?src=/worlds/charts.json" title="Sparkline, histogram and vector field"></iframe><figcaption><b>Charts</b> A sparkline, a histogram and a wind field share one space. <a href="https://github.com/phall1/holoblood/blob/main/demo/charts.js">Script</a></figcaption></figure>
+      <figure class="wide"><iframe loading="lazy" src="/player/?src=/worlds/ncsx.json" title="Stellarator coils around a plasma"></iframe><figcaption><b>NCSX stellarator</b> 18 coils and the plasma edge, from published SIMSOPT data. Coil sections are illustrative. <a href="https://github.com/phall1/holoblood/blob/main/demo/ncsx.js">Script</a></figcaption></figure>
     </div>
   </section>
 
-  <section id="embed" class="section" aria-labelledby="embed-title">
-    <div class="head">
-      <div>
-        <small class="eyebrow">03 · Embed</small>
-        <h2 id="embed-title">A small engine you can hold.</h2>
-      </div>
-      <p>A <code>.holo</code> program is JSON: scalar inputs, constants, vectors and operations over time. The host decides what the outputs mean. The same core drives the native CLI, its window, sound and this page.</p>
+  <section id="agents" class="split">
+    <div>
+      <h2>Built for agents to drive</h2>
+      <p>An agent writes a short script. HoloBlood runs it against the world, checks the result and commits it, or changes nothing. The agent can look at a picture of what it made, compare versions and go back.</p>
+      <p>It works from the command line or as a local MCP server. A desktop window shows each change as it lands.</p>
     </div>
+    <pre tabindex="0"><code><i># make something</i>
+holo open
+holo script - &lt;&lt;'JS'
+world.put("drop", {kind: "mesh", color: "#d3122a",
+  data: {points: [[0,1,0], [-1,-1,0], [1,-1,0]]}})
+JS
 
-    <div class="embed-grid">
-      <div class="prose">
-        <h3>One graph, many surfaces</h3>
-        <p>Each definition has an address derived from its operation and dependencies. Edits check the old address before applying a change; unaffected computations keep their cached results. Branches clone state without copying immutable buffers.</p>
-        <p>The <code>engine</code> package is a standalone runtime that needs no graphics device or VM. The <code>scene</code> and <code>gpu</code> packages render natively with Metal, and <code>holo</code> adds a window, Psychoscript sessions and MCP.</p>
-        <p>Session worlds add editable geometry, links and scripts. Agents can inspect, patch, diff, snapshot and render the same saved world through the CLI or a local MCP server.</p>
-      </div>
-      <div class="stack">
-        <div class="source">
-          <div><small>Run it locally</small></div>
-          <pre tabindex="0"><code>./deps.sh &amp;&amp; blood build holo.main --release -o build/holo
-holo play demo/portrait.holo --inputs '{"speed":0.012}'
-holo eval demo/orbit.holo --inspect --png orbit.png
-holo -s ncsx open
-holo -s ncsx script demo/ncsx.js
-holo -s ncsx render ncsx.png --clean --width 1600 --height 1000</code></pre>
-        </div>
-      </div>
-    </div>
+<i># look at it</i>
+holo render drop.png
+holo show
 
-    <div class="links-row">
-      <a href="https://github.com/phall1/holoblood">GitHub ↗</a>
-      <a href="https://github.com/phall1/holoblood#readme">README ↗</a>
-      <a href="https://github.com/phall1/holoblood/blob/main/engine/README.md">Program semantics ↗</a>
-      <a href="/portrait.holo">portrait.holo ↓</a>
-      <a href="/resonance.holo">resonance.holo ↓</a>
+<i># keep it: this file plays anywhere</i>
+holo export &gt; drop.json</code></pre>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>Put a world on your page</h2>
+      <p>Host one copy of the player and point it at any file. Nothing else to install, and no server.</p>
     </div>
+    <pre tabindex="0"><code>&lt;iframe src="player/?src=drop.json"&gt;&lt;/iframe&gt;</code></pre>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>Written in Blood</h2>
+      <p>The engine, the renderer, the desktop app and the browser player are one <a href="https://blood-lang.org">Blood</a> codebase. The same code builds the scene on your desk and on this page.</p>
+      <p>The desktop tools need a Mac with Apple silicon. The player needs WebGPU or WebGL2.</p>
+    </div>
+    <pre tabindex="0"><code>git clone https://github.com/phall1/holoblood
+cd holoblood &amp;&amp; ./deps.sh
+blood build holo.main --release -o build/holo</code></pre>
   </section>
 </main>
 
 <footer>
-  <span>HoloBlood · Blood + Wasm</span>
-  <a href="#top">Back to top ↑</a>
+  <span>Earth imagery: NASA Earth Observatory, Blue Marble: Next Generation.</span>
+  <a href="https://github.com/phall1/holoblood">github.com/phall1/holoblood</a>
 </footer>
 </body>
 </html>

@@ -1,5 +1,13 @@
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
-  X-Frame-Options: DENY
   Permissions-Policy: geolocation=(), microphone=(), camera=()
+  Content-Security-Policy: frame-ancestors 'self'
+
+# Anyone may put the player on their page.
+/player/*
+  ! Content-Security-Policy
+  Access-Control-Allow-Origin: *
+
+/worlds/*
+  Access-Control-Allow-Origin: *

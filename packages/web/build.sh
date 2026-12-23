@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the engine for browsers: site/holoblood.js and site/holoblood_bg.wasm.
-# Needs Blood, Clang, wasm-ld and Binaryen's wasm-opt. Run web/build.sh for the whole site.
+# Needs Blood, Clang, wasm-ld and Binaryen's wasm-opt. Run tools/compose-assets and rebuild holo afterwards.
 set -eu
 cd "$(dirname "$0")/../.."
 PATH=$PATH:/opt/homebrew/opt/binaryen/bin
