@@ -87,6 +87,11 @@ priv fn live(mut s: Screen, mut sh: ui.Window, updates: std.sync.Channel<Option<
     loop {
         if changed { refresh(mut s, mut easel, mut sh, mut w) }
         show(s, mut sh, mut w, s.room.is_moving())
+        // A field that mounted with this frame has the keyboard only now.
+        if s.follow_focus(w) {
+            w.invalidate()
+            show(s, mut sh, mut w, s.room.is_moving())
+        }
         let waiting = !w.hovered().is_none() && s.tip_at.is_none()
         let wait: u64 = if s.room.is_moving() || w.wants_frame() { 16 } else if waiting { 50 } else { REFRESH_MS }
         let open = {
@@ -96,7 +101,7 @@ priv fn live(mut s: Screen, mut sh: ui.Window, updates: std.sync.Channel<Option<
         if !open { return }
         let now = std.sys.Clock.now()
         changed = s.settle()
-        s.typing = w.focused() == search_id()
+        if s.follow_focus(w) { changed = true }
         if s.room.tick((now - start).to_f64() / 1e9) { changed = true }
         while updates.try_recv() is .Ok(update) { if s.room.receive(move update) { changed = true } }
         if w.vp() != size {

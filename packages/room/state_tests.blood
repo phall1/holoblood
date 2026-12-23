@@ -1,13 +1,13 @@
 /// The state machine, from `src/room/tests.rs`.
 namespace room
 
-priv fn node(position: [f32; 3], data: str) -> world.Entity fails { val.Fail } {
+priv fn node_at(position: [f32; 3], data: str) -> world.Entity fails { val.Fail } {
     world.Entity { kind: "node", position, data: val.parse(data)? }
 }
 
 priv fn hub_world(position: [f32; 3], data: str) -> world.World fails { val.Fail } {
     let w = world.World {}
-    w.entities.put("hub", node(position, data)?)
+    w.entities.put("hub", node_at(position, data)?)
     w
 }
 
@@ -47,8 +47,8 @@ test "the inspector never reports the origin before the first fix" {
         assert coordinates(track, w) == "No position at this time"
         w.time = 1.0
         assert coordinates(track, w) == "XYZ   1.00   2.00   3.00"
-        assert coordinates(node([0.0, 0.0, 0.0], "{\"graph_only\":true}")?, w).starts_with("Graph only")
-        assert coordinates(node([0.0, -1.0, 0.0], "{\"geo\":true}")?, w) == "90.0000° S    0.0000° E"
+        assert coordinates(node_at([0.0, 0.0, 0.0], "{\"graph_only\":true}")?, w).starts_with("Graph only")
+        assert coordinates(node_at([0.0, -1.0, 0.0], "{\"geo\":true}")?, w) == "90.0000° S    0.0000° E"
     }
 }
 

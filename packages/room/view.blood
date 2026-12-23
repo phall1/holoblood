@@ -53,6 +53,14 @@ pub fn Screen.settle(mut s: Screen) -> bool needs { std.sys.Clock, real.Libm } {
     true
 }
 
+/// Follows the keyboard into and out of the search field. True when it moved.
+pub fn Screen.follow_focus(mut s: Screen, w: ui.Scene<Action>) -> bool {
+    let typing = w.focused() == search_id()
+    let moved = typing != s.typing
+    s.typing = typing
+    moved
+}
+
 priv fn bind_keys(s: Screen, mut v: ui.View<Action>) {
     let none = ui.Mods {}
     if s.typing {

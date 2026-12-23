@@ -1,0 +1,195 @@
+/// The window's controls, pressed and typed at as a person does, from `src/room/tests.rs`.
+namespace room
+
+/// The viewer without a window: a frame settles what was asked, as `live` does.
+struct Desk { s: Screen, w: ui.Scene<Action>, scale: f32 }
+
+fn Desk.open(move r: Room, scale: f32) -> Desk needs { real.Libm, std.sys.Clock } {
+    let d = Desk { s: Screen { room: move r }, w: ui.Scene.open<Action>(256, 920.0, 600.0), scale }
+    d.frame()
+    d
+}
+
+fn Desk.frame(mut d: Desk) needs { real.Libm, std.sys.Clock } {
+    let _ = d.s.settle()
+    let _ = d.s.follow_focus(d.w)
+    let size = d.w.vp()
+    d.s.face = d.s.room.face(size.w, size.h, d.scale)
+    d.show()
+    if d.s.follow_focus(d.w) { d.show() }
+}
+
+fn Desk.show(mut d: Desk) {
+    d.w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = d.w.step_with(d.s, mut shell, ui.OutlineText {}, draw)
+}
+
+fn Desk.send(mut d: Desk, e: ui.Input) { d.w.input_with(mut d.s, e, draw, note) }
+
+priv fn node(path: str) -> ui.Id {
+    let at = ui.key("window").child("page")
+    for part in std.text.split(path, "/") { at = at.child(part) }
+    at
+}
+
+const MODES: str = "header/modes/"
+const TOOLS: str = "header/state/"
+const TRANSPORT: str = "body/work/footer/transport/"
+const ATLAS: str = "body/work/panes/atlas"
+const GRAPH: str = "body/work/panes/graph"
+const CARD: str = "body/rail/card/tools/"
+const LIST: str = "body/rail/records/"
+
+fn Desk.has(d: Desk, path: str) -> bool { d.w.rect_of(node(path)).is_some() }
+
+fn Desk.middle(d: Desk, path: str) -> (f32, f32) {
+    match d.w.rect_of(node(path)) { .Some(r) => (r.x + r.w / 2.0, r.y + r.h / 2.0), .None => (-1.0, -1.0) }
+}
+
+/// Presses at a node's middle, moves by `dx` and `dy`, and lets go.
+fn Desk.pull(mut d: Desk, path: str, dx: f32, dy: f32) needs { real.Libm, std.sys.Clock } {
+    let (x, y) = d.middle(path)
+    d.send(.Move { x, y })
+    d.send(.Down { x, y })
+    if dx != 0.0 || dy != 0.0 { d.send(.Move { x: x + dx, y: y + dy }) }
+    d.send(.Up { x: x + dx, y: y + dy })
+    d.frame()
+}
+
+fn Desk.click(mut d: Desk, path: str) needs { real.Libm, std.sys.Clock } { d.pull(path, 0.0, 0.0) }
+fn Desk.control(mut d: Desk, path: str) needs { real.Libm, std.sys.Clock } { d.click("$path/press") }
+
+fn Desk.press(mut d: Desk, key: ui.KeyIn) needs { real.Libm, std.sys.Clock } {
+    d.send(.Key { key, mods: ui.Mods {} })
+    d.frame()
+}
+
+priv fn hub() -> world.World fails { val.Fail } { hub_world([0.0, 0.0, 0.0], "null")? }
+
+test "linked panes pick with their own pixels and share one clock" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let w = hub_world([0.0, 0.0, 0.0], "{\"graph_position\":[1,0,0]}")?
+        w.entities.put("east", node_at([1.0, 0.0, 0.0], "{\"graph_position\":[0,0,0]}")?)
+        w.entities.put("west", node_at([-1.0, 0.0, 0.0], "{\"graph_position\":[-1,0,0]}")?)
+        let d = Desk.open(Room.new("linked", w.clone()), 2.0)
+        d.control("${MODES}linked")
+        d.click(ATLAS)
+        assert d.s.room.world.selected == .Some("hub")
+        d.click(GRAPH)
+        assert d.s.room.world.selected == .Some("east")
+        d.control("${TRANSPORT}forward")
+        d.control("${TRANSPORT}zoom-in")
+        let graph = d.s.room.graph.clone()
+        assert graph.time == 1.0 && graph.selected == d.s.room.world.selected
+        assert graph.camera.distance < d.s.room.graph_home.distance && d.s.room.world.camera == w.camera
+        w.revision = 1
+        let _ = w.entities.remove("east")
+        assert d.s.room.receive(.Some(move w))
+        assert d.s.room.world.selected.is_none() && d.s.room.graph.camera.distance == graph.camera.distance
+        d.press(.Char { ch: 'l' })
+        assert !d.s.room.linked && d.s.room.graph_projection.is_none() && !d.has(GRAPH)
+    }
+}
+
+test "submitting a search travels to the far side, but a plain selection shows it at once" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let d = Desk.open(Room.new("earth", hub_world([0.0, 0.0, -1.0], "{\"geo\":true}")?), 1.0)
+        d.click("${LIST}search/query")
+        assert d.s.typing
+        d.press(.Enter)
+        assert d.s.room.world.selected == .Some("hub") && d.s.room.transition.is_some() && d.s.room.world.camera.yaw == 0.0
+        assert !d.s.typing
+        let _ = d.s.room.tick(0.08)
+        let partial = d.s.room.world.camera.yaw.abs()
+        assert partial > 0.0 && partial < 3.1415927
+        d.s.room.select(.Some("hub"))
+        assert d.s.room.transition.is_none() && (d.s.room.world.camera.yaw.abs() - 3.1415927).abs() <= 2.4e-7
+    }
+}
+
+test "focus runs while the clock is paused, stops for a drag, and honors reduced motion" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let w = hub_world([1.0, 0.0, 0.0], "null")?
+        w.selected = .Some("hub")
+        let d = Desk.open(Room.new("demo", move w), 1.0)
+        d.control("${CARD}focus")
+        let _ = d.s.room.tick(0.08)
+        let x = d.s.room.world.camera.target[0]
+        assert x > 0.0 && x < 1.0 && d.s.room.world.time == 0.0 && d.s.room.is_moving()
+        d.pull(ATLAS, 18.0, 0.0)
+        assert d.s.room.transition.is_none()
+        d.control("${TRANSPORT}reset")
+        d.s.room.reduced_motion = true
+        d.control("${CARD}focus")
+        assert d.s.room.world.camera.target == [1.0f32, 0.0, 0.0] && d.s.room.transition.is_none()
+    }
+}
+
+test "typing stays in the search field, and hidden controls come back with the selection" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let d = Desk.open(Room.new("demo", hub()?), 1.0)
+        d.click("${LIST}search/query")
+        let typed: [u32; 3] = ['h', 'u', 'b']
+        for ch in typed { d.press(.Char { ch }) }
+        assert d.s.room.search == "hub" && d.s.room.chrome
+        d.control("${LIST}page-0/item:hub")
+        d.control("${TOOLS}inspector")
+        assert !d.has("${LIST}search/query")
+        d.control("${TOOLS}hide")
+        assert !d.has("${TRANSPORT}play")
+        d.press(.Escape)
+        assert d.s.room.chrome
+        assert d.has("${TRANSPORT}play")
+        assert d.s.room.world.selected == .Some("hub")
+        // The slash brings the panel back with the keyboard in the search field.
+        d.press(.Char { ch: '/' })
+        assert d.s.typing && d.s.room.inspector
+        d.press(.Escape)
+        assert !d.s.typing && d.s.room.search == "" && d.s.room.world.selected == .Some("hub")
+    }
+}
+
+test "a scrub follows the pointer, and controls reach the clock and camera" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let w = hub_world([0.0, 0.0, 0.0], "{\"samples\":[[-5,0,0,0],[15,1,0,0]]}")?
+        w.entities.items[0].kind = "track"
+        w.speed = 2.0
+        let d = Desk.open(Room.new("track", move w), 2.0)
+        let track = "body/work/footer/timeline/scrub/track"
+        let width = match d.w.rect_of(node(track)) { .Some(r) => r.w, .None => 0.0 }
+        d.pull(track, width * 0.25, 0.0)
+        assert (d.s.room.world.time - 10.0).abs() < 0.1 && d.s.room.world.speed == 0.0
+        d.control("${TRANSPORT}reverse")
+        assert d.s.room.world.speed == -2.0
+        d.control("${TRANSPORT}reverse")
+        assert d.s.room.world.speed == 2.0
+    }
+}
+
+test "a pane picks at retina scale, orbits by dragging, zooms by the wheel and resets" {
+    provide { std.sys.Clock.Live, real.Libm } {
+        let d = Desk.open(Room.new("default", hub()?), 2.0)
+        d.click(ATLAS)
+        assert d.s.room.world.selected == .Some("hub")
+        d.pull(ATLAS, 70.0, 15.0)
+        assert d.s.room.world.camera.yaw != 0.0
+        let (x, y) = d.middle(ATLAS)
+        let before = d.s.room.world.camera.distance
+        d.send(.Wheel { x, y, dx: 0.0, dy: -40.0 })
+        d.frame()
+        assert d.s.room.world.camera.distance < before
+        d.control("${TRANSPORT}reset")
+        assert d.s.room.world.camera == world.Camera {}
+        d.control("${MODES}graph")
+        assert d.s.room.world.view == "graph"
+        d.control("${TRANSPORT}play")
+        let _ = d.s.room.tick(1.0)
+        let _ = d.s.room.tick(1.05)
+        assert d.s.room.world.time > 0.0
+        d.control("${TRANSPORT}play")
+        let paused = d.s.room.world.time
+        let _ = d.s.room.tick(1.1)
+        assert d.s.room.world.time == paused
+    }
+}

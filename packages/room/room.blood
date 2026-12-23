@@ -34,7 +34,8 @@ pub struct Room {
     reduced_motion: bool = false
     /// The speed that play resumes.
     resume: f64 = 1.0
-    orbit: Option<[f32; 2]> = .None
+    /// The camera and the pointer when a drag began.
+    orbit: Option<Grab> = .None
     cell: Option<world.Cell> = .None
     labels: bool = true
     chrome: bool = true
@@ -222,31 +223,35 @@ pub fn Room.reset_camera(mut r: Room) {
 @derive(Copy, Eq)
 pub enum Phase { Down, Move, Up, Cancel }
 
-/// A press on a pane of `w` by `h` points: where it is, and how far from where it began.
+/// Where a press is on a pane of `w` by `h` points.
 @derive(Copy, Eq)
-pub struct Drag { phase: Phase, x: f32 = 0.0, y: f32 = 0.0, dx: f32 = 0.0, dy: f32 = 0.0, w: f32 = 1.0, h: f32 = 1.0 }
+pub struct Drag { phase: Phase, x: f32 = 0.0, y: f32 = 0.0, w: f32 = 1.0, h: f32 = 1.0 }
+
+@derive(Copy)
+struct Grab { yaw: f32, pitch: f32, x: f32, y: f32 }
 
 /// Orbits, or picks what is under a press that did not move.
 pub fn Room.drag(mut r: Room, d: Drag) needs { real.Libm } {
     r.transition = .None
     let c = r.active_camera()
     if d.phase is .Down {
-        r.orbit = .Some([c.yaw, c.pitch])
+        r.orbit = .Some(Grab { yaw: c.yaw, pitch: c.pitch, x: d.x, y: d.y })
         return
     }
     let .Some(from) = r.orbit else { return }
     let ended = d.phase is .Up | .Cancel
     if ended { r.orbit = .None }
-    if d.phase is .Cancel || real.hypot32(d.dx, d.dy) < 4.0 {
-        c.yaw = from[0]
-        c.pitch = from[1]
+    let (dx, dy) = (d.x - from.x, d.y - from.y)
+    if d.phase is .Cancel || real.hypot32(dx, dy) < 4.0 {
+        c.yaw = from.yaw
+        c.pitch = from.pitch
         r.set_active_camera(c)
         if d.phase is .Up { r.inspect(d.x, d.y) }
         return
     }
     let rate = if r.orbits_globe() { surface_rate(c, d) } else { 0.008f32 }
-    c.yaw = from[0] - d.dx * rate
-    c.pitch = (from[1] + d.dy * rate).clamp(-1.54, 1.54)
+    c.yaw = from.yaw - dx * rate
+    c.pitch = (from.pitch + dy * rate).clamp(-1.54, 1.54)
     r.set_active_camera(c)
 }
 
