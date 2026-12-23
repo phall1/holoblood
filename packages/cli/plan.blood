@@ -1,0 +1,58 @@
+/// `holo run`: whole plans, or one per line.
+namespace holo
+
+const PLAN_LIMIT: u64 = 33_554_432
+
+priv fn run_plans(s: store.Store, name: str, file: str, maritime: Option<str>, stream: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, real.Libm } fails { val.Fail } {
+    if !stream {
+        emit(run_plan(s, name, maritime, input.read(file)?)?)?
+        return
+    }
+    let lines = input.Lines.new()
+    provide { input.FromStdin } {
+        loop {
+            let line = lines.next(PLAN_LIMIT + 1)?
+            if line.is_empty() { return }
+            val.ensure(line.len() <= PLAN_LIMIT, "plan exceeds 32 MiB")?
+            emit(run_plan(s, name, maritime, line)?)?
+        }
+    }
+}
+
+priv fn run_plan(s: store.Store, name: str, maritime: Option<str>, source: [u8]) -> val.Value needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, real.Libm } fails { val.Fail } {
+    let v = val.parse_unique(source)?
+    let plan = try { operations.Plan.from_value(v)? } catch { e => {
+        if v.is_object() { fail e }
+        fail val.Fail { message: "${e.message}${stopped_at(source, v)}" }
+    } }
+    if maritime is .Some(dir) { plan.prepend_maritime(snapshots(dir)?) }
+    operations.run(s, name, plan, PLAN_LIMIT)?
+}
+
+/// The four local maritime snapshots of a directory.
+priv fn snapshots(directory: str) -> val.Value needs { std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    let data = val.object([])
+    for key in ["ais", "registry", "sanctions", "ports"] {
+        let path = std.path.join(directory, "$key.json")
+        let source = try { input.read(path)? } catch { e => fail e.within("reading $path") }
+        data.set(key, try { val.parse_unique(source)? } catch { e => fail e.within("parsing $path") })
+    }
+    data
+}
+
+/// Where reading a document that is no object stops: before a list, after anything else.
+priv fn stopped_at(source: [u8], v: val.Value) -> str {
+    let (line, start): (u64, u64) = (1, 0)
+    let at: u64 = 0
+    while at < source.len() && is_space(source[at]) {
+        at += 1
+        if source[at - 1] == '\n' { line += 1; start = at }
+    }
+    if !v.is_list() {
+        at = source.len()
+        while at > start && is_space(source[at - 1]) { at -= 1 }
+    }
+    " at line $line column ${at - start}"
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }

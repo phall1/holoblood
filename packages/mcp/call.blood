@@ -1,0 +1,195 @@
+/// The tools: reading their arguments, then running them.
+namespace mcp
+
+const MAX_SIDE: u32 = 2048
+const DEFAULT_WIDTH: u32 = 960
+const DEFAULT_HEIGHT: u32 = 540
+const NAMES: [str; 12] = ["guide", "script", "read", "run", "inspect", "query", "diff", "snapshot", "restore", "preview", "compose", "materialize"]
+
+priv struct Frame { width: u32 = DEFAULT_WIDTH, height: u32 = DEFAULT_HEIGHT }
+
+priv struct Materialize {
+    program: val.Value
+    inputs: Vec<(str, f64)> = []
+    time: f64 = 0.0
+    preview: bool = false
+    frame: Frame = Frame {}
+}
+
+priv enum Call {
+    Guide
+    Script { code: str, dry_run: bool }
+    Read
+    Run { plan: val.Value }
+    Inspect { frame: Frame }
+    Query { filter: val.Value }
+    Diff { key: str }
+    Snapshot { key: str }
+    Restore { key: str }
+    Preview { frame: Frame }
+    Compose { recipe: val.Value, html: bool }
+    Materialize { args: Materialize }
+}
+
+/// Reads a call as serde would: each member in document order, then the ones that are missing.
+priv fn parse_call(params: val.Value) -> Call fails { val.Fail } {
+    let args = match params.get("arguments") { .Some(v) => v.to_owned(), .None => val.object([]) }
+    val.ensure(args.is_object() && !args.has("name"), "Invalid tool arguments")?
+    let name = match params.get("name") {
+        .Some(.Str(s)) => s.clone()
+        .Some(other) => fail world.wrong_type(other, "variant identifier")
+        .None => fail world.wrong_type(val.Value.Null, "variant identifier")
+    }
+    match name {
+        "guide" => { no_members(args)?; .Guide }
+        "read" => { no_members(args)?; .Read }
+        "script" => parse_script(args)?
+        "run" => .Run { plan: only(args, "plan")? }
+        "inspect" => .Inspect { frame: parse_frame(args)? }
+        "preview" => .Preview { frame: parse_frame(args)? }
+        "query" => .Query { filter: parse_filter(args)? }
+        "diff" => .Diff { key: parse_key(args, .Some("previous"))? }
+        "snapshot" => .Snapshot { key: parse_key(args, .None)? }
+        "restore" => .Restore { key: parse_key(args, .None)? }
+        "compose" => parse_compose(args)?
+        "materialize" => .Materialize { args: parse_materialize(args)? }
+        _ => fail world.unknown_variant(name, NAMES)
+    }
+}
+
+priv fn no_members(args: val.Value) fails { val.Fail } {
+    if world.member_count(args, "")? > 0 { let _ = world.member_key(args, 0, [])? }
+}
+
+priv fn member_of(v: val.Value, name: str) -> val.Value { match v.get(name) { .Some(x) => x.to_owned(), .None => .Null } }
+
+priv fn only(args: val.Value, name: str) -> val.Value fails { val.Fail } {
+    for i in 0..world.member_count(args, "")? { let _ = world.member_key(args, i, [name.clone()])? }
+    match args.get(name) { .Some(v) => v.to_owned(), .None => fail val.Fail { message: "missing field `$name`" } }
+}
+
+priv fn parse_key(args: val.Value, fallback: Option<str>) -> str fails { val.Fail } {
+    if fallback is .Some(key) && world.member_count(args, "")? == 0 { return key.clone() }
+    world.str_from(only(args, "key")?)?
+}
+
+priv fn parse_script(args: val.Value) -> Call fails { val.Fail } {
+    let names = ["code", "dry_run"]
+    let (code, dry_run): (str, bool) = ("", false)
+    for i in 0..world.member_count(args, "")? {
+        match world.member_key(args, i, names)? {
+            "code" => code = world.str_from(world.member(args, i))?
+            _ => dry_run = world.bool_from(world.member(args, i))?
+        }
+    }
+    world.require(args, "", names, ["code"], ["dry_run"])?
+    .Script { code, dry_run }
+}
+
+priv fn parse_filter(args: val.Value) -> val.Value fails { val.Fail } {
+    if world.member_count(args, "")? == 0 { return val.object([]) }
+    map_from(only(args, "filter")?)?
+}
+
+priv fn map_from(v: val.Value) -> val.Value fails { val.Fail } {
+    if !v.is_object() { fail world.wrong_type(v, "a map") }
+    v.clone()
+}
+
+priv fn u32_from(v: val.Value) -> u32 fails { val.Fail } { world.count_from(v, "u32", 4_294_967_295)?.to_u32() }
+
+priv fn parse_frame(args: val.Value) -> Frame fails { val.Fail } {
+    let f = Frame {}
+    for i in 0..world.member_count(args, "")? {
+        match world.member_key(args, i, ["width", "height"])? {
+            "width" => f.width = u32_from(world.member(args, i))?
+            _ => f.height = u32_from(world.member(args, i))?
+        }
+    }
+    f
+}
+
+priv fn parse_compose(args: val.Value) -> Call fails { val.Fail } {
+    let names = ["recipe", "html"]
+    let html = false
+    for i in 0..world.member_count(args, "")? {
+        if world.member_key(args, i, names)? == "html" { html = world.bool_from(world.member(args, i))? }
+    }
+    world.require(args, "", names, ["recipe"], ["html"])?
+    .Compose { recipe: member_of(args, "recipe"), html }
+}
+
+priv fn parse_materialize(args: val.Value) -> Materialize fails { val.Fail } {
+    let names = ["program", "inputs", "time", "preview", "width", "height"]
+    let m = Materialize { program: .Null }
+    for i in 0..world.member_count(args, "")? {
+        let item = world.member(args, i)
+        match world.member_key(args, i, names)? {
+            "program" => m.program = map_from(item)?
+            "inputs" => m.inputs = parse_inputs(item)?
+            "time" => m.time = world.f64_from(item)?
+            "preview" => m.preview = world.bool_from(item)?
+            "width" => m.frame.width = u32_from(item)?
+            _ => m.frame.height = u32_from(item)?
+        }
+    }
+    world.require(args, "", names, ["program"], [])?
+    m
+}
+
+priv fn parse_inputs(v: val.Value) -> Vec<(str, f64)> fails { val.Fail } {
+    let out: Vec<(str, f64)> = []
+    match v {
+        .Object(f) => for i in 0..f.len() { out.push((f.keys[i].clone(), world.f64_from(f.items[i])?)) }
+        _ => fail world.wrong_type(v, "a map")
+    }
+    out
+}
+
+priv fn invoke(s: store.Store, session: str, call: Call, id: val.Value) -> val.Value needs { std.sys.Fs, std.sys.Clock, real.Libm } fails { val.Fail } {
+    match call {
+        .Script { code, dry_run } => text(api.apply(s, session, code, dry_run)?)
+        .Read => text(api.describe_world(s.load(session)?))
+        .Inspect { frame } => {
+            frame.check()?
+            let w = s.load(session)?
+            analysis_result(analysis.inspect(w, scene.build(w, frame.width, frame.height), frame.width, frame.height))?
+        }
+        .Query { filter } => analysis_result(analysis.query(s.load(session)?, filter)?)?
+        .Diff { key } => {
+            let (before, current) = s.comparison(session, key)?
+            analysis_result(analysis.diff(before, current))?
+        }
+        .Snapshot { key } => {
+            s.snapshot(session, key)?
+            text(val.object([("snapshot", val.str(key))]))
+        }
+        .Restore { key } => {
+            let w = s.restore(session, key)?
+            text(val.object([("restored", val.str(key)), ("revision", .Uint(w.revision))]))
+        }
+        _ => {
+            let _ = id
+            fail val.Fail { message: "not available yet" }
+        }
+    }
+}
+
+pub fn Frame.check(f: Frame) fails { val.Fail } {
+    let ok = f.width >= 1 && f.width <= MAX_SIDE && f.height >= 1 && f.height <= MAX_SIDE
+    val.ensure(ok, "Frame dimensions must be between 1 and $MAX_SIDE")?
+}
+
+priv fn text(v: val.Value) -> val.Value { val.object([("content", val.Value.List([text_part(v.encode())]))]) }
+
+priv fn text_part(s: str) -> val.Value { val.object([("type", val.str("text")), ("text", val.str(s))]) }
+
+priv fn refused(message: str) -> val.Value {
+    val.object([("isError", .Bool(true)), ("content", val.Value.List([text_part(message)]))])
+}
+
+priv fn analysis_result(v: val.Value) -> val.Value fails { val.Fail } {
+    let body = v.encode()
+    val.ensure(body.len() <= MAX_LINE, "Analysis result exceeds 1 MiB; query a smaller subset of entities")?
+    val.object([("content", val.Value.List([text_part(body)]))])
+}

@@ -29,6 +29,11 @@ priv fn dispatch(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value 
         "measure" => instruments.measure(w, id_of(a[0])?, id_of(a[1])?)?
         "query" => analysis.query(w, a[0])?
         "path" => traversal.query(w, a[0].clone())?
+        "chart" => charts.chart(mut w, id_of(a[0])?, a[1])?
+        "nearby" => spatial.query(w, a[0].clone())?
+        "terrain" => terrain.apply(mut w, a[0])?
+        "volume" => volume.apply(mut w, a[0])?
+        "project" => projection.apply(mut w, a[0])?
         "patch" => patch(mut w, a)?
         "remove" => remove(mut w, id_of(a[0])?)
         "entities" => w.entities.to_value()
