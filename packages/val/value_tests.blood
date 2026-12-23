@@ -54,3 +54,16 @@ test "deep nesting is refused rather than overflowing" {
     let said = try { let _ = parse(deep)?; "accepted" } catch { Fail { message } => message }
     assert said == "recursion limit exceeded at line 1 column 128"
 }
+
+test "a repeated key is refused where a reader would lose it" {
+    let bad: Vec<(str, str)> = [
+        ("{\"a\":1,\"a\":2}", "duplicate JSON key at line 1 column 10"),
+        ("{\"a\":1,\"\\u0061\" :2}", "duplicate JSON key at line 1 column 16"),
+        ("{\"a\":{\"b\":1,\"b\"},\"a\":2}", "duplicate JSON key at line 1 column 16"),
+    ]
+    for b in bad {
+        let said = try { let _ = parse_unique(b.0)?; "accepted" } catch { Fail { message } => message }
+        assert said == b.1
+        assert (try parse(b.0)).ok().is_some() || b.0.contains("\"b\"}")
+    }
+}
