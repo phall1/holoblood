@@ -1,0 +1,272 @@
+/// Nearest and radius search on the sphere.
+namespace spatial
+
+pub const GUIDE: str = r#"Spherical search: {"lon":-73,"lat":40,"radius_km":50,"limit":10,"at":42}
+Degrees in [-180,180] and [-90,90]. Default: nearest one, or all within an
+inclusive radius. Positive limit caps hits in distance then ID order.
+Batch: {"at":42,"queries":[{"lon":0,"lat":0},{"lon":90,"lat":0,"limit":3}]}
+shares one index and returns results in request order (up to 1024 queries).
+Single and batch responses are limited to 1 MiB of compact JSON. at defaults to world.time.
+Includes hidden entities; excludes graph-only and missing observations. Uses feed GeoJSON
+Point coordinates (ignores height)
+or data.geo=true to normalize world XYZ (+Z at 0,0; +X east; +Y north).
+Tracks use position plus the last local sample at or before at, never a future
+sample. Static positions are timeless. Source, status, confidence and observed_at
+are current entity metadata, not historical sample evidence; null means unknown.
+Skipped counts distinguish unreferenced entities, invalid positions and missing
+samples. No hits means no indexed match. Mean Earth radius 6371.0088 km."#
+
+const EARTH_KM: f64 = 6371.0088
+const MAX_BYTES: u64 = 1_048_576
+const UNLIMITED: u64 = 18_446_744_073_709_551_615
+const SEARCH: [str; 4] = ["lon", "lat", "radius_km", "limit"]
+
+/// Bytes a response may still take. An object is charged with its child list empty, plus the commas
+/// that will separate the children; each child is charged as it arrives.
+struct Budget { left: u64 }
+
+priv fn Budget.charge(mut b: Budget, object: val.Value, children: u64) fails { val.Fail } {
+    let out = std.bytes.Bytes.new()
+    object.write(mut out)
+    let n = out.len() + (if children > 0 { children - 1 } else { 0 })
+    val.ensure(n <= b.left, "nearby response exceeds 1 MiB")?
+    b.left -= n
+}
+
+priv fn sign(x: f64) -> f64 { if x < 0.0 { -1.0 } else { 1.0 } }
+
+/// A unit vector. Cardinal axes coincide exactly with XYZ, even at zero radius.
+priv fn project(lon: f64, lat: f64) -> Option<real.Vec3> needs { real.Libm } {
+    if lon.abs() > 180.0 || lat.abs() > 90.0 { return .None }
+    if lat.abs() == 90.0 { return .Some(real.vec3(0.0, sign(lat), 0.0)) }
+    let (x, z): (f64, f64) = if lon.abs() == 180.0 { (0.0, -1.0) } else if lon.abs() == 90.0 { (sign(lon), 0.0) } else { real.sin_cos(real.radians(lon)) }
+    let (y, r) = real.sin_cos(real.radians(lat))
+    .Some(real.vec3(x * r, y, z * r))
+}
+
+/// An indexed position. `slot` finds its entity.
+struct Point { slot: u64, at: real.Vec3, evidence: str, sample_at: Option<f64> }
+
+priv fn geojson(coords: val.Value) -> Option<real.Vec3> needs { real.Libm } {
+    let .Some(c) = coords.as_list() else { return .None }
+    if c.len() < 2 || c.len() > 3 { return .None }
+    for x in c.view_of() { if !x.is_number() { return .None } }
+    project(c[0].as_f64() ?? 0.0, c[1].as_f64() ?? 0.0)
+}
+
+/// The last sample at or before `at`, never a future one.
+priv fn sample(data: val.Value, at: f64) -> [f64; 4] fails { val.Fail } {
+    let .Some(rows) = data.list_of("samples") else { fail val.Fail { message: "missing_sample" } }
+    let (low, high): (u64, u64) = (0, rows.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        let before = match rows[mid].at(0) { .Some(t) => (t.as_f64() ?? std.f64.INFINITY) <= at, .None => false }
+        if before { low = mid + 1 } else { high = mid }
+    }
+    val.ensure(low > 0, "missing_sample")?
+    let r = try { world.f64s_from(rows[low - 1], 4)? } catch { val.Fail { .. } => fail val.Fail { message: "invalid_position" } }
+    [r[0], r[1], r[2], r[3]]
+}
+
+/// Fails with the reason an entity is not indexed.
+priv fn locate(e: world.Entity, slot: u64, at: f64) -> Point needs { real.Libm } fails { val.Fail } {
+    val.ensure(!e.data.is_true("graph_only"), "graph_only")?
+    val.ensure(scene.available(e), "missing_observation")?
+    if e.kind == "node" && e.data.has("properties") {
+        if e.data.get("geometry") is .Some(g) {
+            if (g.str_of("type") ?? "") == "Point" {
+                let spot: Option<real.Vec3> = match g.get("coordinates") { .Some(c) => geojson(c), .None => .None }
+                return Point { slot, at: val.need(spot, "invalid_position")?, evidence: "geojson_point", sample_at: .None }
+            }
+        }
+    }
+    val.ensure(e.data.is_true("geo"), "not_georeferenced")?
+    let (p, seen, evidence): (real.Vec3, Option<f64>, str) = (real.widen(e.position), .None, "position")
+    if e.kind == "track" {
+        let s = sample(e.data, at)?
+        p = p.add(real.vec3(s[1], s[2], s[3]))
+        seen = .Some(s[0])
+        evidence = "track_sample"
+    }
+    Point { slot, at: val.need(p.try_normalize(), "invalid_position")?, evidence, sample_at: seen }
+}
+
+priv fn one_of(names: [str], want: str) -> bool {
+    for n in names { if n == want { return true } }
+    false
+}
+
+priv fn text_or_null(s: str, absent: bool) -> val.Value { if absent { .Null } else { val.str(s) } }
+
+/// Scripts can search staged edits before validation, so every borrowed string is bounded first.
+priv fn hit(p: Point, id: str, e: world.Entity, km: f64) -> val.Value needs { real.Libm } fails { val.Fail } {
+    val.ensure(id.len() <= 96, "invalid nearby id length")?
+    val.ensure(e.source.len() <= 2048, "nearby source too long")?
+    val.ensure(e.label.len() <= 128 || e.label.char_count() <= 128, "nearby label too long")?
+    val.ensure(one_of(world.KINDS, e.kind), "invalid nearby kind")?
+    val.ensure(one_of(world.STATUSES, e.status), "invalid nearby status")?
+    let a = p.at
+    val.object([
+        ("id", val.str(id)), ("label", val.str(e.label)), ("kind", val.str(e.kind)), ("distance_km", val.num(km)),
+        ("lon", val.num(real.degrees(real.atan2(a.x, a.z)))), ("lat", val.num(real.degrees(real.atan2(a.y, real.hypot(a.x, a.z))))),
+        ("source", text_or_null(e.source, world.blank(e.source))), ("status", text_or_null(e.status, e.status.is_empty())),
+        ("confidence", match e.confidence { .Some(c) => val.wide(c), .None => .Null }), ("observed_at", val.opt_num(e.observed_at)),
+        ("evidence", val.object([("position", val.str(p.evidence)), ("sample_at", val.opt_num(p.sample_at)), ("provenance", val.str("entity"))])),
+    ])
+}
+
+/// A balanced k-d tree in place: each range's middle point is its root.
+priv fn arrange(points: Vec<Point>, mut order: Vec<u64>, low: u64, high: u64, axis: u64) {
+    if high - low < 2 { return }
+    let mid = low + (high - low) / 2
+    select(points, mut order, low, high, mid, axis)
+    arrange(points, mut order, low, mid, (axis + 1) % 3)
+    arrange(points, mut order, mid + 1, high, (axis + 1) % 3)
+}
+
+/// Moves the point that sorting would put at `want` there, with none greater before it.
+priv fn select(points: Vec<Point>, mut order: Vec<u64>, from: u64, to: u64, want: u64, axis: u64) {
+    let (low, high) = (from, to - 1)
+    while low < high {
+        let pivot = points[order[low + (high - low) / 2]].at.axis(axis)
+        // Signed, because `j` may step below the first slot.
+        let (i, j) = (low.to_i64(), high.to_i64())
+        while i <= j {
+            while points[order[i.to_u64()]].at.axis(axis) < pivot { i += 1 }
+            while points[order[j.to_u64()]].at.axis(axis) > pivot { j -= 1 }
+            if i <= j {
+                order.swap(i.to_u64(), j.to_u64())
+                i += 1
+                j -= 1
+            }
+        }
+        if want.to_i64() <= j { high = j.to_u64() } else if want.to_i64() >= i { low = i.to_u64() } else { return }
+    }
+}
+
+@derive(Copy)
+struct Near { km: f64, point: u64 }
+
+/// The best hits so far, nearest first and then by ID. Slots follow ID order.
+struct Nearest { center: real.Vec3, cutoff: f64, limit: u64, hits: std.BTreeMap<(u64, u64), Near> }
+
+priv fn Nearest.offer(mut n: Nearest, points: Vec<Point>, at: u64) needs { real.Libm } {
+    let p = points[at].at
+    let km = 2.0 * EARTH_KM * real.atan2(n.center.sub(p).length(), n.center.add(p).length())
+    if !(km <= n.cutoff) { return }
+    // Nonnegative finite distances order the same as their bits.
+    n.hits.insert((km.to_bits(), points[at].slot), Near { km, point: at })
+    if n.hits.len() > n.limit { let _ = n.hits.pop_last() }
+    if n.hits.len() == n.limit { if n.hits.last_key_value_cloned() is .Some(last) { n.cutoff = last.1.km } }
+}
+
+/// Immutable snapshot for repeated searches at one world time.
+pub struct Index { at: f64, points: Vec<Point>, order: Vec<u64>, skipped: std.BTreeMap<str, u64> }
+
+pub fn index(w: world.World, at: f64) -> Index needs { real.Libm } fails { val.Fail } {
+    val.ensure(at.is_finite(), "invalid at")?
+    let points: Vec<Point> = []
+    let skipped: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for slot in 0..w.entities.len() {
+        try { points.push(locate(w.entities.items[slot], slot, at)?) } catch {
+            val.Fail { message } => {
+                let n = skipped.get_cloned(message) ?? 0
+                skipped.insert(message, n + 1)
+            }
+        }
+    }
+    let order: Vec<u64> = [i for i in 0..points.len()]
+    arrange(points, mut order, 0, points.len(), 0)
+    Index { at, points: move points, order: move order, skipped: move skipped }
+}
+
+priv fn Index.visit(x: Index, mut n: Nearest, low: u64, high: u64, axis: u64) needs { real.Libm } {
+    if low >= high { return }
+    let mid = low + (high - low) / 2
+    let delta = n.center.axis(axis) - x.points[x.order[mid]].at.axis(axis)
+    let next = (axis + 1) % 3
+    if delta < 0.0 { x.visit(mut n, low, mid, next) } else { x.visit(mut n, mid + 1, high, next) }
+    // Axis separation bounds the chord from below. Only this test allows for rounding; the final
+    // inclusive one uses the arc itself.
+    if delta.abs() > n.cutoff / EARTH_KM + 8.0 * 2.220446049250313e-16 { return }
+    n.offer(x.points, x.order[mid])
+    if delta < 0.0 { x.visit(mut n, mid + 1, high, next) } else { x.visit(mut n, low, mid, next) }
+}
+
+struct Search { lon: f64 = 0.0, lat: f64 = 0.0, radius_km: Option<f64> = .None, limit: Option<u64> = .None }
+
+priv fn read_search(v: val.Value) -> Search fails { val.Fail } {
+    let .Some(f) = v.as_object() else { fail val.Fail { message: "expected search object" } }
+    for item in f.items { val.ensure(!item.is_null(), "omit unused fields")? }
+    let q = Search {}
+    for i in 0..f.len() {
+        let key = world.member_key(v, i, SEARCH)?
+        let item = world.member(v, i)
+        if key == "lon" { q.lon = world.f64_from(item)? }
+        else if key == "lat" { q.lat = world.f64_from(item)? }
+        else if key == "radius_km" { q.radius_km = world.opt_f64_from(item)? }
+        else { q.limit = world.opt_count_from(item)? }
+    }
+    world.require(v, "Search", SEARCH, ["lon", "lat"], [])?
+    q
+}
+
+priv fn Index.skips(x: Index) -> val.Value {
+    let f = val.Fields {}
+    for entry in x.skipped.entries_cloned() { f.push(entry.0, .Uint(entry.1)) }
+    .Object(move f)
+}
+
+pub fn Index.search(x: Index, w: world.World, request: val.Value) -> val.Value needs { real.Libm } fails { val.Fail } {
+    let budget = Budget { left: MAX_BYTES }
+    search_within(x, w, request, mut budget)?
+}
+
+priv fn search_within(x: Index, w: world.World, request: val.Value, mut budget: Budget) -> val.Value needs { real.Libm } fails { val.Fail } {
+    let q = read_search(request)?
+    let center = val.need(project(q.lon, q.lat), "invalid longitude or latitude")?
+    let cutoff = q.radius_km ?? std.f64.INFINITY
+    val.ensure(cutoff >= 0.0, "radius_km must be nonnegative")?
+    let limit = q.limit ?? (if q.radius_km.is_some() { UNLIMITED } else { 1 })
+    val.ensure(limit > 0, "limit must be positive")?
+    let nearest = Nearest { center, cutoff, limit, hits: std.BTreeMap.new() }
+    x.visit(mut nearest, 0, x.order.len(), 0)
+    let out = val.object([
+        ("at", val.num(x.at)), ("indexed", .Uint(x.points.len())), ("skipped", x.skips()), ("count", .Uint(nearest.hits.len())), ("hits", val.list()),
+    ])
+    budget.charge(out, nearest.hits.len())?
+    let hits: Vec<val.Value> = []
+    while nearest.hits.pop_first() is .Some(entry) {
+        let p = x.points[entry.1.point]
+        let h = hit(p, w.entities.ids[p.slot], w.entities.items[p.slot], entry.1.km)?
+        budget.charge(h, 0)?
+        hits.push(move h)
+    }
+    out.set("hits", .List(move hits))
+    out
+}
+
+/// One search, or a batch over one shared index. `at` defaults to the world's time.
+pub fn query(w: world.World, move request: val.Value) -> val.Value needs { real.Libm } fails { val.Fail } {
+    val.ensure(request.is_object(), "expected spatial query object")?
+    let at = match request.remove("at") { .Some(t) => val.need(t.as_f64(), "expected numeric at")?, .None => w.time }
+    let x = index(w, at)?
+    let batch = request.remove("queries")
+    if batch is .Some(rows) { return x.batch(w, request, rows)? }
+    x.search(w, request)?
+}
+
+priv fn Index.batch(x: Index, w: world.World, rest: val.Value, rows: val.Value) -> val.Value needs { real.Libm } fails { val.Fail } {
+    val.ensure(rest == val.object([]), "batch accepts only at and queries")?
+    let .Some(queries) = rows.as_list() else { fail val.Fail { message: "expected queries array" } }
+    val.ensure(queries.len() >= 1 && queries.len() <= 1024, "expected 1 to 1024 queries")?
+    let out = val.object([("at", val.num(x.at)), ("results", val.list())])
+    let budget = Budget { left: MAX_BYTES }
+    budget.charge(out, queries.len())?
+    let results: Vec<val.Value> = []
+    for i in 0..queries.len() {
+        results.push(try { search_within(x, w, queries[i], mut budget)? } catch { val.Fail { message } => fail val.Fail { message: "query $i: $message" } })
+    }
+    out.set("results", .List(move results))
+    out
+}
