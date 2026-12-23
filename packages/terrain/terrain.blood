@@ -12,7 +12,7 @@ datum (no datum conversion). Null removes every touching cell. Radius =
 1 + exaggeration * height / 6371000; exaggeration optional (0,100], default 1.
 Source, datum and status (observed/inferred/simulated/predicted) required.
 Optional attribution string. Reimport replaces only terrain with the same id.
-See terrain/README.md for Terrarium conversion and attribution."#
+See terrain/README.md for an example and its attribution."#
 
 const EARTH_M: f64 = 6_371_000.0
 const TILE: [str; 9] = ["id", "source", "datum", "status", "attribution", "lon", "lat", "heights_m", "exaggeration"]

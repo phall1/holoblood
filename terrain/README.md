@@ -14,29 +14,10 @@ The result is one 128-triangle mesh. The import leaves the camera alone;
 this patch spans only 0.35° of longitude. `data.terrain` retains the sample
 grid, provenance and display scale. Importing the same terrain ID replaces it.
 
-## Fetch another tile
+## Other places
 
-The optional Python adapter uses `uv` with pinned Pillow. Only this step needs
-network access; the native operation reads JSON and never fetches URLs.
-
-```sh
-uv run --script terrain/terrarium.py 10 165 360 --cells 8 > fetched.json
-cmp terrain/rainier.json fetched.json
-uv run --no-project --with pillow==12.2.0 python -B terrain/test_terrarium.py
-```
-
-Arguments are zoom (0–15), column, row in XYZ order from the northwest.
-`--cells` is 4, 8, 16, 32 (default), 64 or 128 per axis. The public bucket
-can change; keep the JSON for exact replay. A fetch reads up to four PNGs,
-including neighbors for shared edges. The adapter decodes Terrarium metres
-as `256*R + G + B/256 - 32768`. Transparent pixels and the out-of-range
-black code become null. Download errors abort the request.
-
-Vertices sit at exact tile boundaries and subdivisions in Web Mercator,
-converted to geographic degrees by inverse projection. Nearest pixel-center
-ties go southeast, wrapping at the dateline and clamping at the southern
-limit. Use the same zoom, cell count, source vintage and exaggeration on
-adjacent tiles. There is no stitching across levels of detail.
+Any elevation grid works once it is in the shape below. For Terrarium PNG tiles, metres are
+`256*R + G + B/256 - 32768`. `holo` never fetches anything itself.
 
 ## Native input and limits
 

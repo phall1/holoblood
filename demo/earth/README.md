@@ -19,7 +19,4 @@ played at 60×. Each track embeds its CelesTrak GP record in `data.elements`;
 use approximate Earth rotation and a spherical globe. For visualization only.
 
 Both scripts retain the request URL in `source` and the download time in
-`data.retrieved_at`. Numeric times are Unix seconds. Refresh with
-`uv run demo/earth/refresh.py` (public endpoints, pinned Python sgp4).
-Run `uv run --offline demo/earth/refresh.py --check` with the dependency
-cached to regenerate in memory and compare with the checked-in scripts.
+`data.retrieved_at`. Numeric times are Unix seconds.
