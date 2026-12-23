@@ -95,6 +95,18 @@ pub fn write_synced(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys
     std.sys.Fs.sync(fd, .Stable)?
 }
 
+/// Creates a file a command exports, with the usual permissions, and never replaces one. Leaves
+/// nothing behind when it fails.
+pub fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { val.Fail } {
+    let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 438)? } catch { e => fail io_fail(e) }
+    let wrote = try { std.sys.Fs.write_all(fd, bytes)?; std.sys.Fs.sync(fd, .Stable)? }
+    std.sys.Fs.close_quiet(move fd)
+    if wrote is .Err(e) {
+        let _ = try std.sys.Fs.remove(path)
+        fail io_fail(e)
+    }
+}
+
 priv fn read_file(path: str, context: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { val.Fail } {
     let raw = std.bytes.Bytes.new()
     try { std.sys.Fs.read_into(path, mut raw)? } catch { e => fail io_fail(e).within(context) }
