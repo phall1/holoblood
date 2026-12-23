@@ -1,0 +1,9 @@
+/// `charts`: sparklines, histograms and vector fields.
+Package {
+    name: "charts"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}
