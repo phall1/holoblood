@@ -1,0 +1,249 @@
+/// The atlas, graph and field layouts of a session, and the graph pane linked beside the atlas.
+namespace room
+
+const MERIDIAN: str = "Meridian / synthetic relay exercise"
+
+priv fn is_meridian(w: world.World) -> bool {
+    match w.entities.get("route.nbo.dxb") { .Some(route) => route.source == MERIDIAN, .None => false }
+}
+
+/// The scripts change entities as well as the camera, so always start from the latest saved
+/// revision, never from another temporary projection.
+priv fn snapshot(w: world.World) -> Option<world.World> { if is_meridian(w) { .Some(w.clone()) } else { .None } }
+
+priv fn project(base: world.World, mode: str) -> world.World needs { real.Libm, std.sys.Clock } fails { val.Fail } {
+    if base.view == mode || (mode == "atlas" && base.view.is_empty()) { return base.clone() }
+    let next = if mode == "graph" {
+        script.execute(base, GRAPH_JS)?.0
+    } else if mode == "field" {
+        script.execute(base, FIELD_JS)?.0
+    } else {
+        script.execute(world.World {}, ROOM_JS)?.0
+    }
+    next.revision = base.revision
+    next.style = base.style
+    if mode == "atlas" { restore_atlas(base, mut next) }
+    next.validate()?
+    next.time = base.time
+    next.speed = base.speed
+    next
+}
+
+/// For a session saved in another projection, the room script is only a presentation template.
+/// Edits to route data, tracks and cities stay.
+priv fn restore_atlas(base: world.World, mut atlas: world.World) {
+    atlas.density = base.density.clone()
+    let template = std.mem.replace(mut atlas.entities, base.entities.clone())
+    for i in 0..base.entities.len() {
+        let id = base.entities.ids[i]
+        match template.get(id) {
+            .Some(style) => restore_entity(mut atlas.entities.items[i], id, style)
+            .None => if id.starts_with("meridian.field.") { atlas.entities.items[i].hidden = true }
+        }
+    }
+    atlas.selected = known(atlas, std.mem.replace(mut atlas.selected, .None))
+}
+
+priv fn restore_entity(mut e: world.Entity, id: str, style: world.Entity) {
+    e.hidden = style.hidden
+    if !id.starts_with("city.") || !e.data.has("location_source") { return }
+    e.color = style.color.clone()
+    e.size = style.size
+    e.links = []
+    e.label = style.label.clone()
+    if e.data.str_of("location_source") is .Some(source) {
+        e.source = source.to_owned()
+        e.status = style.status.clone()
+    }
+}
+
+pub fn geographic(e: world.Entity) -> bool {
+    if e.data.is_true("geo") { return true }
+    if e.data.get("geometry") is .Some(g) { if (g.str_of("type") ?? "") == "Point" { return true } }
+    e.data.f64_of("longitude").is_some() && e.data.f64_of("latitude").is_some()
+}
+
+priv fn center_earth(mut c: world.Camera, p: math.Vec3) needs { real.Libm } {
+    c.target = [0.0, 0.0, 0.0]
+    c.yaw = real.atan2_32(p.x, p.z)
+    c.pitch = real.atan2_32(p.y, real.hypot32(p.x, p.z))
+}
+
+/// Where the selection is on Earth, when it is a visible geographic entity.
+priv fn Room.selected_place(r: Room) -> Option<math.Vec3> {
+    if !on_earth(r.world) { return .None }
+    let .Some(id) = r.world.selected else { return .None }
+    let .Some(e) = r.world.entities.get(id) else { return .None }
+    if e.hidden || !geographic(e) { return .None }
+    observed(r.world, e)
+}
+
+/// Brings a selected place on the far side of the Earth into sight. Visible points and other
+/// entities keep the user's orbit.
+pub fn Room.reveal_selection(mut r: Room) needs { real.Libm } {
+    let .Some(point) = r.selected_place() else { return }
+    if r.world.camera.target == [0.0f32, 0.0, 0.0] && behind_earth(r.world.camera, point) { center_earth(mut r.world.camera, point) }
+}
+
+pub fn Room.toggle_linked(mut r: Room) needs { real.Libm, std.sys.Clock } {
+    if r.linked { r.unlink() } else { r.view_error = !r.try_link() }
+}
+
+pub fn Room.unlink(mut r: Room) {
+    r.transition = .None
+    r.linked = false
+    r.graph = world.World {}
+    r.graph_projection = .None
+    r.graph_active = false
+    r.orbit = .None
+}
+
+pub fn Room.try_link(mut r: Room) -> bool needs { real.Libm, std.sys.Clock } { try { r.link()?; true } catch { val.Fail { .. } => false } }
+
+/// Lays out the graph pane once per revision. Each frame then copies only the time, the speed and
+/// the selection from the atlas.
+pub fn Room.link(mut r: Room) needs { real.Libm, std.sys.Clock } fails { val.Fail } {
+    r.transition = .None
+    let graph = match r.meridian {
+        .Some(base) => project(base, "graph")?
+        .None => plain_graph(r.world)
+    }
+    if !on_earth(r.world) { if r.meridian is .Some(base) { r.show_atlas(project(base, "atlas")?) } }
+    r.world.view = "atlas"
+    constrain_camera(mut r.world)
+    r.samples = sample_span(r.world)
+    r.clock = Basis.timeline(r.world)
+    r.orbit = .None
+    r.graph_home = graph_camera(graph)
+    graph.camera = r.graph_home
+    r.graph = graph
+    r.linked = true
+}
+
+priv fn plain_graph(w: world.World) -> world.World {
+    let g = w.clone()
+    g.view = "graph"
+    g.density = .None
+    g
+}
+
+priv fn Room.show_atlas(mut r: Room, move atlas: world.World) {
+    let next = atlas
+    next.time = r.world.time
+    next.speed = r.world.speed
+    next.selected = known(next, std.mem.replace(mut r.world.selected, .None))
+    r.home = next.camera
+    r.kinds = kinds(next)
+    r.world = next
+}
+
+/// Copies what both panes share from the atlas to the graph.
+pub fn Room.share_clock(mut r: Room) {
+    if !r.linked { return }
+    r.graph.time = r.world.time
+    r.graph.speed = r.world.speed
+    if r.graph.selected != r.world.selected { r.graph.selected = r.world.selected.clone() }
+}
+
+pub fn Room.switch_view(mut r: Room, mode: str) needs { real.Libm, std.sys.Clock } {
+    r.transition = .None
+    if r.linked {
+        r.leave_linked(mode)
+        return
+    }
+    if r.world.view == mode { return }
+    let .Some(base) = r.meridian else {
+        r.cell = .None
+        r.world.view = mode.clone()
+        constrain_camera(mut r.world)
+        return
+    }
+    match move (try project(base, mode)).ok() {
+        .Some(next) => r.show_projection(move next)
+        .None => { r.view_error = true }
+    }
+}
+
+priv fn Room.show_projection(mut r: Room, move projected: world.World) {
+    let next = projected
+    r.view_error = false
+    next.time = r.world.time
+    next.speed = r.world.speed
+    r.samples = sample_span(next)
+    r.clock = Basis.timeline(next)
+    r.kinds = kinds(next)
+    r.home = next.camera
+    r.orbit = .None
+    r.cell = .None
+    constrain_camera(mut next)
+    r.page = 0
+    r.world = next
+    r.check_filter()
+}
+
+/// Keeps the selection, and the graph pane's camera when the graph takes the whole stage.
+priv fn Room.leave_linked(mut r: Room, mode: str) needs { real.Libm, std.sys.Clock } {
+    let selection = r.world.selected.clone()
+    let camera = r.graph.camera
+    r.unlink()
+    r.switch_view(mode)
+    if mode == "graph" && !r.view_error {
+        r.world.camera = camera
+        r.home = r.graph_home
+    }
+    r.world.selected = known(r.world, move selection)
+    r.check_filter()
+}
+
+/// Lays an incoming revision out in the mode this window shows.
+pub fn Room.refresh_view(mut r: Room, mut next: world.World) needs { real.Libm, std.sys.Clock } {
+    if r.meridian.is_none() {
+        next.view = r.world.view.clone()
+        return
+    }
+    if next.view == r.world.view { return }
+    match move (try project(next, r.world.view)).ok() {
+        .Some(shown) => { next = shown }
+        .None => { r.view_error = true }
+    }
+}
+
+pub fn graph_position(e: world.Entity) -> Option<math.Vec3> {
+    let .Some(p) = e.data.list_of("graph_position") else { return .None }
+    if p.len() != 3 { return .None }
+    let .Some(x) = p[0].as_f64() else { return .None }
+    let .Some(y) = p[1].as_f64() else { return .None }
+    let .Some(z) = p[2].as_f64() else { return .None }
+    .Some(math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()))
+}
+
+/// Fits authored graph coordinates into the narrow pane, whatever the geographic yaw and zoom. A
+/// world without them keeps its session camera.
+priv fn graph_camera(w: world.World) -> world.Camera {
+    let low = math.Vec3.splat(std.f32.INFINITY)
+    let high = low.neg()
+    for e in w.entities.items {
+        if e.hidden { continue }
+        let .Some(p) = graph_position(e) else { continue }
+        low = low.min(p)
+        high = high.max(p)
+    }
+    if low == high || !low.is_finite() { return w.camera }
+    let span = high.sub(low)
+    let mid = low.add(high).scale(0.5)
+    world.Camera { yaw: 0.0, pitch: 0.0, distance: span.x.max(span.y) * 1.42 + span.z * 0.5 + 0.01, target: [mid.x, mid.y, mid.z] }
+}
+
+/// The time range all visible tracks cover together.
+priv fn sample_span(w: world.World) -> Option<Span> {
+    let span: Option<Span> = .None
+    for e in w.entities.items {
+        if e.kind != "track" || e.hidden { continue }
+        let .Some(rows) = e.data.list_of("samples") else { continue }
+        if rows.is_empty() { continue }
+        let .Some(start) = row_time(rows[0]) else { continue }
+        let .Some(end) = row_time(rows[rows.len() - 1]) else { continue }
+        span = match span { .Some(s) => .Some(Span { start: s.start.min(start), end: s.end.max(end) }), .None => .Some(Span { start, end }) }
+    }
+    match span { .Some(s) => if s.start < s.end { .Some(s) } else { .None }, .None => .None }
+}

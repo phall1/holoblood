@@ -1,0 +1,87 @@
+/// The player, from `src/player.rs`.
+namespace room
+
+const SOURCE: str = "{\"version\":1,\"size\":4,\"nodes\":{\"u\":{\"op\":\"u\"},\"t\":{\"op\":\"time\"},\"s\":{\"op\":\"state\",\"name\":\"count\",\"value\":1},\"n\":{\"op\":\"add\",\"args\":[\"s\",\"t\"]}},\"outputs\":{\"x\":\"u\",\"y\":\"s\",\"z\":\"t\"},\"next\":{\"count\":\"n\"}}"
+
+priv fn text_bytes(text: str) -> Vec<u8> { let out: Vec<u8> = []; std.buf.push_str(mut out.items, text); out }
+
+priv fn swap(text: str, from: str, to: str) -> str { std.text.replace(text, from, to) }
+
+priv fn player(source: str) -> Player needs { engine.Math } fails { val.Fail } { Player.new("live.holo", source, engine.Table {})? }
+
+priv fn count(p: Player) -> f64 { match p.engine.state.get("count") { .Some(x) => x.to_owned(), .None => -1.0 } }
+
+priv fn output(p: Player, name: str) -> Vec<f64> { match p.last.find(name) { .Some(i) => p.last.items[i].clone(), .None => [] } }
+
+test "an atomic save keeps the time and the feedback" {
+    provide { engine.Math.Host, real.Libm, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("holo-play")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "live.holo")
+        std.sys.Fs.write(path, text_bytes(SOURCE))?
+        let p = Player.new(path, read_program(path)?, engine.Table {})?
+        let _ = p.sample(2.0, 960, 720)?
+        let saved = std.path.join(dir.path(), "save")
+        std.sys.Fs.write(saved, text_bytes(swap(SOURCE, "value\":1", "value\":9")))?
+        std.sys.Fs.rename(saved, path)?
+        p.refresh(5.0, 960, 720)?
+        assert p.engine.revision == 2 && output(p, "z") == [5.0] && count(p) == 3.0
+        let _ = p.sample(5.0, 960, 720)?
+        assert output(p, "y") == [3.0] && count(p) == 8.0
+    }
+}
+
+test "bad edits never lose the live program" {
+    provide { engine.Math.Host, real.Libm } {
+        let p = player(SOURCE)?
+        let _ = p.sample(2.0, 960, 720)?
+        let last = p.last.clone()
+        let bad: Vec<str> = [
+            "{", swap(SOURCE, "\"z\"", "\"other\""), swap(SOURCE, "\"x\":\"u\"", "\"x\":\"s\""),
+            swap(swap(SOURCE, "\"add\"", "\"div\""), "count", "reset"),
+        ]
+        for source in bad {
+            assert (try p.reload(source, 0.0, 960, 720)).is_err()
+            assert p.engine.revision == 1 && count(p) == 3.0 && p.last == last
+        }
+        let _ = p.sample(4.0, 960, 720)?
+        assert count(p) == 7.0
+    }
+}
+
+test "a numeric failure recovers with the same inputs and state" {
+    provide { engine.Math.Host, real.Libm } {
+        let source = swap(SOURCE, "\"n\":{\"op\":\"add\",\"args\":[\"s\",\"t\"]}", "\"speed\":{\"op\":\"input\",\"name\":\"speed\"},\"n\":{\"op\":\"div\",\"args\":[\"speed\",\"t\"]}")
+        let p = Player.new("live.holo", swap(source, "\"div\"", "\"add\""), engine.Table { names: ["speed"], items: [6.0] })?
+        p.reload(source, 2.0, 960, 720)?
+        let _ = p.sample(2.0, 960, 720)?
+        assert (try p.sample(0.0, 960, 720)).is_err()
+        assert output(p, "z") == [2.0] && count(p) == 3.0
+        let _ = p.sample(3.0, 960, 720)?
+        assert output(p, "y") == [3.0] && count(p) == 2.0
+    }
+}
+
+test "a failed projection does not commit the next state" {
+    provide { engine.Math.Host, real.Libm } {
+        let source = swap(swap(swap(SOURCE, "\"add\"", "\"sub\""), "\"u\":{\"op\":\"u\"}", "\"u\":{\"op\":\"u\"},\"p\":{\"op\":\"mul\",\"args\":[\"u\",\"s\"]}"), "\"x\":\"u\"", "\"x\":\"p\"")
+        let p = player(source)?
+        let _ = p.sample(1.0, 960, 720)?
+        assert (try p.sample(2.0, 960, 720)).is_err()
+        assert count(p) == 0.0 && output(p, "y") == [1.0]
+    }
+}
+
+test "program reads are bounded, and textures fit the GPU" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("holo-play")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "big.holo")
+        let big: Vec<u8> = Vec.filled(PROGRAM_LIMIT + 1, 32)
+        std.sys.Fs.write(path, big)?
+        assert (try read_program(path)).is_err() && (try read_program(dir.path())).is_err()
+    }
+    assert resolution(800.0, 400.0, 512) == .Some((512, 256))
+    assert resolution(0.1, 23.7, 512) == .Some((1, 24))
+    assert resolution(10.0, 0.0, 512) == .None
+}

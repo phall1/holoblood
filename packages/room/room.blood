@@ -1,0 +1,323 @@
+/// What the viewer remembers and how each action changes it. Read-only: controls affect this window,
+/// never the session.
+namespace room
+
+const GLOBE_RADIUS: f32 = 1.0
+const MIN_ALTITUDE: f32 = 0.004
+const FARTHEST: f32 = 1e7
+
+/// The small remote control values of the last commit, for three-way updates. An entity change
+/// must never reset a local orbit, pause or inspection.
+struct Controls { camera: world.Camera, selected: Option<str>, mode: str, time: f64, speed: f64 }
+
+priv fn Controls.of(w: world.World) -> Controls {
+    Controls { camera: w.camera, selected: w.selected.clone(), mode: w.view.clone(), time: w.time, speed: w.speed }
+}
+
+@derive(Copy)
+struct Span { start: f64, end: f64 }
+
+pub struct Room {
+    name: str
+    world: world.World
+    remote: Controls
+    /// The saved revision of the Meridian demo, which the mode buttons lay out again.
+    meridian: Option<world.World> = .None
+    home: world.Camera
+    view_error: bool = false
+    samples: Option<Span> = .None
+    clock: Basis = .Seconds
+    stale: bool = false
+    now: f64 = 0.0
+    last_tick: Option<f64> = .None
+    transition: Option<Transition> = .None
+    reduced_motion: bool = false
+    /// The speed that play resumes.
+    resume: f64 = 1.0
+    /// The camera and the pointer when a drag began.
+    orbit: Option<Grab> = .None
+    cell: Option<world.Cell> = .None
+    labels: bool = true
+    chrome: bool = true
+    inspector: bool = true
+    search: str = ""
+    kinds: Vec<Kind> = []
+    matches: Matches = Matches {}
+    related: bool = false
+    page: u64 = 0
+    projection: Option<Projection> = .None
+    graph_projection: Option<Projection> = .None
+    /// Whether the graph pane shows beside the atlas. `graph` is that pane's world.
+    linked: bool = false
+    graph: world.World = world.World {}
+    graph_home: world.Camera = world.Camera {}
+    graph_active: bool = false
+}
+
+pub fn Room.new(name: str, move w: world.World) -> Room {
+    constrain_camera(mut w)
+    Room {
+        name: name.clone(), remote: Controls.of(w), meridian: snapshot(w), home: w.camera, samples: sample_span(w)
+        clock: Basis.timeline(w), kinds: kinds(w), world: move w
+    }
+}
+
+// Sessions
+
+/// Takes one read of the session. True when the window must redraw.
+pub fn Room.receive(mut r: Room, move update: Option<world.World>) -> bool needs { real.Libm, std.sys.Clock } {
+    let changed = r.stale != update.is_none()
+    r.stale = update.is_none()
+    match move update {
+        .Some(next) => {
+            if next.revision == r.world.revision { return changed }
+            r.merge(move next)
+            true
+        }
+        .None => changed
+    }
+}
+
+pub fn Room.merge(mut r: Room, move next: world.World) needs { real.Libm, std.sys.Clock } {
+    r.transition = .None
+    let linked = r.linked
+    let camera = r.graph.camera
+    let moved = camera != r.graph_home
+    r.linked = false
+    r.merge_world(move next)
+    if !linked { return }
+    if r.try_link() {
+        if moved { r.graph.camera = camera }
+    } else {
+        r.unlink()
+        r.view_error = true
+    }
+}
+
+priv fn Room.merge_world(mut r: Room, move incoming: world.World) needs { real.Libm, std.sys.Clock } {
+    let next = incoming
+    constrain_camera(mut next)
+    let old = std.mem.replace(mut r.remote, Controls.of(next))
+    let same_view = old.mode == r.remote.mode && r.meridian.is_some() == is_meridian(next)
+    r.meridian = snapshot(next)
+    r.view_error = false
+    if same_view { r.refresh_view(mut next) }
+    r.home = next.camera
+    r.samples = sample_span(next)
+    r.kinds = kinds(next)
+    if same_view && !r.view_error { r.keep_controls(old, mut next) } else { r.orbit = .None }
+    if old.time == r.remote.time { next.time = r.world.time }
+    r.clock = Basis.timeline(next)
+    if old.speed == r.remote.speed { next.speed = r.world.speed }
+    r.cell = r.kept_cell(next)
+    constrain_camera(mut next)
+    let changed = r.world.selected != next.selected
+    r.world = next
+    if changed { r.check_filter() }
+}
+
+priv fn Room.kept_cell(r: Room, next: world.World) -> Option<world.Cell> {
+    if next.selected.is_some() || r.world.view != next.view { return .None }
+    let .Some(cell) = r.cell else { return .None }
+    match next.density { .Some(d) => .Some(d.grid.cell(cell.lon, cell.lat)), .None => .None }
+}
+
+priv fn Room.keep_controls(mut r: Room, old: Controls, mut next: world.World) {
+    if old.camera == r.remote.camera {
+        next.camera = r.world.camera
+    } else {
+        next.camera = r.remote.camera
+        r.home = r.remote.camera
+        r.orbit = .None
+    }
+    let wanted = if old.selected == r.remote.selected { r.world.selected.clone() } else { r.remote.selected.clone() }
+    next.selected = known(next, move wanted)
+}
+
+/// `id`, when the world still has it.
+priv fn known(w: world.World, move id: Option<str>) -> Option<str> {
+    let keep = match id { .Some(x) => w.entities.has(x), .None => false }
+    if keep { id } else { .None }
+}
+
+// Time
+
+/// One tick of the window's clock, in seconds. True when something moved.
+pub fn Room.tick(mut r: Room, now: f64) -> bool {
+    let elapsed = now - (r.last_tick ?? now)
+    r.last_tick = .Some(now)
+    r.now = now
+    let playing = r.world.speed != 0.0
+    r.world.time += elapsed * r.world.speed
+    let moving = r.advance_focus(now)
+    playing || moving
+}
+
+/// Whether the next frame must come right away.
+pub fn Room.is_moving(r: Room) -> bool { r.world.speed != 0.0 || r.transition.is_some() }
+
+pub fn Room.toggle(mut r: Room) {
+    if r.world.speed == 0.0 {
+        r.world.speed = r.resume
+    } else {
+        r.resume = r.world.speed
+        r.world.speed = 0.0
+    }
+    r.last_tick = .None
+}
+
+pub fn Room.reverse(mut r: Room) {
+    r.world.speed = if r.world.speed == 0.0 { -r.resume.abs() } else { -r.world.speed }
+    r.last_tick = .None
+}
+
+/// Pauses and moves the clock to a fraction of the tracks' range.
+pub fn Room.scrub(mut r: Room, fraction: f64) {
+    r.transition = .None
+    let .Some(span) = r.samples else { return }
+    if r.world.speed != 0.0 { r.toggle() }
+    let f = fraction.clamp(0.0, 1.0)
+    r.world.time = span.start * (1.0 - f) + span.end * f
+}
+
+// Camera
+
+priv fn constrain_camera(mut w: world.World) {
+    if globe_camera(w) { w.camera.distance = w.camera.distance.max(GLOBE_RADIUS + MIN_ALTITUDE) }
+}
+
+priv fn zoom_distance(distance: f32, amount: f32, globe: bool) -> f32 needs { real.Libm } {
+    let (radius, minimum) = if globe { (GLOBE_RADIUS, MIN_ALTITUDE) } else { (0.0f32, 0.01f32) }
+    let altitude = (distance - radius).max(minimum)
+    radius + (altitude * real.exp32(amount)).clamp(minimum, FARTHEST - radius)
+}
+
+priv fn Room.uses_graph(r: Room) -> bool { r.graph_active && r.linked }
+
+priv fn Room.active_camera(r: Room) -> world.Camera { if r.uses_graph() { r.graph.camera } else { r.world.camera } }
+
+priv fn Room.set_active_camera(mut r: Room, c: world.Camera) {
+    if r.uses_graph() { r.graph.camera = c } else { r.world.camera = c }
+}
+
+priv fn Room.orbits_globe(r: Room) -> bool { !r.graph_active && globe_camera(r.world) }
+
+/// Positive moves away.
+pub fn Room.zoom(mut r: Room, amount: f32) needs { real.Libm } {
+    r.transition = .None
+    let c = r.active_camera()
+    c.distance = zoom_distance(c.distance, amount, r.orbits_globe())
+    r.set_active_camera(c)
+}
+
+pub fn Room.reset_camera(mut r: Room) {
+    r.transition = .None
+    if r.graph_active {
+        r.set_active_camera(r.graph_home)
+        return
+    }
+    r.world.camera = r.home
+    constrain_camera(mut r.world)
+}
+
+@derive(Copy, Eq)
+pub enum Phase { Down, Move, Up, Cancel }
+
+/// Where a press is on a pane of `w` by `h` points.
+@derive(Copy, Eq)
+pub struct Drag { phase: Phase, x: f32 = 0.0, y: f32 = 0.0, w: f32 = 1.0, h: f32 = 1.0 }
+
+@derive(Copy)
+struct Grab { yaw: f32, pitch: f32, x: f32, y: f32 }
+
+/// Orbits, or picks what is under a press that did not move.
+pub fn Room.drag(mut r: Room, d: Drag) needs { real.Libm } {
+    r.transition = .None
+    let c = r.active_camera()
+    if d.phase is .Down {
+        r.orbit = .Some(Grab { yaw: c.yaw, pitch: c.pitch, x: d.x, y: d.y })
+        return
+    }
+    let .Some(from) = r.orbit else { return }
+    let ended = d.phase is .Up | .Cancel
+    if ended { r.orbit = .None }
+    let (dx, dy) = (d.x - from.x, d.y - from.y)
+    if d.phase is .Cancel || real.hypot32(dx, dy) < 4.0 {
+        c.yaw = from.yaw
+        c.pitch = from.pitch
+        r.set_active_camera(c)
+        if d.phase is .Up { r.inspect(d.x, d.y) }
+        return
+    }
+    let rate = if r.orbits_globe() { surface_rate(c, d) } else { 0.008f32 }
+    c.yaw = from.yaw - dx * rate
+    c.pitch = (from.pitch + dy * rate).clamp(-1.54, 1.54)
+    r.set_active_camera(c)
+}
+
+/// Matches the surface's motion at the screen center to the pointer.
+priv fn surface_rate(c: world.Camera, d: Drag) -> f32 {
+    ((c.distance - GLOBE_RADIUS) / (1.225 * d.w.min(d.h).max(1.0))).min(0.008)
+}
+
+// Selection
+
+pub fn Room.set_selection(mut r: Room, move id: Option<str>) {
+    r.transition = .None
+    r.world.selected = id
+    r.cell = .None
+    r.check_filter()
+}
+
+pub fn Room.select(mut r: Room, move id: Option<str>) needs { real.Libm } {
+    r.set_selection(move id)
+    r.reveal_selection()
+}
+
+pub fn Room.check_filter(mut r: Room) {
+    if !r.related { return }
+    r.related = r.world.selected.is_some()
+    r.page = 0
+}
+
+priv fn Room.inspect(mut r: Room, x: f32, y: f32) needs { real.Libm } {
+    let pane = if r.graph_active { r.graph_projection } else { r.projection }
+    let .Some(p) = pane else { return }
+    if !p.contains(x, y) { return }
+    let picked = p.pick(x, y, r.world)
+    let cell = if picked.is_none() { p.pick_cell(x, y, r.world) } else { Option<world.Cell>.None }
+    r.select(move picked)
+    r.cell = cell
+}
+
+priv fn Projection.contains(p: Projection, x: f32, y: f32) -> bool {
+    let (px, py) = (x * p.scale, y * p.scale)
+    px >= 0.0 && py >= 0.0 && px < p.width.to_f32() && py < p.height.to_f32()
+}
+
+priv fn Projection.pick_cell(p: Projection, x: f32, y: f32, w: world.World) -> Option<world.Cell> needs { real.Libm } {
+    let .Some(layer) = p.scene.density else { return .None }
+    match w.density { .Some(d) => layer.pick(d, x * p.scale, y * p.scale), .None => .None }
+}
+
+priv fn is_marker(w: world.World, id: str) -> bool {
+    match w.entities.get(id) { .Some(e) => e.kind == "node" || e.kind == "track" || e.kind == "panel", .None => false }
+}
+
+/// The nearest anchor within 16 points; the front one of equals. A shell, ring or path often has its
+/// origin at the globe's center, so over a density map only visible markers count.
+priv fn Projection.pick(p: Projection, x: f32, y: f32, w: world.World) -> Option<str> needs { real.Libm } {
+    let (best, at): (f32, Option<u64>) = (16.0, .None)
+    let over_map = p.scene.density.is_some()
+    let n = p.scene.points.len()
+    for k in 0..n {
+        let i = n - 1 - k
+        let point = p.scene.points[i]
+        let distance = real.hypot32(point.x / p.scale - x, point.y / p.scale - y)
+        if distance > best || (distance == best && at.is_some()) { continue }
+        if over_map && !is_marker(w, point.id) { continue }
+        best = distance
+        at = .Some(i)
+    }
+    match at { .Some(i) => .Some(p.scene.points[i].id.clone()), .None => .None }
+}

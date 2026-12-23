@@ -1,0 +1,96 @@
+/// How a session's seconds read. A world names no time basis, so honor known importers, keep short
+/// clocks relative, and say when a calendar date is only inferred.
+namespace room
+
+@derive(Copy, Eq)
+pub enum Basis { Seconds, Unix, Inferred }
+
+const DAY: i64 = 86_400
+const YEAR_10000: f64 = 253_402_300_800.0
+const MONTHS: [str; 12] = ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb"]
+
+priv fn plausible_epoch(seconds: f64) -> bool { seconds >= 100_000_000.0 && seconds < YEAR_10000 }
+
+/// The time of a track's first sample.
+priv fn first_sample(e: world.Entity) -> Option<f64> {
+    let .Some(samples) = e.data.list_of("samples") else { return .None }
+    if samples.is_empty() { return .None }
+    row_time(samples[0])
+}
+
+priv fn row_time(row: val.Value) -> Option<f64> { match row.at(0) { .Some(t) => t.as_f64(), .None => .None } }
+
+priv fn imported_epoch(e: world.Entity) -> bool {
+    if (e.data.str_of("owner") ?? "") == "maritime/v1" { return true }
+    if !e.source.starts_with("https://earthquake.usgs.gov/") { return false }
+    let .Some(p) = e.data.get("properties") else { return false }
+    p.f64_of("time").is_some() && (match p.get("observed_at") { .Some(v) => v.is_null(), .None => true })
+}
+
+pub fn Basis.record(e: world.Entity, t: f64) -> Basis {
+    if imported_epoch(e) { return .Unix }
+    let reference = if e.kind == "track" { first_sample(e) ?? t } else { t }
+    if e.status != "simulated" && plausible_epoch(reference) { .Inferred } else { .Seconds }
+}
+
+pub fn Basis.timeline(w: world.World) -> Basis {
+    let basis: Option<Basis> = .None
+    for e in w.entities.items {
+        if e.kind != "track" || e.hidden { continue }
+        let .Some(first) = first_sample(e) else { continue }
+        match Basis.record(e, first) {
+            .Seconds => return .Seconds
+            .Inferred => { basis = .Some(.Inferred) }
+            .Unix => { if basis.is_none() { basis = .Some(.Unix) } }
+        }
+    }
+    basis ?? (if plausible_epoch(w.time) { .Inferred } else { .Seconds })
+}
+
+pub fn Basis.help(b: Basis) -> str {
+    match b {
+        .Seconds => "Session seconds"
+        .Unix => "UTC from source timestamps"
+        .Inferred => "UTC inferred from timestamp magnitude; session has no explicit time basis"
+    }
+}
+
+priv fn is_calendar(b: Basis, seconds: f64) -> bool { !(b is .Seconds) && seconds >= -62_135_596_800.0 && seconds < YEAR_10000 }
+
+pub fn Basis.display(b: Basis, seconds: f64) -> str {
+    if !is_calendar(b, seconds) { return "${std.text.fmt_f64_fixed_ties_even(seconds, 2)} s" }
+    let whole = seconds.floor().to_i64()
+    let (year, month, day) = date(floor_div(whole, DAY))
+    "${two(day)} $month $year   ${time_of_day(whole)} UTC"
+}
+
+/// One end of the timeline, without the date when both ends share it.
+pub fn Basis.bound(b: Basis, seconds: f64, other: f64) -> str {
+    if !is_calendar(b, seconds) { return "${std.text.fmt_f64_fixed_ties_even(seconds, 1)} s" }
+    let whole = seconds.floor().to_i64()
+    if floor_div(whole, DAY) == floor_div(other.floor().to_i64(), DAY) { return time_of_day(whole) }
+    let (_, month, day) = date(floor_div(whole, DAY))
+    "${two(day)} $month  ${time_of_day(whole)}"
+}
+
+priv fn floor_mod(a: i64, b: i64) -> i64 { ((a % b) + b) % b }
+priv fn floor_div(a: i64, b: i64) -> i64 { (a - floor_mod(a, b)) / b }
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn time_of_day(at: i64) -> str {
+    let s = floor_mod(at, DAY)
+    "${two(s / 3600)}:${two(s / 60 % 60)}:${two(s % 60)}"
+}
+
+/// The Gregorian date of a day count (Howard Hinnant's civil_from_days). March starts the
+/// computational year, so leap days end each year of the 400-year cycle.
+priv fn date(since_epoch: i64) -> (i64, str, i64) {
+    let days = since_epoch + 719_468
+    let cycle = days / 146_097
+    let d = days % 146_097
+    let year = (d - d / 1460 + d / 36_524 - d / 146_096) / 365
+    let ordinal = d - (365 * year + year / 4 - year / 100)
+    let m = (5 * ordinal + 2) / 153
+    let day = ordinal - (153 * m + 2) / 5 + 1
+    (cycle * 400 + year + (if m >= 10 { 1i64 } else { 0 }), MONTHS[m.to_u64()].clone(), day)
+}

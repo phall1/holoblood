@@ -1,0 +1,100 @@
+/// Everything a person can do in the viewer, as messages, and what each one changes.
+namespace room
+
+/// `graph` says which pane of a linked view was used.
+pub enum Action {
+    Mode(str)
+    Linked
+    Inspector
+    Hide
+    Reverse
+    Step(f64)
+    Play
+    Labels
+    /// Zooms by this much; positive moves away.
+    Zoom(f32)
+    Reset
+    Focus
+    Clear
+    Select(str)
+    Tag { graph: bool, id: str }
+    Search(str)
+    /// Turns this filter on, or off when it is on.
+    Filter(str)
+    ClearSearch
+    /// Clears the search and gives up the keyboard.
+    Leave
+    Submit
+    Related
+    Page(u64)
+    Orbit { graph: bool, drag: Drag }
+    Wheel { graph: bool, dy: f32 }
+    Scrub(f64)
+    /// Shows hidden controls, or clears the selection.
+    Escape
+    OpenSearch
+}
+
+/// How far one wheel point zooms.
+const WHEEL: f32 = 0.004
+
+pub fn Room.act(mut r: Room, move a: Action) needs { std.sys.Clock, real.Libm } {
+    r.transition = .None
+    match move a {
+        .Mode(view) => r.switch_view(view)
+        .Linked => r.toggle_linked()
+        .Reverse => r.reverse()
+        .Step(seconds) => r.world.time += seconds
+        .Play => r.toggle()
+        .Scrub(fraction) => r.scrub(fraction)
+        .Zoom(amount) => r.zoom(amount)
+        .Reset => r.reset_camera()
+        .Focus => r.begin_focus(r.now)
+        .Clear => r.select(.None)
+        .Select(id) => r.select(.Some(move id))
+        .Tag { graph, id } => {
+            r.graph_active = graph
+            r.select(.Some(move id))
+        }
+        .Orbit { graph, drag } => {
+            r.graph_active = graph
+            r.drag(drag)
+        }
+        .Wheel { graph, dy } => {
+            r.graph_active = graph
+            r.zoom(-dy * WHEEL)
+        }
+        .Submit => r.submit()
+        .Escape => if r.chrome { r.select(.None) } else { r.chrome = true }
+        rest => r.arrange(move rest)
+    }
+}
+
+/// Actions on the panels only.
+priv fn Room.arrange(mut r: Room, move a: Action) {
+    match move a {
+        .Inspector => r.inspector = !r.inspector
+        .Hide => r.chrome = !r.chrome
+        .Labels => r.labels = !r.labels
+        .Search(text) => r.find(move text)
+        .Filter(query) => { let next = if r.search == query { "" } else { query }; r.find(next) }
+        .ClearSearch | .Leave => r.find("")
+        .Related => { r.related = !r.related; r.page = 0 }
+        .Page(index) => r.page = index
+        .OpenSearch => { r.chrome = true; r.inspector = true }
+        _ => ()
+    }
+}
+
+priv fn Room.find(mut r: Room, move text: str) {
+    r.search = text
+    r.page = 0
+}
+
+/// Travels to the first record found. The focus goes there itself, so the far side is not shown first.
+priv fn Room.submit(mut r: Room) needs { real.Libm } {
+    let found = r.results()
+    if found.rows.len() == 0 { return }
+    r.set_selection(.Some(r.world.entities.ids[found.rows[0]].clone()))
+    r.begin_focus(r.now)
+}

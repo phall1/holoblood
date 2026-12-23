@@ -1,0 +1,170 @@
+/// Native playback of a live x/y/z program: `holo play FILE`.
+namespace room
+
+const PROGRAM_LIMIT: u64 = 1_048_576
+const PLAY_WIDTH: f32 = 960.0
+const PLAY_HEIGHT: f32 = 720.0
+const RELOAD_NS: u64 = 250_000_000
+
+priv fn read_program(path: str) -> str needs { std.sys.Fs } fails { val.Fail } {
+    let raw = std.bytes.Bytes.new()
+    try {
+        let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        val.ensure(meta.kind is .File, "expected a regular program file")?
+        val.ensure(meta.len <= PROGRAM_LIMIT, "program exceeds 1 MiB")?
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        // The file can grow while it is read.
+        while raw.len() <= PROGRAM_LIMIT && std.sys.Fs.read_some_max(fd, mut raw, PROGRAM_LIMIT + 1 - raw.len())? > 0 {}
+    } catch {
+        val.Fail { message } => fail val.Fail { message }
+        e => fail store.io_fail(e)
+    }
+    val.ensure(raw.len() <= PROGRAM_LIMIT, "program exceeds 1 MiB")?
+    let text = raw.view_range(0, raw.len())
+    val.ensure(text.is_valid_utf8(), "stream did not contain valid UTF-8")?
+    std.text.from_utf8_lossy(text)
+}
+
+/// A running program with its inputs, its last good outputs, and the text it came from. A change
+/// is kept only once it has been drawn, so a bad edit never loses the live program.
+struct Player {
+    path: str
+    seen: str
+    engine: engine.Engine
+    inputs: engine.Table<f64>
+    last: engine.Table<Vec<f64>> = engine.Table {}
+    /// The last complaint, so a repeated one prints once.
+    complaint: str = ""
+}
+
+fn Player.new(path: str, source: str, move inputs: engine.Table<f64>) -> Player needs { engine.Math } fails { val.Fail } {
+    let p = Player { path: path.clone(), seen: source.clone(), engine: engine.Engine.new(), inputs }
+    p.reload(source, 0.0, PLAY_WIDTH.to_u32(), PLAY_HEIGHT.to_u32())?
+    p
+}
+
+fn Player.reload(mut p: Player, source: str, time: f64, w: u32, h: u32) needs { engine.Math } fails { val.Fail } {
+    let draft = p.engine.clone()
+    let _ = draft.load_str(source)?
+    let outputs = draft.frame(time, p.inputs)?
+    let _ = materialize.scene(outputs, w, h)?
+    p.engine = draft
+    p.last = outputs
+}
+
+fn Player.sample(mut p: Player, time: f64, w: u32, h: u32) -> scene.Scene needs { engine.Math } fails { val.Fail } {
+    // Even finite results can collapse to a point: the next state is kept only after projection.
+    let draft = p.engine.clone()
+    let outputs = draft.step(time, p.inputs)?
+    let picture = materialize.scene(outputs, w, h)?
+    p.engine = draft
+    p.last = outputs
+    picture
+}
+
+/// Loads the file again when its text changed. Reopening by path follows atomic saves.
+fn Player.refresh(mut p: Player, time: f64, w: u32, h: u32) needs { engine.Math, std.sys.Fs } fails { val.Fail } {
+    let source = read_program(p.path)?
+    if source == p.seen { return }
+    p.seen = source.clone()
+    p.reload(source, time, w, h)?
+}
+
+/// The next picture, or the last good one after a complaint. `due` looks at the file first.
+fn Player.next(mut p: Player, time: f64, w: u32, h: u32, due: bool) -> Option<scene.Scene> needs { engine.Math, std.sys.Fs, std.sys.Stdio } {
+    let message = try {
+        if due { p.refresh(time, w, h)? }
+        let picture = p.sample(time, w, h)?
+        if due { p.complaint = "" }
+        return .Some(move picture)
+    } catch { val.Fail { message } => message }
+    if message != p.complaint {
+        std.sys.Stdio.eprintln("${p.path}: $message")
+        p.complaint = message
+    }
+    try { .Some(materialize.scene(p.last, w, h)?) } catch { val.Fail { message } => {
+        std.sys.Stdio.eprintln("Cannot redraw last curve: $message")
+        .None
+    } }
+}
+
+@derive(Copy)
+priv struct Curve { picture: ui.ImageId = ui.ImageId.none() }
+
+priv fn draw_curve(c: Curve, mut v: ui.View<Action>) {
+    v.stack("curve", ui.Box { h: .Fill, style: paint(mut v, BASE) }) { mut v =>
+        if !c.picture.is_none() { v.image("live", ui.Size { w: v.width(), h: v.height() }, c.picture) }
+    }
+}
+
+priv fn ignore(mut _: Curve, move _: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> { cmds }
+
+/// The pixel size for a view of `w` by `h`: smaller, with its shape kept, past the GPU's limit.
+pub fn resolution(w: f32, h: f32, limit: u32) -> Option<(u32, u32)> {
+    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) { return .None }
+    let scale = (limit.to_f32() / w.max(h)).min(1.0)
+    .Some(((w * scale).round().max(1.0).to_u32(), (h * scale).round().max(1.0).to_u32()))
+}
+
+const TEXTURE_LIMIT: u32 = 8192
+
+/// Draws the program at `time` into the window's picture.
+priv fn paint_curve(mut p: Player, mut painter: gpu.Painter, mut c: Curve, mut sh: ui.Window, time: f64, due: bool) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let pixels = sh.pixel_size()
+    let (wide, high) = if pixels.is_empty() { (PLAY_WIDTH * SCALE, PLAY_HEIGHT * SCALE) } else { (pixels.w.to_f32(), pixels.h.to_f32()) }
+    let .Some(size) = resolution(wide, high, TEXTURE_LIMIT) else { return }
+    let .Some(picture) = p.next(time, size.0, size.1, due) else { return }
+    let texture = painter.paint(picture, .None, size.0, size.1)?
+    val.ensure(sh.bind_external(slot(0), .MetalTexture, texture, false), "the window refused a picture")?
+    c.picture = ui.ImageId.external(slot(0))
+}
+
+priv fn play_in(mut p: Player, mut painter: gpu.Painter, mut sh: ui.Window) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let (w, c, text) = (ui.Scene.open<Action>(16, PLAY_WIDTH, PLAY_HEIGHT), Curve {}, ui.OutlineText {})
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let start = std.sys.Clock.now()
+    let checked = start
+    loop {
+        let now = std.sys.Clock.now()
+        let due = now - checked >= RELOAD_NS
+        if due { checked = now }
+        paint_curve(mut p, mut painter, mut c, mut sh, (now - start).to_f64() / 1e9, due)?
+        w.invalidate()
+        let kind = encoded(w.step_host_with(c, mut sh, draw_curve), mut sh, w, true)
+        let _ = sh.present(mut w, kind, true)
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        if !sh.poll_inputs_with(16, mut into, mut w, mut c, text, draw_curve, ignore) { return }
+    }
+}
+
+priv fn load_player(file: str, move inputs: engine.Table<f64>) -> Player needs { engine.Math, std.sys.Fs } fails { val.Fail } {
+    try { Player.new(file, read_program(file)?, move inputs)? } catch { e => fail e.within(file) }
+}
+
+/// Plays the program in `file` until its window closes, and follows saved edits.
+pub fn play(file: str, move inputs: engine.Table<f64>) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    let p = load_player(file, move inputs)?
+    let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloRune · Play", .Dark, .Standard {})
+    val.ensure(sh.is_open(), "cannot open a window")?
+    defer sh.close()
+    let painter = gpu.Painter.new()?
+    defer gpu.Painter.close(move painter)
+    play_in(mut p, mut painter, mut sh)?
+}
+
+/// Draws the program's frame at `time` seconds offscreen, as the window shows it.
+pub fn capture_play(file: str, move inputs: engine.Table<f64>, time: f64, png: str) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost } fails { val.Fail } {
+    ensure_new(png)?
+    let p = load_player(file, move inputs)?
+    let sh = ui.Window.open(PLAY_WIDTH, PLAY_HEIGHT, "HoloRune · Play", .Dark, .Headless {})
+    val.ensure(sh.is_open(), "cannot draw without a GPU")?
+    defer sh.close()
+    let painter = gpu.Painter.new()?
+    defer gpu.Painter.close(move painter)
+    let (w, c) = (ui.Scene.open<Action>(16, PLAY_WIDTH, PLAY_HEIGHT), Curve {})
+    paint_curve(mut p, mut painter, mut c, mut sh, time, false)?
+    let kind = encoded(w.step_host_with(c, mut sh, draw_curve), mut sh, w, true)
+    let _ = sh.present_offscreen(mut w, kind, false)
+    val.ensure(sh.screenshot(png), "cannot write $png")?
+}
