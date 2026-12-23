@@ -1,0 +1,205 @@
+/// A static density snapshot in atlas space, stored as ordinary mesh geometry.
+namespace volume
+
+pub const GUIDE: str = r##"Volume: {"id":"density","cell":0.25,"threshold":2,"kind":"node","source":"feed","status":"observed","include_hidden":false,"color":"#42cddd"}.
+Required: new mesh id and positive cell edge up to 1e7 atlas units. Counts each non-hidden node or track once at world time using native keyframes and track interpolation (linear or step). Skips graph-only and missing positions and observed tracks before their first fix. Optional kind (node or track), source and status filter by exact match. Set include_hidden to true to include hidden inputs.
+Cells start at integer multiples of cell, upper edge excluded. Threshold defaults to 1 entity per cell. Only exposed faces of qualifying cells are emitted; inspect data.volume.bins for all occupied cells and contributors. Static inferred mesh for atlas/field; no qualifying cells is an error. Limits: 16384 samples, 8192 occupied cells, 8192 exposed faces."##
+
+const REQUEST: [str; 8] = ["id", "cell", "threshold", "kind", "source", "status", "include_hidden", "color"]
+const MAX_SAMPLES: u64 = 16_384
+const MAX_BINS: u64 = 8192
+const MAX_FACES: u64 = 8192
+
+struct Request {
+    id: str = ""
+    cell: f64 = 0.0
+    threshold: Option<u64> = .None
+    kind: Option<str> = .None
+    source: Option<str> = .None
+    status: Option<str> = .None
+    include_hidden: bool = false
+    color: Option<str> = .None
+}
+
+/// A cell's integer coordinates, ordered by X, then Y, then Z.
+@derive(Copy, Eq, Ord)
+struct Cell { x: i64, y: i64, z: i64 }
+
+priv fn Cell.moved(c: Cell, axis: u64, by: i64) -> Cell {
+    if axis == 0 { Cell { x: c.x + by, y: c.y, z: c.z } } else if axis == 1 { Cell { x: c.x, y: c.y + by, z: c.z } } else { Cell { x: c.x, y: c.y, z: c.z + by } }
+}
+
+priv fn read_request(v: val.Value) -> Request fails { val.Fail } {
+    let r = Request {}
+    for i in 0..world.member_count(v, "Request")? {
+        let key = world.member_key(v, i, REQUEST)?
+        let item = world.member(v, i)
+        if key == "id" { r.id = world.str_from(item)? }
+        else if key == "cell" { r.cell = world.f64_from(item)? }
+        else if key == "threshold" { r.threshold = world.opt_count_from(item)? }
+        else if key == "kind" { r.kind = world.opt_str_from(item)? }
+        else if key == "source" { r.source = world.opt_str_from(item)? }
+        else if key == "status" { r.status = world.opt_str_from(item)? }
+        else if key == "include_hidden" { r.include_hidden = world.bool_from(item)? }
+        else { r.color = world.opt_str_from(item)? }
+    }
+    world.require(v, "Request", REQUEST, ["id", "cell"], ["include_hidden"])?
+    r
+}
+
+priv fn known_status(s: str) -> bool {
+    for x in world.STATUSES { if x == s { return true } }
+    false
+}
+
+priv fn Request.check(r: Request) fails { val.Fail } {
+    if r.threshold is .Some(0) { fail val.Fail { message: "threshold must be positive" } }
+    val.ensure(r.cell > 0.0 && r.cell <= 1e7, "invalid cell size")?
+    if r.kind is .Some(k) { val.ensure(k == "node" || k == "track", "expected node or track")? }
+    if r.status is .Some(s) { val.ensure(known_status(s), "invalid status")? }
+}
+
+priv fn same(want: Option<str>, got: str) -> bool { match want { .Some(w) => w == got, .None => true } }
+
+priv fn Request.matches(r: Request, e: world.Entity) -> bool {
+    (e.kind == "node" || e.kind == "track") && (r.include_hidden || !e.hidden) && same(r.kind, e.kind) && same(r.source, e.source) && same(r.status, e.status)
+}
+
+/// The boundary the renderer draws.
+priv fn edge(n: i64, cell: f64) -> f32 { (n.to_f64() * cell).to_f32() }
+
+priv fn slot(x: f32, cell: f64) -> i64 fails { val.Fail } {
+    let i = (x.to_f64() / cell).floor()
+    val.ensure(i.abs() < 16_777_216.0, "cell too small for position")?
+    let n = i.to_i64()
+    if x == edge(n + 1, cell) { n += 1 }
+    val.ensure(edge(n, cell) < edge(n + 1, cell), "collapsed voxel")?
+    n
+}
+
+priv fn locate(p: [f32; 3], cell: f64) -> Cell fails { val.Fail } { Cell { x: slot(p[0], cell)?, y: slot(p[1], cell)?, z: slot(p[2], cell)? } }
+
+/// Occupied cells in order, each with the inputs it counted.
+struct Bins { cells: Vec<Cell>, members: Vec<Vec<val.Value>>, index: std.BTreeMap<Cell, u64> }
+
+priv fn member(id: str, e: world.Entity, p: [f32; 3]) -> val.Value {
+    val.object([
+        ("id", val.str(id)), ("kind", val.str(e.kind)), ("position", val.wides(p)), ("hidden", .Bool(e.hidden)), ("source", val.str(e.source)), ("status", val.str(e.status)),
+        ("confidence", match e.confidence { .Some(c) => val.wide(c), .None => .Null }), ("observed_at", val.opt_num(e.observed_at)),
+    ])
+}
+
+priv fn collect(w: world.World, r: Request) -> Bins fails { val.Fail } {
+    let found: std.BTreeMap<Cell, u64> = std.BTreeMap.new()
+    let groups: Vec<Vec<val.Value>> = []
+    let n: u64 = 0
+    for i in 0..w.entities.len() {
+        let e = w.entities.items[i]
+        if !r.matches(e) { continue }
+        let .Some(p) = scene.observed_position(w, e) else { continue }
+        val.ensure(n < MAX_SAMPLES, "too many volume samples; narrow filters")?
+        n += 1
+        let key = locate(p, r.cell)?
+        let m = member(w.entities.ids[i], e, p)
+        match found.get_cloned(key) {
+            .Some(k) => groups[k].push(move m)
+            .None => {
+                found.insert(key, groups.len())
+                groups.push([move m])
+            }
+        }
+        val.ensure(groups.len() <= MAX_BINS, "too many volume bins; increase cell")?
+    }
+    val.ensure(!groups.is_empty(), "no matching volume samples")?
+    let b = Bins { cells: [], members: [], index: std.BTreeMap.new() }
+    for entry in found.entries_cloned() {
+        b.index.insert(entry.0, b.cells.len())
+        b.cells.push(entry.0)
+        b.members.push(std.mem.replace(mut groups[entry.1], []))
+    }
+    b
+}
+
+priv fn corner(c: Cell, cell: f64) -> val.Value { val.wides([edge(c.x, cell), edge(c.y, cell), edge(c.z, cell)]) }
+
+/// Cyclic tangents give a positive normal; the low face reverses its winding.
+priv fn push_face(mut out: Vec<val.Value>, c: Cell, axis: u64, high: bool, cell: f64) {
+    let (u, v) = if high { ((axis + 1) % 3, (axis + 2) % 3) } else { ((axis + 2) % 3, (axis + 1) % 3) }
+    let base = if high { c.moved(axis, 1) } else { c }
+    let (a, b) = (corner(base, cell), corner(base.moved(u, 1), cell))
+    let (far, d) = (corner(base.moved(u, 1).moved(v, 1), cell), corner(base.moved(v, 1), cell))
+    out.push(a.clone())
+    out.push(move b)
+    out.push(far.clone())
+    out.push(move a)
+    out.push(move far)
+    out.push(move d)
+}
+
+priv fn Bins.solid(b: Bins, c: Cell, threshold: u64) -> bool { match b.index.get_cloned(c) { .Some(i) => b.members[i].len() >= threshold, .None => false } }
+
+/// Only faces between a qualifying cell and one that is not.
+priv fn surface(b: Bins, threshold: u64, cell: f64) -> Vec<val.Value> fails { val.Fail } {
+    let out: Vec<val.Value> = []
+    for i in 0..b.cells.len() {
+        if b.members[i].len() < threshold { continue }
+        for axis in 0..3u64 {
+            for high in [false, true] {
+                if b.solid(b.cells[i].moved(axis, if high { 1 } else { -1 }), threshold) { continue }
+                val.ensure(out.len() < MAX_FACES * 6, "volume face limit exceeded")?
+                push_face(mut out, b.cells[i], axis, high, cell)
+            }
+        }
+    }
+    val.ensure(!out.is_empty(), "no voxel meets threshold")?
+    out
+}
+
+priv fn gather(w: world.World, r: Request) -> Bins fails { val.Fail } {
+    if w.is_animated() { return collect(w.sample(), r)? }
+    collect(w, r)?
+}
+
+priv fn summarize(w: world.World, r: Request, b: Bins, threshold: u64, triangles: u64) -> val.Value {
+    let (samples, voxels): (u64, u64) = (0, 0)
+    for m in b.members {
+        samples += m.len()
+        if m.len() >= threshold { voxels += 1 }
+    }
+    val.object([
+        ("id", val.str(r.id)), ("cell", val.num(r.cell)), ("threshold", .Uint(threshold)), ("time", val.num(w.time)), ("samples", .Uint(samples)),
+        ("bins", .Uint(b.cells.len())), ("voxels", .Uint(voxels)), ("triangles", .Uint(triangles)),
+    ])
+}
+
+/// Adds a new mesh and returns its summary. A refusal leaves the world as it was.
+pub fn apply(mut w: world.World, request: val.Value) -> val.Value fails { val.Fail } {
+    val.ensure(request.is_object(), "expected volume request object")?
+    let r = read_request(request)?
+    r.check()?
+    val.ensure(!w.entities.has(r.id), "id already exists")?
+    // Track sampling requires strictly increasing times.
+    w.validate()?
+    let threshold = r.threshold ?? 1
+    let b = gather(w, r)?
+    let points = surface(b, threshold, r.cell)?
+    let summary = summarize(w, r, b, threshold, points.len() / 3)
+    let cells: Vec<val.Value> = []
+    for i in 0..b.cells.len() {
+        let c = b.cells[i]
+        let members = std.mem.replace(mut b.members[i], [])
+        cells.push(val.object([("index", .List([val.int(c.x), val.int(c.y), val.int(c.z)])), ("count", .Uint(members.len())), ("members", .List(move members))]))
+    }
+    let record = val.object([("request", request.clone()), ("summary", summary.clone()), ("revision", .Uint(w.revision)), ("bins", .List(move cells))])
+    w.entities.put(r.id, world.Entity {
+        kind: "mesh", status: "inferred", source: "holorune:volume", color: r.color ?? "#d69c64"
+        data: val.object([("points", .List(move points)), ("opacity", val.num(0.32)), ("volume", move record)])
+    })
+    try { w.validate()? } catch {
+        val.Fail { message } => {
+            let _ = w.entities.remove(r.id)
+            fail val.Fail { message }
+        }
+    }
+    summary
+}
