@@ -1,0 +1,5 @@
+/// `png`: RGBA pixels as an sRGB PNG.
+Package {
+    name: "png"
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "val" }]
+}
