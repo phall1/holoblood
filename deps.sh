@@ -5,7 +5,9 @@ set -eu
 script=430022e57b26604c9ea329e3c05abd0f8b3e83ba
 blood=2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
 cd "$(dirname "$0")"
-[ "$(cat pkg/.pins 2>/dev/null)" = "$script $blood" ] && exit 0
+fix=$PWD/patches/psychoscript-heap-walk.patch
+pins="$script $blood $(git hash-object "$fix")"
+[ "$(cat pkg/.pins 2>/dev/null)" = "$pins" ] && exit 0
 stage=$(mktemp -d "${TMPDIR:-/tmp}/holorune-deps.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 fetch() { # repository commit path...
@@ -23,6 +25,10 @@ mv "$stage/out/LICENSE" "$stage/vendor/psychoscript/LICENSE"
 mv "$stage/out/pkg/regex" "$stage/out/pkg/verify" "$stage/vendor/"
 # Only the pure interpreter is used; its host, C and test packages stay out of the workspace.
 rm -rf "$stage/vendor/psychoscript/host" "$stage/vendor/psychoscript/ffi"
-echo "$script $blood" > "$stage/vendor/.pins"
+patch -p1 -F0 -f -s -d "$stage/vendor/psychoscript" < "$fix" || {
+  echo "deps.sh: $fix does not apply to PsychoScript $script" >&2
+  exit 1
+}
+echo "$pins" > "$stage/vendor/.pins"
 rm -rf pkg
 mv "$stage/vendor" pkg
