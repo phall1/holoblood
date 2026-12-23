@@ -1,0 +1,32 @@
+/// Text as Rust's `{:?}` shows it, which many messages quote.
+namespace val
+
+pub fn debug(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' { out.push_byte('\\') }
+        if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c == 0 { out.push_str("\\0") }
+        else if c < ' ' || c == 127 { push_hex_escape(mut out, c) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+priv fn push_hex_escape(mut out: std.bytes.Bytes, c: u8) {
+    out.push_str("\\u{")
+    if c >= 16 { out.push_byte(std.enc.hex_digit_lower((c >> 4).to_u64())) }
+    out.push_byte(std.enc.hex_digit_lower((c & 15).to_u64()))
+    out.push_byte('}')
+}
+
+test "quoted text escapes what a terminal would swallow" {
+    assert debug("a\"b\\\n\té") == "\"a\\\"b\\\\\\n\\té\""
+    let controls = std.text.from_utf8_lossy([0u8, 1, 27, 127])
+    assert debug(controls) == "\"\\0\\u{1}\\u{1b}\\u{7f}\""
+}
