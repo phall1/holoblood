@@ -1,0 +1,50 @@
+/// Particle clouds the GPU computes: one uniform each, no triangles here.
+namespace scene
+
+const MAX_CLOUDS: u64 = 64
+const MAX_PARTICLES: u32 = 131_072
+
+pub fn Cloud.count(c: Cloud) -> u32 { c.end - c.start }
+
+/// The target mode and how far the morph to it has come.
+priv fn morph(d: val.Value, time: f64) -> [f32; 4] {
+    if !d.has("morph_to") { return [0.0, 0.0, 0.0, 0.0] }
+    let t = ((time - (d.f64_of("start") ?? 0.0)) / (d.f64_of("duration") ?? 3.0).max(0.001)).max(0.0)
+    let u = if d.is_true("pingpong") { 1.0 - (t.rem_euclid(2.0) - 1.0).abs() } else { t.min(1.0) }
+    [world.mode_of(d.get("morph_to")).to_f32(), (u * u * (3.0 - 2.0 * u)).to_f32(), 0.0, 0.0]
+}
+
+/// FNV-1a, so a cloud keeps its particles without a stated seed.
+priv fn seed_of(id: str) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..id.len() { h = (h ^ id.byte(i).to_u32()).wrapping_mul(16777619) }
+    h
+}
+
+/// Adds an entity's cloud. False when the particle or cloud budget cut it short.
+pub fn append(mut clouds: Vec<Cloud>, id: str, e: world.Entity, f: Frame, rgb: math.Vec3) -> bool {
+    let remaining = MAX_PARTICLES
+    for c in clouds { remaining -= c.count() }
+    if remaining == 0 || clouds.len() >= MAX_CLOUDS { return false }
+    let d = e.data
+    let requested = (d.f64_of("count") ?? 8192.0).max(1.0).to_u32()
+    let count = std.num.min(requested, remaining)
+    let speed = clamp64(d.f64_of("speed") ?? 1.0, -100.0, 100.0)
+    let phase = (f.time * speed).rem_euclid(6.283185307179586).to_f32()
+    let pixels = clamp64(d.f64_of("pixels") ?? 1.5, 0.5, 6.0).to_f32()
+    let at = vec3(e.position).sub(f.eye)
+    clouds.push(Cloud {
+        start: 0
+        end: count
+        seed: match d.f64_of("seed") { .Some(n) => n.to_u32(), .None => seed_of(id) }
+        mode: world.mode_of(d.get("mode"))
+        center_scale: [at.x, at.y, at.z, if e.size > 0.0 { e.size } else { 1.0 }]
+        color_phase: [rgb.x, rgb.y, rgb.z, phase]
+        right_focal: [f.right.x, f.right.y, f.right.z, f.focal]
+        up_pixels: [f.up.x, f.up.y, f.up.z, pixels]
+        forward: [f.forward.x, f.forward.y, f.forward.z, 0.0]
+        half: [f.half.x, f.half.y, 0.0, 0.0]
+        morph: morph(d, f.time)
+    })
+    requested == count
+}

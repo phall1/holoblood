@@ -1,0 +1,38 @@
+namespace scene
+
+/// One labelled entity "a" of a kind.
+priv fn single(kind: str, data: str) -> world.World fails { val.Fail } {
+    let w = world.World {}
+    w.entities.put("a", world.Entity { kind: kind.clone(), label: "Target", data: val.parse(data)? })
+    w
+}
+
+test "every kind emits finite triangles, farthest first" {
+    provide { real.Libm } {
+        for kind in world.KINDS {
+            let w = single(kind, "{\"points\":[[-1,0,0],[0,1,0],[1,0,0]],\"samples\":[[0,0,0,0],[1,0,1,0]]}")?
+            let s = build(w, 1280, 720)
+            if kind == "globe" {
+                assert s.earth.is_some() && s.vertices.is_empty()
+                continue
+            }
+            assert !s.vertices.is_empty() && s.vertices.len() % 3 == 0
+            assert sorted_and_finite(s.vertices)
+        }
+    }
+}
+
+priv fn sorted_and_finite(vertices: Vec<Vertex>) -> bool {
+    let depth: f32 = 3.0
+    for i in 0..vertices.len() / 3 {
+        let z = vertices[i * 3].pos[2] + vertices[i * 3 + 1].pos[2] + vertices[i * 3 + 2].pos[2]
+        if z > depth { return false }
+        depth = z
+        for k in 0..3u64 {
+            let v = vertices[i * 3 + k]
+            if !(vec3(v.pos).is_finite() && v.pos[2] >= 0.0 && v.pos[2] <= 1.0) { return false }
+            for c in v.color { if !(c >= 0.0 && c <= 1.0) { return false } }
+        }
+    }
+    true
+}
