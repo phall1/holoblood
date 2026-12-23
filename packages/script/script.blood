@@ -3,7 +3,12 @@
 namespace script
 
 const MIB: u64 = 1_048_576
-const MAX_STEPS: u64 = 2_000_000
+/// The Rust interpreter stops at 2,000,000 steps, but counts one per loop turn and 50 per built-in
+/// call where this one counts every instruction, and it walks the whole heap for each `world` reply
+/// where Rust does not. So the step and time budgets are wide enough for any program that fits
+/// Rust's; the heap limit is the same.
+const MAX_STEPS: u64 = 1_000_000_000
+const MAX_MILLIS: u64 = 30_000
 const MAX_SOURCE: u64 = 262_144
 /// Any value past the interpreter's own callback numbers; `Bridge` goes by the function's name.
 const CALLBACK: u64 = 4096
@@ -37,11 +42,11 @@ pub fn execute(w: world.World, code: str) -> (world.World, val.Value) needs { st
 
 priv fn limits() -> ps.VmLimits {
     ps.VmLimits {
-        has_timeout_ms: true, timeout_ms: 3000,
+        has_timeout_ms: true, timeout_ms: MAX_MILLIS,
         has_max_steps: true, max_steps: MAX_STEPS,
         has_max_heap_bytes: true, max_heap_bytes: 64 * MIB,
-        has_max_objects: true, max_objects: 250_000,
-        has_max_strings: true, max_strings: 250_000,
+        has_max_objects: true, max_objects: 1_000_000,
+        has_max_strings: true, max_strings: 1_000_000,
         has_max_output_bytes: true, max_output_bytes: 65_536,
         has_max_result_bytes: true, max_result_bytes: 4 * MIB,
         max_array_length: 500_000,
@@ -89,7 +94,7 @@ priv fn prologue() -> str {
 /// The program's failure, with first-line columns counted from the program's own start.
 priv fn stopped(d: ps.Diagnostic, shift: u64) -> val.Fail {
     let kind = kind_name(d)
-    if kind == "StepExceeded" { return val.Fail { message: "PsychoScript StepExceeded: The program ran more than $MAX_STEPS steps." } }
+    if kind == "StepExceeded" { return val.Fail { message: "PsychoScript StepExceeded: The program ran more than 2000000 steps." } }
     let place: str = ""
     if d.has_loc && d.message != "Code cannot be empty." { place = " at ${d.line}:${if d.line == 1 { d.col.to_u64() - std.num.min(shift, d.col.to_u64() - 1) } else { d.col.to_u64() }}" }
     val.Fail { message: "PsychoScript $kind$place: ${unshift(d.message, shift)}" }

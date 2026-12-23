@@ -77,4 +77,11 @@ priv fn initialize(requested: str) -> val.Value {
     ])
 }
 
-priv fn tools() -> val.Value { try { val.parse(TOOLS)? } catch { _ => .Null } }
+priv fn tools() -> val.Value {
+    let list = try { val.parse(TOOLS)? } catch { _ => return .Null }
+    let rows = list.take_items()
+    for i in 0..rows.len() {
+        if (rows[i].str_of("name") ?? "") == "run" { rows[i].set("description", val.str(operations.GUIDE)) }
+    }
+    .List(move rows)
+}
