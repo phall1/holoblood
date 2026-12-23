@@ -308,5 +308,11 @@ function fail(error) {
   pause.hidden = true
 }
 
+// Just after a deploy, this script and shot.wasm can come from different versions. Load once more before giving up.
+const again = 'shot-again', stored = (act) => { try { return act(sessionStorage) } catch { return true } }
 window.__shot = start()
-window.__shot.catch(fail)
+window.__shot.then(() => stored((s) => s.removeItem(again)), (error) => {
+  if (stored((s) => s.getItem(again) || !navigator.onLine)) return fail(error)
+  stored((s) => s.setItem(again, '1'))
+  setTimeout(() => location.reload(), 3000)
+})
