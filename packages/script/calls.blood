@@ -58,6 +58,7 @@ priv fn whole(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value nee
         "nearby" => spatial.query(w, a[0].clone())?
         "terrain" => terrain.apply(mut w, a[0])?
         "volume" => volume.apply(mut w, a[0])?
+        "case" => evidence_case.apply(mut w, a[0])?
         "project" => projection.apply(mut w, a[0])?
         "remove" => remove(mut w, id_of(a[0])?)
         "entities" => w.entities.to_value()
@@ -71,7 +72,7 @@ priv fn whole(mut w: world.World, name: str, a: Vec<val.Value>) -> val.Value nee
             w.view = val.need(a[0].as_str(), "expected a view name")?.to_owned()
             a[0].clone()
         }
-        _ => fail val.Fail { message: "not available yet" }
+        _ => fail val.Fail { message: "$name is not a world call" }
     }
 }
 

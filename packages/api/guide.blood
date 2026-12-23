@@ -4,9 +4,12 @@ namespace api
 pub fn guide() -> val.Value {
     val.object([
         ("format", val.str(FORMAT))
+        ("artifact", engine.guide())
+        ("compose", compose.guide())
         ("run", val.str(operations.GUIDE))
         ("style", val.str(world.STYLE_GUIDE))
         ("project", val.str(projection.GUIDE))
+        ("case", val.str(evidence_case.GUIDE))
         ("compare", val.str("holo compare RESULT_DIRECTORY -o review.html [--title TITLE --before DATE --after DATE --credit CREDIT]. Run vision/cli.py compare on two authorized images first. The offline review exports annotations to a native run plan."))
         ("workspaces", val.object([
             ("earth", val.str("npm ci --prefix atlas; node atlas/serve.js WORLD.json. Loopback, remote tiles opt-in."))
@@ -35,6 +38,7 @@ pub fn guide() -> val.Value {
         ("compute", val.str(world.PARTICLE_GUIDE))
         ("charts", val.str(charts.GUIDE))
         ("density", val.str(world.DENSITY_GUIDE))
+        ("baku", val.str(baku.GUIDE))
         ("views", names(world.VIEWS))
         ("kinds", names(world.KINDS))
         ("evidence", names(world.STATUSES))

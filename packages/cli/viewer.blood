@@ -1,0 +1,13 @@
+/// `show`, `play` and `capture`: the only commands that open the native viewer.
+namespace holo
+
+const LATER: str = "the native viewer is not part of this build yet"
+
+/// Runs the live room until its window closes.
+priv fn show(_: str, _: str, _: bool) fails { val.Fail } { fail val.Fail { message: LATER } }
+
+/// Plays one `.holo` program and follows saved edits.
+priv fn play(_: str, _: Inputs) fails { val.Fail } { fail val.Fail { message: LATER } }
+
+/// Saves the whole application, inspector included, as a PNG.
+priv fn capture(_: str, _: str, _: str, _: bool) fails { val.Fail } { fail val.Fail { message: LATER } }
