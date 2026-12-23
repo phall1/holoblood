@@ -38,7 +38,6 @@ priv fn sparse_scene(w: world.World, mut d: Digest, width: u32, height: u32, sca
 }
 
 /// The camera's basis, for binning only. `scene` still projects, clips, places and hides.
-@derive(Copy)
 struct Bins {
     eye: math.Vec3, forward: math.Vec3, right: math.Vec3, up: math.Vec3, half: math.Vec2, step: f32
     columns: u64, rows: u64
