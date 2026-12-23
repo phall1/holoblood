@@ -1,0 +1,179 @@
+/// One viewport's camera and the triangles drawn into it.
+namespace scene
+
+const MAX_TRIANGLES: u64 = 160_000
+const GLOBE_COST: u64 = 24_000
+const MAX_POINTS: u64 = 16_384
+const NEAR: f32 = 0.001
+
+/// A range of triangles.
+@derive(Copy)
+struct Span { from: u64 = 0, to: u64 = 0 }
+
+/// A pick's screen position, and the entity's own triangles, which never hide it.
+@derive(Copy)
+struct Anchor { at: math.Vec3, own: Span = Span {} }
+
+pub struct Frame {
+    style: world.Style = world.Style {}
+    truncated: bool = false
+    eye: math.Vec3
+    right: math.Vec3
+    up: math.Vec3
+    forward: math.Vec3
+    half: math.Vec2
+    focal: f32
+    time: f64
+    /// Three to a triangle, in drawing order.
+    vertices: Vec<Vertex> = []
+    anchors: Vec<Anchor> = []
+    opaque: Vec<Span> = []
+    horizons: Vec<Horizon> = []
+}
+
+pub fn Frame.new(camera: world.Camera, width: u32, height: u32, time: f64) -> Frame needs { real.Libm } {
+    let (s, c) = sin_cos32(camera.yaw)
+    let (p, q) = sin_cos32(camera.pitch)
+    let forward = math.Vec3.new(s * q, p, c * q).neg()
+    let right = math.Vec3.new(c, 0.0, -s)
+    let half = math.Vec2.new(width.to_f32() * 0.5, height.to_f32() * 0.5)
+    Frame {
+        eye: vec3(camera.target).sub(forward.scale(camera.distance))
+        right
+        up: right.cross(forward)
+        forward
+        half
+        focal: (if half.x < half.y { half.x } else { half.y }) * 2.45
+        time
+    }
+}
+
+/// Pixels with y up from the viewport's center, then depth. None behind the camera.
+pub fn Frame.project(f: Frame, point: math.Vec3) -> Option<math.Vec3> {
+    let v = point.sub(f.eye)
+    let z = v.dot(f.forward)
+    if z < NEAR { return .None }
+    let k = f.focal / z
+    // Reciprocal eye depth interpolates linearly in screen space.
+    let at = math.Vec3.new(v.dot(f.right) * k, v.dot(f.up) * k, 1.0 - NEAR / z)
+    if at.is_finite() { .Some(at) } else { .None }
+}
+
+/// The angle at the frame's time of something turning `rate` radians a second.
+pub fn Frame.angle(f: Frame, rate: f64) -> f32 { (f.time * rate % 6.283185307179586).to_f32() }
+
+pub fn Frame.triangles(f: Frame) -> u64 { f.vertices.len() / 3 }
+
+@inline
+pub fn Frame.full(f: Frame) -> bool { f.vertices.len() >= MAX_TRIANGLES * 3 }
+
+pub fn Frame.triangle(mut f: Frame, p: [math.Vec3; 3], rgb: math.Vec3, alpha: [f32; 3]) {
+    if f.full() {
+        f.truncated = true
+        return
+    }
+    if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) { return }
+    let low = p[0].min(p[1]).min(p[2])
+    let high = p[0].max(p[1]).max(p[2])
+    let (x, y) = (f.half.x, f.half.y)
+    if low.x > x || low.y > y || high.x < -x || high.y < -y { return }
+    if high.x > x || high.y > y || low.x < -x || low.y < -y { return f.clip(p, rgb, alpha) }
+    for i in 0..3u64 {
+        f.vertices.push(Vertex {
+            pos: [p[i].x / x, p[i].y / y, p[i].z]
+            color: [rgb.x, rgb.y, rgb.z, clamp32(alpha[i], 0.0, 1.0)]
+        })
+    }
+}
+
+@inline
+priv fn within(v: f32, limit: f32) -> bool { if limit > 0.0 { v <= limit } else { v >= limit } }
+
+/// Where the edge `a b` meets the plane `axis = limit`.
+priv fn cut(a: [f32; 4], b: [f32; 4], axis: u64, limit: f32) -> [f32; 4] {
+    let t = (limit - a[axis]) / (b[axis] - a[axis])
+    let k = 1.0 - t
+    let out: [f32; 4] = [a[0] * k + b[0] * t, a[1] * k + b[1] * t, a[2] * k + b[2] * t, a[3] * k + b[3] * t]
+    out[axis] = limit
+    out
+}
+
+/// Sutherland-Hodgman, with opacity in the fourth place. A triangle cut by four half-planes
+/// has at most seven corners.
+priv fn Frame.clip(mut f: Frame, p: [math.Vec3; 3], rgb: math.Vec3, alpha: [f32; 3]) {
+    let poly: [[f32; 4]; 8] = [[0.0, 0.0, 0.0, 0.0]; 8]
+    for i in 0..3u64 { poly[i] = [p[i].x, p[i].y, p[i].z, alpha[i]] }
+    let n: u64 = 3
+    let limits: [f32; 4] = [f.half.x, -f.half.x, f.half.y, -f.half.y]
+    for side in 0..4u64 {
+        let (axis, limit) = (side / 2, limits[side])
+        let input = poly
+        let (len, a) = (n, input[n - 1])
+        n = 0
+        for i in 0..len {
+            let b = input[i]
+            let inside = within(b[axis], limit)
+            if within(a[axis], limit) != inside {
+                poly[n] = cut(a, b, axis, limit)
+                n += 1
+            }
+            if inside {
+                poly[n] = b
+                n += 1
+            }
+            a = b
+        }
+        if n < 3 { return }
+    }
+    for i in 2..n {
+        let corners = [f.inside(poly[0]), f.inside(poly[i - 1]), f.inside(poly[i])]
+        f.triangle(corners, rgb, [poly[0][3], poly[i - 1][3], poly[i][3]])
+    }
+}
+
+/// A cut corner without its rounding error past the edge.
+priv fn Frame.inside(f: Frame, v: [f32; 4]) -> math.Vec3 {
+    math.Vec3.new(clamp32(v[0], -f.half.x, f.half.x), clamp32(v[1], -f.half.y, f.half.y), clamp32(v[2], -1.0, 1.0))
+}
+
+pub fn Frame.line(mut f: Frame, a: math.Vec3, b: math.Vec3, rgb: math.Vec3, alpha: f32, width: f32) {
+    let .Some(from) = f.project(a) else { return }
+    let .Some(to) = f.project(b) else { return }
+    f.stroke(from, to, rgb, alpha, width)
+}
+
+pub fn Frame.stroke(mut f: Frame, a: math.Vec3, b: math.Vec3, rgb: math.Vec3, alpha: f32, width: f32) {
+    let n = unit(math.Vec3.new(-(b.y - a.y), b.x - a.x, 0.0)).scale(width * 0.5)
+    let opacity: [f32; 3] = [alpha, alpha, alpha]
+    f.triangle([a.sub(n), b.sub(n), b.add(n)], rgb, opacity)
+    f.triangle([a.sub(n), b.add(n), a.add(n)], rgb, opacity)
+}
+
+/// A diamond of radius `r`.
+pub fn Frame.dot(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3, alpha: f32) {
+    let x = math.Vec3.X.scale(r)
+    let y = math.Vec3.Y.scale(r)
+    let opacity: [f32; 3] = [alpha, alpha, alpha]
+    f.triangle([p.sub(x), p.sub(y), p.add(x)], rgb, opacity)
+    f.triangle([p.sub(x), p.add(x), p.add(y)], rgb, opacity)
+}
+
+pub fn Frame.symbol(mut f: Frame, p: math.Vec3, r: f32, rgb: math.Vec3, shape: str) needs { real.Libm } {
+    if shape == "diamond" { return f.dot(p, r * 1.2, rgb, 1.0) }
+    let (sides, rotation): (u32, f32) = if shape == "triangle" { (3, PI * 0.5) } else if shape == "square" { (4, PI * 0.25) } else { (12, 0.0) }
+    let prev = p.add(polar(rotation).scale(r))
+    for i in 1..sides + 1 {
+        let next = p.add(polar(rotation + TAU * i.to_f32() / sides.to_f32()).scale(r))
+        f.triangle([p, prev, next], rgb, [1.0, 1.0, 1.0])
+        prev = next
+    }
+}
+
+/// The ring around a selected mark.
+pub fn Frame.selection(mut f: Frame, p: math.Vec3, r: f32) needs { real.Libm } {
+    let rgb = vec3(f.style.accent)
+    for i in 0..48u32 {
+        let a = TAU * i.to_f32() / 48.0
+        f.stroke(p.add(polar(a).scale(r)), p.add(polar(a + TAU / 48.0).scale(r)), rgb, 1.0, 2.0)
+    }
+}
