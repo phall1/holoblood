@@ -1,0 +1,9 @@
+/// `feed`: GeoJSON and telemetry batches as world entities.
+Package {
+    name: "feed"
+    deps: [
+        Dep { name: "real", allow_ffi: true }
+        Dep { name: "val" }
+        Dep { name: "world" }
+    ]
+}

@@ -1,0 +1,294 @@
+/// Offline JSON feeds. The caller validates and commits the working world only on success.
+namespace feed
+
+pub const GUIDE: str = r#"Offline JSON feeds:
+GeoJSON FeatureCollection: Point and LineString [longitude,latitude,optional height]
+in degrees on a unit globe (0,0 faces +Z). Original geometry and properties stay
+in data. Use feature.id or properties.id; otherwise geo:<zero-based index>.
+Reimport replaces matching GeoJSON entities. Other ID collisions are errors.
+Properties: label/name/title/place, observed_at (seconds), source, confidence,
+status. USGS event time is milliseconds; see demo/quakes.geojson.
+Telemetry: {"source":"radar","samples":[{"id":"a","time":10,"position":[1,0,0]}]}
+or {"source":"radar","tracks":{"a":[[10,1,0,0],[15,0,1,0]]}}.
+Time is in world seconds. Samples merge by id and time; last write wins ties.
+Newest sample sets observed_at and provenance. XYZ is local to the track's
+position (zero for new tracks). Set the timeline separately.
+Batch source/status/confidence are defaults. Status: observed (requires source),
+simulated, inferred, predicted or empty. A source defaults status to observed.
+IDs: 1-96 ASCII letters, digits or ._:-; labels: up to 128 characters."#
+
+const USGS: str = "https://earthquake.usgs.gov/"
+
+/// Evidence members a batch, a feature or a sample may state.
+struct Facts { source: Option<str> = .None, status: Option<str> = .None, confidence: Option<f32> = .None, label: Option<str> = .None }
+
+/// Evidence after a batch's defaults apply.
+struct Evidence { source: str, status: str, confidence: Option<f32>, label: Option<str> }
+
+priv fn facts_of(v: val.Value) -> Facts fails { val.Fail } {
+    let out = Facts {}
+    let .Some(f) = v.as_object() else { return out }
+    for i in 0..f.len() {
+        let (key, item) = (f.keys[i].clone(), f.items[i].clone())
+        if key == "source" { out.source = world.opt_str_from(item)? }
+        else if key == "status" { out.status = world.opt_str_from(item)? }
+        else if key == "confidence" { out.confidence = world.opt_f32_from(item)? }
+        else if key == "label" { out.label = world.opt_str_from(item)? }
+    }
+    out
+}
+
+priv fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a.is_some() { a.clone() } else { b.clone() } }
+
+priv fn known_status(s: str) -> bool {
+    for x in world.STATUSES { if x == s { return true } }
+    false
+}
+
+priv fn Facts.settle(f: Facts, defaults: Facts) -> Evidence fails { val.Fail } {
+    let source = either(f.source, defaults.source) ?? ""
+    let empty = world.blank(source)
+    let status = either(f.status, defaults.status) ?? (if empty { "" } else { "observed" })
+    if !known_status(status) { fail val.Fail { message: "invalid status: $status" } }
+    val.ensure(status != "observed" || !empty, "observation requires source")?
+    let confidence = if f.confidence.is_some() { f.confidence } else { defaults.confidence }
+    if confidence is .Some(c) { val.ensure(c >= 0.0 && c <= 1.0, "invalid confidence")? }
+    val.ensure(source.len() <= 2048, "source too long")?
+    if f.label is .Some(label) { val.ensure(label.char_count() <= 128, "label too long")? }
+    Evidence { source, status, confidence, label: f.label.clone() }
+}
+
+priv fn Evidence.mark(v: Evidence, mut e: world.Entity) {
+    if v.label is .Some(label) { e.label = label.clone() }
+    e.source = v.source.clone()
+    e.status = v.status.clone()
+    e.confidence = v.confidence
+}
+
+priv fn check_id(id: str) fails { val.Fail } { val.ensure(world.valid_id(id), "invalid feed id")? }
+
+/// A member, or null when there is none.
+priv fn field(v: val.Value, key: str) -> val.Value { match v.get(key) { .Some(x) => x.to_owned(), .None => .Null } }
+
+priv fn project(coord: val.Value) -> [f32; 3] needs { real.Libm } fails { val.Fail } {
+    let .Some(c) = coord.as_list() else { fail val.Fail { message: "expected [longitude,latitude,height?]" } }
+    val.ensure(c.len() == 2 || c.len() == 3, "invalid point")?
+    for x in c.view_of() { val.ensure(x.is_number(), "invalid point")? }
+    let lon = val.need(c[0].as_f64(), "invalid longitude")?
+    let lat = val.need(c[1].as_f64(), "invalid latitude")?
+    val.ensure(lon.abs() <= 180.0 && lat.abs() <= 90.0, "point outside geographic bounds")?
+    let (x, z) = (real.sin(real.radians(lon)), real.cos(real.radians(lon)))
+    let (y, r) = (real.sin(real.radians(lat)), real.cos(real.radians(lat)))
+    [(r * x).to_f32(), y.to_f32(), (r * z).to_f32()]
+}
+
+priv fn geometry(feature: val.Value) -> world.Entity needs { real.Libm } fails { val.Fail } {
+    let g = field(feature, "geometry")
+    let coords = field(g, "coordinates")
+    let kind = (g.str_of("type") ?? "").to_owned()
+    let e = world.Entity { data: val.object([("geometry", move g), ("properties", field(feature, "properties"))]) }
+    if kind == "Point" {
+        e.kind = "node"
+        e.position = project(coords)?
+        return e
+    }
+    if kind != "LineString" { fail val.Fail { message: "expected Point or LineString" } }
+    let .Some(line) = coords.as_list() else { fail val.Fail { message: "expected LineString coordinates" } }
+    val.ensure(line.len() >= 2, "LineString requires two or more points")?
+    let points: Vec<val.Value> = []
+    for p in line.view_of() { points.push(val.wides(project(p)?)) }
+    e.kind = "path"
+    e.data.set("points", .List(move points))
+    e
+}
+
+priv fn feature_id(feature: val.Value, index: u64) -> str fails { val.Fail } {
+    let given = if feature.has("id") { field(feature, "id") } else {
+        let props = field(feature, "properties")
+        if props.has("id") { field(props, "id") } else { val.str("geo:$index") }
+    }
+    let id = match given {
+        .Str(s) => s.clone()
+        _ => {
+            val.ensure(given.is_number(), "invalid feature id")?
+            given.encode()
+        }
+    }
+    check_id(id)?
+    id
+}
+
+priv fn feature_facts(props: val.Value) -> Facts fails { val.Fail } {
+    if props.is_null() { return Facts {} }
+    val.ensure(props.is_object(), "expected properties object")?
+    let facts = facts_of(props)?
+    for key in ["name", "title", "place"] {
+        if facts.label.is_some() { break }
+        if props.str_of(key) is .Some(s) { facts.label = .Some(s.to_owned()) }
+    }
+    facts
+}
+
+priv fn from_usgs(s: str) -> bool { s.starts_with(USGS) }
+
+/// Whether an event comes from USGS, whose `status` is the catalog's review and not evidence.
+priv fn usgs_event(props: val.Value, mut facts: Facts, defaults: Facts) -> bool {
+    let url = (props.str_of("url") ?? "").to_owned()
+    if !from_usgs(url) && !from_usgs(defaults.source.clone() ?? "") { return false }
+    if facts.source.is_none() && from_usgs(url) { facts.source = .Some(url) }
+    let status = facts.status.clone() ?? ""
+    if status == "reviewed" || status == "automatic" { facts.status = .None }
+    true
+}
+
+priv fn feature_entity(feature: val.Value, id: str, defaults: Facts) -> world.Entity needs { real.Libm } fails { val.Fail } {
+    let e = geometry(feature)?
+    let props = field(feature, "properties")
+    let facts = feature_facts(props)?
+    let usgs = usgs_event(props, mut facts, defaults)
+    let time = props.f64_of("time")
+    e.observed_at = if props.has("observed_at") {
+        .Some(val.need(props.f64_of("observed_at"), "invalid observed_at")?)
+    } else {
+        match time { .Some(t) => .Some(if usgs { t / 1000.0 } else { t }), .None => .None }
+    }
+    facts.settle(defaults)?.mark(mut e)
+    e
+}
+
+priv fn is_feature(e: world.Entity) -> bool {
+    let shape = (field(e.data, "geometry").str_of("type") ?? "").to_owned()
+    e.data.has("properties") && ((e.kind == "node" && shape == "Point") || (e.kind == "path" && shape == "LineString"))
+}
+
+priv fn read_feature(feature: val.Value, index: u64, defaults: Facts) -> (str, world.Entity) needs { real.Libm } fails { val.Fail } {
+    val.ensure((feature.str_of("type") ?? "") == "Feature", "expected Feature")?
+    let id = feature_id(feature, index)?
+    let e = feature_entity(feature, id, defaults)?
+    (id, e)
+}
+
+priv fn geojson(mut w: world.World, input: val.Value, mut defaults: Facts) -> u64 needs { real.Libm } fails { val.Fail } {
+    let .Some(features) = input.list_of("features") else { fail val.Fail { message: "expected features array" } }
+    if defaults.source.is_none() {
+        if field(input, "metadata").str_of("url") is .Some(url) { defaults.source = .Some(url.to_owned()) }
+    }
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let (ids, items): (Vec<str>, Vec<world.Entity>) = ([], [])
+    for i in 0..features.len() {
+        let (id, e) = try { read_feature(features[i], i, defaults)? } catch { val.Fail { message } => fail val.Fail { message: "feature $i: $message" } }
+        if !seen.insert(id.clone()) { fail val.Fail { message: "duplicate feature id: $id" } }
+        if w.entities.get(id) is .Some(old) {
+            if !is_feature(old) { fail val.Fail { message: "feature id $id belongs to a non-GeoJSON entity" } }
+        }
+        ids.push(move id)
+        items.push(move e)
+    }
+    w.entities.extend(move ids, move items)
+    features.len()
+}
+
+struct Sample { row: [f64; 4], facts: Facts }
+
+/// Samples by ID, each in input order.
+struct Batches { index: std.BTreeMap<str, u64>, rows: Vec<Vec<Sample>>, count: u64 }
+
+priv fn Batches.add(mut b: Batches, id: str, move s: Sample) {
+    b.count += 1
+    match b.index.get_cloned(id) {
+        .Some(i) => b.rows[i].push(move s)
+        .None => {
+            b.index.insert(id.clone(), b.rows.len())
+            b.rows.push([move s])
+        }
+    }
+}
+
+priv fn group_samples(mut b: Batches, samples: Vec<val.Value>) fails { val.Fail } {
+    for s in samples {
+        let id: str = match s.str_of("id") { .Some(x) => x.to_owned(), .None => fail val.Fail { message: "missing sample id" } }
+        let t = val.need(s.f64_of("time"), "invalid sample time")?
+        let p = world.f64s_from(field(s, "position"), 3)?
+        b.add(id, Sample { row: [t, p[0], p[1], p[2]], facts: facts_of(s)? })
+    }
+}
+
+priv fn group_tracks(mut b: Batches, tracks: val.Fields) fails { val.Fail } {
+    for i in 0..tracks.len() {
+        let .Some(rows) = tracks.items[i].as_list() else { fail val.Fail { message: "expected track rows" } }
+        val.ensure(!rows.is_empty(), "empty track")?
+        for row in rows.view_of() { b.add(tracks.keys[i], Sample { row: row_of(row)?, facts: Facts {} }) }
+    }
+}
+
+priv fn row_of(v: val.Value) -> [f64; 4] fails { val.Fail } {
+    let r = world.f64s_from(v, 4)?
+    [r[0], r[1], r[2], r[3]]
+}
+
+priv fn group(input: val.Value) -> Batches fails { val.Fail } {
+    let b = Batches { index: std.BTreeMap.new(), rows: [], count: 0 }
+    if input.has("samples") != input.has("tracks") {
+        if input.list_of("samples") is .Some(samples) {
+            group_samples(mut b, samples)?
+            return b
+        }
+        if input.object_of("tracks") is .Some(tracks) {
+            group_tracks(mut b, tracks)?
+            return b
+        }
+    }
+    fail val.Fail { message: "expected samples array or tracks object" }
+}
+
+priv fn telemetry(mut w: world.World, input: val.Value, defaults: Facts) -> u64 fails { val.Fail } {
+    let b = group(input)?
+    for entry in b.index.entries_cloned() {
+        let (id, slot) = entry
+        check_id(id)?
+        if !w.entities.has(id) { w.entities.put(id, world.Entity { kind: "track", data: val.object([("samples", val.list())]) }) }
+        let at = w.entities.find(id) ?? 0
+        if w.entities.items[at].kind != "track" { fail val.Fail { message: "$id is not a track" } }
+        try { merge(mut w.entities.items[at], b.rows[slot], defaults)? } catch { val.Fail { message } => fail val.Fail { message: "track $id: $message" } }
+    }
+    b.count
+}
+
+priv fn stored_rows(data: val.Value) -> Vec<[f64; 4]> fails { val.Fail } {
+    let samples = field(data, "samples")
+    let .Some(items) = samples.as_list() else { fail world.wrong_type(samples, "a sequence") }
+    let rows: Vec<[f64; 4]> = []
+    for x in items.view_of() { rows.push(row_of(x)?) }
+    rows
+}
+
+priv fn merge(mut e: world.Entity, batch: Vec<Sample>, defaults: Facts) fails { val.Fail } {
+    let rows = stored_rows(e.data)?
+    let latest = if rows.is_empty() { -std.f64.INFINITY } else { rows[rows.len() - 1][0] }
+    for s in batch {
+        let r = s.row
+        val.ensure(r[1].abs() <= 1e7 && r[2].abs() <= 1e7 && r[3].abs() <= 1e7, "invalid position")?
+        let evidence = s.facts.settle(defaults)?
+        if r[0] >= latest { evidence.mark(mut e) }
+        latest = latest.max(r[0])
+        rows.push(r)
+    }
+    // Stable order makes the final input at each time the correction.
+    rows.sort_by { a, b => if a[0] < b[0] { .Less } else if a[0] > b[0] { .Greater } else { .Equal } }
+    let kept: Vec<val.Value> = []
+    for i in 0..rows.len() {
+        if i + 1 == rows.len() || rows[i + 1][0] != rows[i][0] { kept.push(val.nums(rows[i])) }
+    }
+    e.observed_at = .Some(latest)
+    e.data.set("samples", .List(move kept))
+}
+
+/// Returns the number of input features or samples.
+pub fn ingest(mut w: world.World, input: val.Value) -> u64 needs { real.Libm } fails { val.Fail } {
+    val.ensure(input.is_object(), "expected feed object")?
+    let defaults = facts_of(input)?
+    let kind = (input.str_of("type") ?? "").to_owned()
+    if kind == "FeatureCollection" { return geojson(mut w, input, mut defaults)? }
+    if !input.has("type") || kind == "Telemetry" || kind == "telemetry" { return telemetry(mut w, input, defaults)? }
+    fail val.Fail { message: "unknown feed type" }
+}
