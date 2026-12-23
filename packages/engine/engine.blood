@@ -1,0 +1,234 @@
+/// Incremental numeric programs. A sample recomputes only definitions whose own scalar or
+/// dependencies changed, into spare buffers that are swapped in when the whole sample succeeds.
+/// Branch by cloning an `Engine`.
+namespace engine
+
+pub struct Engine {
+    priv program: Option<Program> = .None
+    priv plan: Plan = Plan {}
+    state: Table<f64> = Table {}
+    revision: u64 = 0
+    /// How many definitions the last good sample computed.
+    evaluated: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Receipt { revision: u64, reused: u64, changed: u64, removed: u64 }
+
+pub fn Receipt.to_value(r: Receipt) -> val.Value {
+    val.object([
+        ("revision", val.uint(r.revision)), ("reused", val.uint(r.reused)),
+        ("changed", val.uint(r.changed)), ("removed", val.uint(r.removed)),
+    ])
+}
+
+pub fn Engine.new() -> Engine { Engine {} }
+
+priv fn missing_program() -> val.Fail { val.Fail { message: "no program loaded" } }
+
+pub fn Engine.export(e: Engine) -> str fails { val.Fail } {
+    match e.program { .Some(p) => p.to_value().encode(), .None => fail missing_program() }
+}
+
+pub fn Engine.load_str(mut e: Engine, source: str) -> Receipt fails { val.Fail } { e.replace(e.revision, source)? }
+
+/// Atomic structural edit. Slot names preserve live values, even if the initializer changes.
+/// Removed slots and unreachable buffers are released.
+pub fn Engine.replace(mut e: Engine, expected: u64, source: str) -> Receipt fails { val.Fail } {
+    if expected != e.revision { fail val.Fail { message: "stale revision; current ${e.revision}" } }
+    let program = Program.parse(source)?
+    let plan = plan_program(program)?
+    let home: Map<Address, u64> = Map.new()
+    for i in 0..e.plan.slots.len() { home.insert(e.plan.slots[i].address, i) }
+    let reused = plan.order.count({ o => home.contains(plan.slots[o.slot].address) })
+    let kept = plan.slots.count({ s => home.contains(s.address) })
+    let removed = e.plan.slots.len() - kept
+    let changed = plan.order.len() - reused
+    if !e.holds(program, plan) { e.adopt(move program, move plan, home) }
+    Receipt { revision: e.revision, reused, changed, removed }
+}
+
+/// Signed zeros compare equal but have different addresses.
+priv fn Engine.holds(e: Engine, program: Program, plan: Plan) -> bool {
+    let .Some(old) = e.program else { return false }
+    if !(old == program) || e.plan.order != plan.order { return false }
+    for i in 0..plan.slots.len() { if e.plan.slots[i].address != plan.slots[i].address { return false } }
+    true
+}
+
+priv fn Engine.adopt(mut e: Engine, move program: Program, move plan: Plan, home: Map<Address, u64>) {
+    for slot in mut plan.slots {
+        let .Some(i) = home.lookup(slot.address) else { continue }
+        slot.data = std.mem.take(mut e.plan.slots[i].data)
+        slot.spare = std.mem.take(mut e.plan.slots[i].spare)
+        slot.ready = e.plan.slots[i].ready
+    }
+    let state: Table<f64> = Table {}
+    for n in program.nodes.items {
+        if n.op != "state" { continue }
+        let name = n.name.clone() ?? ""
+        let live = if e.state.get(name) is .Some(x) { x.to_owned() } else { n.value ?? 0.0 }
+        let _ = state.put(move name, live)
+    }
+    e.state = state
+    e.plan = plan
+    e.program = .Some(move program)
+    e.revision += 1
+    e.evaluated = 0
+}
+
+/// Preview without advancing state.
+pub fn Engine.frame(mut e: Engine, time: f64, inputs: Table<f64>) -> Table<Vec<f64>> needs { Math } fails { val.Fail } {
+    e.sample(time, inputs, false)?
+    e.outputs()
+}
+
+/// Return the pre-step outputs and commit all next values simultaneously.
+pub fn Engine.step(mut e: Engine, time: f64, inputs: Table<f64>) -> Table<Vec<f64>> needs { Math } fails { val.Fail } {
+    e.sample(time, inputs, true)?
+    e.outputs()
+}
+
+/// `frame` or `step` without copying the results: read them with `output`.
+pub fn Engine.sample(mut e: Engine, time: f64, inputs: Table<f64>, advance: bool) needs { Math } fails { val.Fail } {
+    e.check_inputs(time, inputs)?
+    for slot in mut e.plan.slots { slot.dirty = false }
+    for i in 0..e.plan.slots.len() {
+        let scalar = e.scalar(i, time, inputs)
+        if is_fresh(e.plan.slots, i, scalar) { continue }
+        if e.compute(i, scalar) is .Some(at) {
+            for slot in mut e.plan.slots { slot.dirty = false }
+            fail e.refusal(i, at)
+        }
+    }
+    let evaluated: u64 = 0
+    for slot in mut e.plan.slots {
+        slot.evaluated = slot.dirty
+        if !slot.dirty { continue }
+        evaluated += 1
+        slot.ready = true
+        slot.dirty = false
+        let done = std.mem.take(mut slot.spare)
+        slot.spare = std.mem.take(mut slot.data)
+        slot.data = done
+    }
+    e.evaluated = evaluated
+    if advance { e.advance() }
+}
+
+priv fn Engine.advance(mut e: Engine) {
+    let next = [ e.values(s)[0] for s in e.plan.next ]
+    for i in 0..next.len() { e.state.items[i] = next[i] }
+}
+
+priv fn Engine.check_inputs(e: Engine, time: f64, inputs: Table<f64>) fails { val.Fail } {
+    if e.program.is_none() { fail missing_program() }
+    if !time.is_finite() || inputs.items.any({ x => !x.is_finite() }) {
+        fail val.Fail { message: "time and inputs must be finite" }
+    }
+    if e.plan.inputs.names != inputs.names {
+        fail val.Fail { message: "expected inputs ${quoted_set(e.plan.inputs.names)}" }
+    }
+}
+
+priv fn Engine.scalar(e: Engine, i: u64, time: f64, inputs: Table<f64>) -> Option<f64> {
+    let slot = e.plan.slots[i]
+    if slot.op is .Time { return .Some(time) }
+    if !(slot.op is .Const | .Input | .State) { return .None }
+    let .Some(p) = e.program else { return .None }
+    let n = p.nodes.items[slot.node]
+    if slot.op is .Const { return n.value }
+    let .Some(name) = n.name else { return .None }
+    if slot.op is .State { return if e.state.get(name) is .Some(x) { .Some(x.to_owned()) } else { .None } }
+    if inputs.get(name) is .Some(x) { .Some(x.to_owned()) } else { .None }
+}
+
+priv fn is_fresh(slots: Vec<Slot>, i: u64, scalar: Option<f64>) -> bool {
+    let slot = slots[i]
+    if !slot.ready { return false }
+    if scalar is .Some(x) && x.to_bits() != slot.data[0].to_bits() { return false }
+    slot.args.all({ a => !slots[a].dirty })
+}
+
+/// Fills the slot's spare buffer and answers the first element that is not finite.
+priv fn Engine.compute(mut e: Engine, i: u64, scalar: Option<f64>) -> Option<u64> needs { Math } {
+    e.plan.slots[i].dirty = true
+    // Values given in the program are read from it.
+    if e.plan.slots[i].op is .Data { return .None }
+    let out = std.mem.take(mut e.plan.slots[i].spare)
+    if out.is_empty() {
+        let size = match e.program { .Some(p) => p.size, .None => 1 }
+        out = Vec.filled(if e.plan.slots[i].vector { size } else { 1u64 }, 0.0)
+    }
+    let bad = if scalar is .Some(x) {
+        out[0] = x
+        Option<u64>.None
+    } else { e.evaluate(e.plan.slots[i], mut out) }
+    e.plan.slots[i].spare = out
+    bad
+}
+
+priv fn Engine.evaluate(e: Engine, slot: Slot, mut out: [f64]) -> Option<u64> needs { Math } {
+    let args = slot.args
+    match args.len() {
+        0 => generate(slot.op, mut out)
+        1 => unary(slot.op, mut out, e.values(args[0]))
+        2 => binary(slot.op, mut out, e.values(args[0]), e.values(args[1]))
+        _ => ternary(slot.op, mut out, e.values(args[0]), e.values(args[1]), e.values(args[2]))
+    }
+    first_bad(out)
+}
+
+/// A slot's current values, whether from this sample or an earlier one.
+priv fn Engine.values(e: Engine, i: u64) -> [f64] {
+    if e.plan.slots[i].op is .Data {
+        if e.program is .Some(p) { if p.nodes.items[e.plan.slots[i].node].values is .Some(xs) { return xs.view_of() } }
+    }
+    if e.plan.slots[i].dirty { e.plan.slots[i].spare.view_of() } else { e.plan.slots[i].data.view_of() }
+}
+
+priv fn Engine.refusal(e: Engine, i: u64, at: u64) -> val.Fail {
+    let id = ""
+    for o in e.plan.order { if o.slot == i { id = o.id.clone(); break } }
+    let op = match e.program { .Some(p) => p.nodes.items[e.plan.slots[i].node].op.clone(), .None => "" }
+    val.Fail { message: "$id: $op: non-finite result at index $at" }
+}
+
+pub fn Engine.output_names(e: Engine) -> Vec<str> { match e.program { .Some(p) => p.outputs.names.clone(), .None => [] } }
+
+/// Output number `i` of the last good sample.
+pub fn Engine.output_at(e: Engine, i: u64) -> [f64] { e.values(e.plan.outputs[i]) }
+
+pub fn Engine.outputs(e: Engine) -> Table<Vec<f64>> {
+    let out: Table<Vec<f64>> = Table { names: e.output_names(), items: [] }
+    for s in e.plan.outputs {
+        let copy: Vec<f64> = Vec.with_capacity(e.values(s).len())
+        for x in e.values(s) { copy.push(x) }
+        out.items.push(move copy)
+    }
+    out
+}
+
+pub fn Engine.inspect(e: Engine) -> val.Value fails { val.Fail } {
+    let .Some(p) = e.program else { fail missing_program() }
+    let keys: Table<val.Value> = Table {}
+    let order = val.list()
+    let recomputed = val.list()
+    for o in e.plan.order {
+        let _ = keys.put(o.id.clone(), val.str(e.plan.slots[o.slot].address.hex()))
+        order.push(val.str(o.id))
+        if e.plan.slots[o.slot].evaluated { recomputed.push(val.str(o.id)) }
+    }
+    val.object([
+        ("revision", val.uint(e.revision)),
+        ("definitions", .Object(val.Fields { keys: keys.names, items: keys.items })),
+        ("inputs", val.strs(e.plan.inputs.names)), ("clock", val.bool(e.plan.clock)), ("state", numbers(e.state)),
+        ("outputs", names_value(p.outputs)), ("evaluated", val.uint(e.evaluated)), ("order", order), ("recomputed", recomputed),
+    ])
+}
+
+pub fn numbers(t: Table<f64>) -> val.Value {
+    let f = val.Fields {}
+    for i in 0..t.len() { f.push(t.names[i], val.num(t.items[i])) }
+    .Object(move f)
+}

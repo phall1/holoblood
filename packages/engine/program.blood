@@ -1,0 +1,119 @@
+/// A `.holo` document: named fields only, no unknown or repeated keys.
+namespace engine
+
+const LIMIT: u64 = 1_048_576
+const MAX_ELEMENTS: u64 = 8_388_608
+
+@derive(Eq)
+pub struct Node {
+    op: str = ""
+    args: Vec<str> = []
+    value: Option<f64> = .None
+    values: Option<Vec<f64>> = .None
+    name: Option<str> = .None
+}
+
+/// Tables are sorted, so the order things were written in never matters.
+@derive(Eq)
+pub struct Program {
+    version: u64 = 0
+    size: u64 = 0
+    nodes: Table<Node> = Table {}
+    outputs: Table<str> = Table {}
+    next: Table<str> = Table {}
+}
+
+pub fn Program.parse(source: str) -> Program fails { val.Fail } {
+    if source.len() > LIMIT { fail val.Fail { message: "program exceeds 1 MiB" } }
+    let raw = val.parse_unique(source)?
+    let .Some(nodes) = raw.object_of("nodes") else { fail val.Fail { message: "expected program with a nodes object" } }
+    for i in 0..nodes.len() {
+        if !nodes.items[i].is_object() { fail val.Fail { message: "${nodes.keys[i]}: expected a node object" } }
+    }
+    let p = read_program(raw)?
+    // No value's canonical text is sixteen times what it was read from.
+    if source.len() > LIMIT / 16 && p.to_value().encode().len() > LIMIT {
+        fail val.Fail { message: "canonical program exceeds 1 MiB" }
+    }
+    p
+}
+
+priv fn read_program(raw: val.Value) -> Program fails { val.Fail } {
+    let p = Program {}
+    let f = read_map(raw)?
+    for i in 0..f.len() {
+        let v = f.items[i]
+        match f.keys[i] {
+            "version" => { p.version = read_whole(v, "u32", 4_294_967_295)? }
+            "size" => { p.size = read_whole(v, "usize", 18_446_744_073_709_551_615)? }
+            "nodes" => { p.nodes = read_nodes(v)? }
+            "outputs" => { p.outputs = read_bindings(v)? }
+            "next" => { p.next = read_bindings(v)? }
+            _ => fail unknown_field(f.keys[i], ["version", "size", "nodes", "outputs", "next"])
+        }
+    }
+    for key in ["version", "size", "nodes", "outputs"] {
+        if !raw.has(key) { fail val.Fail { message: "missing field `$key`" } }
+    }
+    p
+}
+
+priv fn read_nodes(v: val.Value) -> Table<Node> fails { val.Fail } {
+    let nodes: Table<Node> = Table {}
+    let f = read_map(v)?
+    for i in 0..f.len() { let _ = nodes.put(f.keys[i].clone(), read_node(f.items[i])?) }
+    nodes
+}
+
+priv fn read_bindings(v: val.Value) -> Table<str> fails { val.Fail } {
+    let names: Table<str> = Table {}
+    let f = read_map(v)?
+    for i in 0..f.len() { let _ = names.put(f.keys[i].clone(), read_str(f.items[i])?) }
+    names
+}
+
+priv fn read_node(v: val.Value) -> Node fails { val.Fail } {
+    let n = Node {}
+    let f = read_map(v)?
+    for i in 0..f.len() {
+        let item = f.items[i]
+        match f.keys[i] {
+            "op" => { n.op = read_str(item)? }
+            "args" => { n.args = read_strs(item)? }
+            "value" => { n.value = if item.is_null() { .None } else { .Some(read_f64(item)?) } }
+            "values" => { n.values = if item.is_null() { .None } else { .Some(read_f64s(item)?) } }
+            "name" => { n.name = if item.is_null() { .None } else { .Some(read_str(item)?) } }
+            _ => fail unknown_field(f.keys[i], ["op", "args", "value", "values", "name"])
+        }
+    }
+    if !v.has("op") { fail val.Fail { message: "missing field `op`" } }
+    n
+}
+
+pub fn Program.to_value(p: Program) -> val.Value {
+    let nodes = val.Fields {}
+    for i in 0..p.nodes.len() { nodes.push(p.nodes.names[i], p.nodes.items[i].to_value()) }
+    let f = val.Fields {}
+    f.push("version", val.uint(p.version))
+    f.push("size", val.uint(p.size))
+    f.push("nodes", .Object(move nodes))
+    f.push("outputs", names_value(p.outputs))
+    if p.next.len() > 0 { f.push("next", names_value(p.next)) }
+    .Object(move f)
+}
+
+priv fn Node.to_value(n: Node) -> val.Value {
+    let f = val.Fields {}
+    f.push("op", val.str(n.op))
+    if !n.args.is_empty() { f.push("args", val.strs(n.args)) }
+    if n.value is .Some(x) { f.push("value", val.num(x)) }
+    if n.values is .Some(xs) { f.push("values", val.nums(xs)) }
+    if n.name is .Some(s) { f.push("name", val.str(s)) }
+    .Object(move f)
+}
+
+priv fn names_value(t: Table<str>) -> val.Value {
+    let f = val.Fields {}
+    for i in 0..t.len() { f.push(t.names[i], val.str(t.items[i])) }
+    .Object(move f)
+}
