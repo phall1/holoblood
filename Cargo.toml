@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "web"]
+members = ["engine", "web", "player"]
 default-members = [".", "engine"]
 resolver = "3"
 
@@ -71,3 +71,12 @@ sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "04ef0834f4355
 
 [profile.dev]
 debug = 0
+
+# The browser player: one small module, fast frames.
+[profile.player]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

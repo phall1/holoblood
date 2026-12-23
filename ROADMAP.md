@@ -29,26 +29,36 @@ Baku v0.7.5 and dev use the same scene-delta watch protocol. PsychoScript
 0.0.17; the pinned revision uses 0.0.14. Neither a public compiler nor access
 to the private regex dependency was available during this check.
 
-## Blood compiler / VM
+## Stack: Rust, with the file as the contract · 2026-12-22
 
-**Blocked upstream, 2026-12-20.** [Compatibility evidence](compat/README.md)
-records the public release checks, compiler requirements and inaccessible
-regex pins. The Rust baseline runs today. Cross-VM results require an
-actual Blood toolchain and its dependencies.
+The question was which stack to build on if Blood (v0.0.19, public) matures.
+The same browser player was built three times: from the wgpu renderer, as a
+small Blood module, and as that small design in Rust. Median of interleaved
+runs on a busy Apple silicon Mac:
 
-Watch [Blood](https://github.com/anomalyco/blood) source, releases and
-prereleases. At initial inspection the repository had no public compiler;
-the [Blood VM](https://github.com/anomalyco/psychoscript/tree/dev/blood)
-also needs the pinned regex package from `blood-private`. Check both gates.
-An OpenCode automation checks GitHub every 12 hours for 60 days and sends
-one follow-up here when compiler candidates appear. Check manually after expiry.
+| | Rust, small | Blood, small | Rust, wgpu renderer |
+|---|---:|---:|---:|
+| Wasm, gzip | 52 KB | 107 KB | 920 KB |
+| Frame, 100k triangles (Node) | 1.9 ms | 3.1 ms | not measured |
+| Open, 12 MB file (Node) | 28 ms | 64 ms | not measured |
 
-1. Verify source provenance, required compiler version, package pin, C ABI and licensing.
-2. Run `compat/` against both VMs. Compare structured values, errors,
-   typed arrays, cancellation, resource caps and the same persisted world.
-3. Only after parity, add the Blood embedder behind an opt-in Cargo feature.
-   Retain Rust for reproducibility and compare end-to-end frame timings
-   before moving any numerical kernel.
+These are both small designs' speed builds. In size builds they are 47 and 97 KB.
+Three quarters of the wgpu build is its WebGL2 fallback. Edit loops tied.
+[player/](player/README.md) is the small Rust design with fixes on top.
+
+- **Blood's design advantages are real:** declared effects, cached test
+  verdicts, strict derived JSON, no `unsafe` at the wasm boundary, and
+  identical math on every target. None needs a rewrite here to be useful.
+- **Reconsider** if one Blood codebase can draw textured Earth, density and
+  particles natively and on the web, or if its wasm overtakes this player.
+- **Engine finding:** specialised loops and reused buffers ran the numeric
+  core 3 to 20 times faster in Rust. `engine/` hasn't been changed yet. Its
+  native and wasm math also differ in the last bits; the `libm` crate made
+  them identical, at some cost to native trigonometry.
+
+The [Blood PsychoScript VM](https://github.com/anomalyco/psychoscript/tree/dev/blood)
+is a separate choice. Run [`compat/`](compat/README.md) against both VMs
+before adding it behind a Cargo feature.
 
 ## Native dependencies
 

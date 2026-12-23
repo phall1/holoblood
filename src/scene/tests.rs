@@ -169,3 +169,24 @@ fn animated_particles_are_deterministic_and_bounded() {
     w.time = 1.;
     assert_ne!(a, render(&w));
 }
+
+#[test]
+fn a_solid_mesh_does_not_hide_its_own_label_but_another_one_does() {
+    let slab = |z: f32| json!({"points":[[-1.,-1.,z],[1.,-1.,z],[0.,1.,z]]});
+    let solid = |data| Entity {
+        kind: "mesh".into(),
+        label: "Solid".into(),
+        data,
+        ..Default::default()
+    };
+    let mut w = World::default();
+    w.camera.pitch = 0.;
+    w.entities.insert("a".into(), solid(slab(0.5)));
+    let scene = build(&w, 800, 600);
+    assert_eq!(scene.labels.len(), 1);
+    assert_eq!(scene.points, [("a".into(), 400., 300.)]);
+    let mut front = solid(slab(1.));
+    front.label.clear();
+    w.entities.insert("b".into(), front);
+    assert!(build(&w, 800, 600).labels.is_empty());
+}

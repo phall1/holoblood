@@ -67,7 +67,8 @@ impl Frame {
 
         let mut anchors = self.anchors.iter();
         scene.points.retain(|_| {
-            let p = *anchors.next().unwrap() / self.half.extend(1.);
+            let (at, own) = anchors.next().unwrap();
+            let p = *at / self.half.extend(1.);
             for (level, bins) in levels.iter().enumerate() {
                 let side = 1 << level;
                 for &index in &bins[cell(p.y, side) * side + cell(p.x, side)] {
@@ -77,7 +78,7 @@ impl Frame {
                         return false;
                     }
                     budget -= 1;
-                    if blocks(&self.triangles[index], p) {
+                    if !own.contains(&index) && blocks(&self.triangles[index], p) {
                         return false;
                     }
                 }
@@ -110,7 +111,7 @@ mod tests {
         }
         frame.triangles.push(wire);
         frame.opaque_faces.push(0..1);
-        frame.anchors.push(Vec3::Z);
+        frame.anchors.push((Vec3::Z, 0..0));
         let mut scene = Scene::default();
         scene.points.push(("under wire".into(), 0., 0.));
         frame.occlude_with_budget(&mut scene, 0);
@@ -123,7 +124,7 @@ mod tests {
         let mut frame = Frame::new(&Default::default(), 800, 400, 0.);
         frame.triangles = vec![face([[-1., -1., 1.], [1., -1., 1.], [0., 1., 1.]]); 2];
         frame.opaque_faces.push(0..2);
-        frame.anchors = vec![Vec3::ZERO; 2];
+        frame.anchors = vec![(Vec3::ZERO, 0..0); 2];
         let mut scene = Scene::default();
         scene.points.push(("first".into(), 0., 0.));
         scene.points.push(("second".into(), 0., 0.));
@@ -157,9 +158,9 @@ mod tests {
             .push(face([[0.98, 1., 0.5], [1., 0.98, 0.5], [1., 1., 0.5]]));
         frame.opaque_faces.push(1..2);
         frame.anchors = vec![
-            Vec3::Z,
-            Vec3::new(398., 199., 0.8),
-            Vec3::new(400., 200., 0.4),
+            (Vec3::Z, 0..0),
+            (Vec3::new(398., 199., 0.8), 0..0),
+            (Vec3::new(400., 200., 0.4), 0..0),
         ];
         let mut scene = Scene::default();
         for id in ["unlabelled", "behind", "front"] {

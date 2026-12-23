@@ -69,7 +69,8 @@ pub(crate) struct Frame {
     pub(crate) focal: f32,
     pub(crate) time: f64,
     triangles: Vec<[Vertex; 3]>,
-    anchors: Vec<Vec3>,
+    // Screen position, and the entity's own triangles, which never hide it.
+    anchors: Vec<(Vec3, std::ops::Range<usize>)>,
     opaque_faces: Vec<std::ops::Range<usize>>,
     horizons: Vec<horizon::Globe>,
 }
@@ -438,7 +439,7 @@ impl Frame {
             return;
         }
         scene.points.push((id.to_owned(), xy.x, xy.y));
-        self.anchors.push(screen);
+        self.anchors.push((screen, 0..0));
         let mut r = 4.;
         if e.kind == "panel" {
             self.panel(screen, rgb, e);
@@ -547,6 +548,9 @@ impl Frame {
             self.anchors.truncate(picks);
             scene.labels.truncate(labels);
             return false;
+        }
+        for (_, own) in &mut self.anchors[picks..] {
+            *own = before..self.triangles.len();
         }
         true
     }

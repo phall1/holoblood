@@ -48,6 +48,19 @@ For another pair, use `uv run --project vision --locked vision/cli.py compare
 BEFORE AFTER --out NEW_DIRECTORY`, then `holo compare NEW_DIRECTORY -o review.html`.
 Only accepted registrations can be packaged. Use imagery you have permission to analyze.
 
+## Play a world in the browser
+
+```sh
+holo -s sort open
+holo -s sort script demo/bubble-sort.js
+holo -s sort export > player/web/sort.json
+python3 -m http.server -d player/web 8000   # open http://localhost:8000/?src=sort.json
+```
+
+The exported file is the artifact; the [player](player/README.md) is 60 KB of
+gzipped Wasm that any page can share. It plays meshes, paths, keyframes and
+camera moves, and says so when a file needs the native viewer.
+
 ## Choose a workspace
 
 Run `holo describe workspaces` for entry points. These tools use local files;
@@ -56,6 +69,7 @@ the browser and Python tools have separate dependency sets.
 | Investigation | Open |
 |---|---|
 | Navigate geography across scales | [Atlas](atlas/README.md) — local globe and cities, optional network tiles for streets, terrain, buildings and NASA imagery |
+| Share an animated mesh or path world | [Player](player/README.md) — one small module for any page; WebGPU or WebGL2 |
 | Inspect a mesh or terrain | [Studio](studio/README.md) — retained WebGL geometry, material lighting, shadows, section plane and PNG export |
 | Rank references and compare imagery | [Vision](vision/README.md) — SIFT correspondences, geometric rejection and aligned differences |
 | Search by meaning, read text and inspect detections | [Perception](perception/README.md) — local models downloaded separately; segmentation restricted to noncommercial research/evaluation |
