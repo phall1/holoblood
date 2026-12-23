@@ -1,0 +1,30 @@
+namespace font
+
+test "Latin, Greek, Cyrillic and accents have glyphs, and a missing character is a box" {
+    let f = noto()
+    for c in "αΔПā°…".chars() { assert f.glyph(c) != 0 }
+    assert f.em == 1000.0 && f.height == 1362.0
+    assert f.glyph(0x1f600) == 0 && f.glyph(0x6f22) == 0 && f.mask(0, 0.02, 0.0).is_some()
+}
+
+test "a blank moves the pen without ink" {
+    let f = noto()
+    assert f.advance(f.glyph(' ')) > 0.0 && f.mask(f.glyph(' '), 0.02, 0.0).is_none()
+    assert f.advance(f.glyph('W')) > f.advance(f.glyph('i'))
+}
+
+test "coverage is the area inside, wherever the glyph falls between pixels" {
+    let f = noto()
+    for x in [0.0f32, 0.25, 7.6] {
+        let .Some(m) = f.mask(f.glyph('l'), 0.1, x) else { assert false; return }
+        let area: f32 = 0.0
+        for a in m.coverage {
+            assert a >= 0.0 && a < 1.001
+            area += a
+        }
+        // The stem is one rectangle, so its area is that of the outline's bounds.
+        let o = f.outline(f.glyph('l'))
+        assert (area - (o.max.x - o.min.x) * (o.max.y - o.min.y) * 0.01).abs() < 0.01
+        assert m.y < 0 && m.y + m.h.to_i32() == 0
+    }
+}

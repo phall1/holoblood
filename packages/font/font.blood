@@ -1,0 +1,93 @@
+/// The embedded face. Its tables are trusted: this reads what Noto Sans has, not any TrueType file.
+namespace font
+
+pub struct Font {
+    data: Vec<u8>
+    cmap: u64
+    glyf: u64
+    loca: u64
+    hmtx: u64
+    metrics: u64
+    /// Units per em, and from the lowest descender to the highest ascender.
+    em: f32
+    height: f32
+}
+
+/// Unpacks the face, which takes about a millisecond: keep it to draw more than once.
+pub fn noto() -> Font {
+    let packed = std.enc.base64_decode_vec(NOTO, .Standard) ?? []
+    let data = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: NOTO_BYTES, size_hint: NOTO_BYTES }) ?? []
+    let (head, hhea) = (table(data, "head"), table(data, "hhea"))
+    Font {
+        cmap: windows_map(data, table(data, "cmap"))
+        glyf: table(data, "glyf")
+        loca: table(data, "loca")
+        hmtx: table(data, "hmtx")
+        metrics: u16_at(data, hhea + 34)
+        em: u16_at(data, head + 18).to_f32()
+        height: (i16_at(data, hhea + 4) - i16_at(data, hhea + 6)).to_f32()
+        data
+    }
+}
+
+/// The glyph for a character; 0, a box, when there is none.
+pub fn Font.glyph(f: Font, c: u32) -> u64 {
+    if c > 0xffff { return 0 }
+    let d: view Vec<u8> = f.data
+    let code = c.to_u64()
+    let doubled = u16_at(d, f.cmap + 6)
+    let (ends, starts) = (f.cmap + 14, f.cmap + 16 + doubled)
+    let (from, to) = (0u64, doubled / 2)
+    while from < to {
+        let mid = (from + to) / 2
+        if u16_at(d, ends + mid * 2) < code { from = mid + 1 } else { to = mid }
+    }
+    if from == doubled / 2 || u16_at(d, starts + from * 2) > code { return 0 }
+    let delta = u16_at(d, starts + doubled + from * 2)
+    let slot = starts + doubled * 2 + from * 2
+    let offset = u16_at(d, slot)
+    if offset == 0 { return (code + delta) & 0xffff }
+    let id = u16_at(d, slot + offset + (code - u16_at(d, starts + from * 2)) * 2)
+    if id == 0 { 0 } else { (id + delta) & 0xffff }
+}
+
+/// How far a glyph moves the pen, in font units.
+pub fn Font.advance(f: Font, glyph: u64) -> f32 {
+    u16_at(f.data, f.hmtx + std.num.min(glyph, f.metrics - 1) * 4).to_f32()
+}
+
+/// Where the glyph's description lies in the file; nothing for a blank.
+pub fn Font.description(f: Font, glyph: u64) -> Option<u64> {
+    let (at, end) = (u32_at(f.data, f.loca + glyph * 4), u32_at(f.data, f.loca + glyph * 4 + 4))
+    if at < end { .Some(f.glyf + at) } else { .None }
+}
+
+@inline
+priv fn u16_at(d: Vec<u8>, at: u64) -> u64 { (d[at].to_u64() << 8) | d[at + 1].to_u64() }
+
+@inline
+priv fn i16_at(d: Vec<u8>, at: u64) -> i64 {
+    let n = u16_at(d, at).to_i64()
+    if n < 0x8000 { n } else { n - 0x10000 }
+}
+
+@inline
+priv fn u32_at(d: Vec<u8>, at: u64) -> u64 { (u16_at(d, at) << 16) | u16_at(d, at + 2) }
+
+priv fn table(d: Vec<u8>, name: str) -> u64 {
+    let wanted = std.bytes.of_str(name)
+    for i in 0..u16_at(d, 4) {
+        let entry = 12 + i * 16
+        if std.bytes.eq(d[entry..entry + 4], wanted) { return u32_at(d, entry + 8) }
+    }
+    0
+}
+
+/// The character map for Windows and Unicode's first plane.
+priv fn windows_map(d: Vec<u8>, cmap: u64) -> u64 {
+    for i in 0..u16_at(d, cmap + 2) {
+        let entry = cmap + 4 + i * 8
+        if u16_at(d, entry) == 3 && u16_at(d, entry + 2) == 1 { return cmap + u32_at(d, entry + 4) }
+    }
+    0
+}

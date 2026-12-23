@@ -128,6 +128,16 @@ pub fn object(move members: Vec<(str, Value)>) -> Value {
 
 // Reading
 
+/// Removes and returns the value of `key`, leaving null there; null when absent.
+pub fn Value.take(mut v: Value, key: str) -> Value {
+    if !v.is_object() { return .Null }
+    let f = v.take_fields() ?? Fields {}
+    let out: Value = .Null
+    if f.find(key) is .Some(i) { out = std.mem.replace(mut f.items[i], .Null) }
+    v = .Object(move f)
+    out
+}
+
 pub fn Value.get(v: Value, key: str) -> Option<view Value> {
     match v {
         .Object(f) => loop (i: u64 = 0) {
