@@ -1,5 +1,4 @@
 // Stand-ins until `scene.build` and `script.execute` land.
 namespace room
 
-priv fn build_scene(_w: world.World, _width: u32, _height: u32) -> scene.Scene { scene.Scene {} }
 priv fn execute(_w: world.World, _code: str) -> (world.World, val.Value) fails { val.Fail } { fail val.Fail { message: "no script engine yet" } }

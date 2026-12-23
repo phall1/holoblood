@@ -292,7 +292,7 @@ priv fn Projection.contains(p: Projection, x: f32, y: f32) -> bool {
 
 priv fn Projection.pick_cell(p: Projection, x: f32, y: f32, w: world.World) -> Option<world.Cell> needs { real.Libm } {
     let .Some(layer) = p.scene.density else { return .None }
-    match w.density { .Some(d) => pick_cell(layer, d, x * p.scale, y * p.scale), .None => .None }
+    match w.density { .Some(d) => layer.pick(d, x * p.scale, y * p.scale), .None => .None }
 }
 
 priv fn is_marker(w: world.World, id: str) -> bool {

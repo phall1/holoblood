@@ -18,7 +18,7 @@ pub struct Projection {
 
 pub fn Projection.build(w: world.World, width: u32, height: u32, scale: f32) -> Projection needs { real.Libm } {
     let sampled = w.entities.len() > MAX_MARKERS && w.view != "field"
-    let s = if sampled { sparse_scene(w, width, height, scale) } else { build_scene(w, width, height) }
+    let s = if sampled { sparse_scene(w, width, height, scale) } else { scene.build(w, width, height) }
     s.points.retain { p => p.id != BACKDROP }
     Projection { scene: move s, sampled, width, height, scale }
 }
@@ -26,9 +26,9 @@ pub fn Projection.build(w: world.World, width: u32, height: u32, scale: f32) -> 
 priv fn sparse_scene(w: world.World, width: u32, height: u32, scale: f32) -> scene.Scene needs { real.Libm } {
     if w.is_animated() {
         let at = w.sample()
-        return build_scene(overview(at, width, height, scale), width, height)
+        return scene.build(overview(at, width, height, scale), width, height)
     }
-    build_scene(overview(w, width, height, scale), width, height)
+    scene.build(overview(w, width, height, scale), width, height)
 }
 
 /// The camera's basis, for binning only. `scene` still projects, clips, places and hides.
@@ -195,23 +195,4 @@ priv fn keep_links(mut links: Vec<str>, shown: std.Set<str>, mut left: u64) {
     links.retain { id => shown.contains(id) }
     if links.len() > left { links.truncate(left) }
     left -= links.len()
-}
-
-/// The density cell under a device pixel, where the ray meets the unit sphere.
-priv fn pick_cell(layer: scene.Layer, d: world.Density, x: f32, y: f32) -> Option<world.Cell> needs { real.Libm } {
-    let c = layer.camera
-    let (s, k) = (real.sin(c.yaw.to_f64()), real.cos(c.yaw.to_f64()))
-    let (p, q) = (real.sin(c.pitch.to_f64()), real.cos(c.pitch.to_f64()))
-    let forward = real.vec3(-s * q, -p, -k * q)
-    let right = real.vec3(k, 0.0, -s)
-    let up = right.cross(forward)
-    let eye = real.widen(c.target).sub(forward.scale(c.distance.to_f64()))
-    let (hw, hh) = (layer.width.to_f64() * 0.5, layer.height.to_f64() * 0.5)
-    let aim = forward.scale(hw.min(hh) * 2.45).add(right.scale(x.to_f64() - hw)).add(up.scale(hh - y.to_f64()))
-    let ray = aim.over(aim.length())
-    let along = -eye.dot(ray)
-    let t = along - (along * along + 1.0 - eye.dot(eye)).sqrt()
-    if !t.is_finite() || t <= 0.0 { return .None }
-    let v = eye.add(ray.scale(t))
-    .Some(d.grid.cell(real.degrees(real.atan2(v.x, v.z)), real.degrees(real.asin(v.y.clamp(-1.0, 1.0)))))
 }
