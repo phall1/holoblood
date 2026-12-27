@@ -10,7 +10,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     let args = try { cli.try_parse_env_as<Args>("", "")? } catch { u => return cli.report(move u) }
     args.root.text = home(args.root.text)
     try {
-        provide { engine.Math.Host, Pictures, real.Libm.Host, real.C, gpu.Metal } {
+        provide { engine.Math.Host, Pictures, real.Libm.Host, real.C, gpu.Metal, std.os.Libc, std.os.ExitCleanup } {
             if is_viewer(args.command) {
                 provide { std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost } { view(args)? }
             } else if args.command is .Demo { nodes, seed } {
@@ -39,7 +39,7 @@ priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
     try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
 }
 
-priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, engine.Math, artifact.Pictures, real.Libm, gpu.Metal } fails { val.Fail } {
+priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, engine.Math, artifact.Pictures, real.Libm, gpu.Metal, std.os.Libc, std.os.ExitCleanup } fails { val.Fail } {
     let s = store.Store.new(args.root.text)
     let name = args.session.clone()
     match args.command {
@@ -50,6 +50,7 @@ priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sy
         .Mcp => mcp.serve(s, name)?
         .Stream => stream(s, name)?
         .Watch { once } => watch(s, name, once)?
+        .Term { file, inputs, fps, max } => room.term(file.text, inputs.values.clone(), fps, max)?
         _ => emit(report(s, name, args.command)?)?
     }
 }
