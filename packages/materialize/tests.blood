@@ -58,7 +58,7 @@ test "resonance decimates only geometry" {
 
 test "decimation covers the entire input and checks skipped samples" {
     let xs = counted(48000)
-    let (points, truncated) = coordinates(curve(xs.clone()))?
+    let (points, _, truncated) = coordinates(curve(xs.clone()))?
     assert truncated && points.len() == MAX_POINTS && points[0].x == 0.0 && points[MAX_POINTS - 1].x == 47999.0
     for i in 1..points.len() {
         let gap = points[i].x - points[i - 1].x
@@ -91,4 +91,24 @@ test "rejects invalid audio" {
     assert (try wav(engine.Table {}, 44100)).is_err()
     let bad: Vec<Vec<f64>> = [[], [std.f64.INFINITY], [std.f64.NAN], [-1.1], [1.1]]
     for samples in bad { assert (try wav(audio(samples.clone()), 44100)).is_err() }
+}
+
+test "r, g, b tint points and curves, and come all together or not at all" {
+    // Three points, the one nearest the camera red: depth sorting must keep each colour on its point.
+    let t = curve([0.0, 1.0, 2.0])
+    let _ = t.put("z", [0.0, 0.0, 5.0])
+    let _ = t.put("r", [0.0, 0.0, 2.5])
+    let _ = t.put("g", [1.0])
+    let _ = t.put("b", [0.0])
+    let _ = t.put("radius_px", [2.0])
+    let dots = scene(t, 400, 400)?
+    // Twelve vertices a point, back to front: the near, red one last.
+    assert dots.vertices[24].color[0] == 2.5 && dots.vertices[24].color[1] == 1.0
+    assert dots.vertices[0].color[0] == 0.0 && dots.vertices[12].color[0] == 0.0
+    let _ = t.take("radius_px")
+    for v in scene(t, 400, 400)?.vertices { assert v.color[1] == 1.0 && v.color[2] == 0.0 }
+    let _ = t.take("b")
+    assert (try scene(t, 400, 400)).is_err()
+    let _ = t.put("b", [9.0])
+    assert (try scene(t, 400, 400)).is_err()
 }
