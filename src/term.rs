@@ -48,6 +48,23 @@ fn frame_size([cols, rows, xpx, ypx]: [u32; 4], max: u32) -> [u32; 2] {
     [(w * scale).max(1.) as u32, (h * scale).max(1.) as u32]
 }
 
+/// Halves a `w`×`h` RGBA8 frame by averaging each 2×2 block. Rendering at
+/// twice the size and folding it back lets one-pixel stars move between
+/// pixels smoothly instead of snapping, which upscaled reads as sparkle.
+fn halve(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (hw, hh) = (w / 2, h / 2);
+    let mut out = Vec::with_capacity(hw * hh * 4);
+    for y in 0..hh {
+        for x in 0..hw {
+            for c in 0..4 {
+                let at = |dx, dy| u16::from(rgba[((2 * y + dy) * w + 2 * x + dx) * 4 + c]);
+                out.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8);
+            }
+        }
+    }
+    out
+}
+
 /// RGBA8 to zlib-compressed RGB8 (Kitty `f=24,o=z`). Channels keep 5 bits:
 /// the renderer's grain then dithers the steps instead of defeating
 /// deflate, cutting a 640 px frame from ~520 KB to ~190 KB on the wire.
@@ -163,8 +180,16 @@ pub fn term(file: PathBuf, inputs: Inputs, fps: f64, max: u32) -> Result<()> {
                     materialize::scene(&player.last, size[0], size[1])?
                 }
             };
-            let packed = pack(&gpu.render(&scene, size[0], size[1])?)?;
-            out.write_all(b"\x1b[H")?;
+            // The scene is laid out at `size`, so points keep their size when
+            // drawn at twice it and halved.
+            let [w2, h2] = size.map(|n| n * 2);
+            let packed = pack(&halve(
+                &gpu.render(&scene, w2, h2)?,
+                w2 as usize,
+                h2 as usize,
+            ))?;
+            // Synchronized output: the image and status line land as one frame.
+            out.write_all(b"\x1b[?2026h\x1b[H")?;
             out.write_all(&kitty(&packed, size, ws[0], rows))?;
             let status = format!(
                 " {name} · {:.0} fps · {}",
@@ -180,7 +205,11 @@ pub fn term(file: PathBuf, inputs: Inputs, fps: f64, max: u32) -> Result<()> {
                 .filter(|c| !c.is_control())
                 .take(ws[0] as usize)
                 .collect();
-            write!(out, "\x1b[{};1H\x1b[2K\x1b[2m{status}\x1b[0m", ws[1])?;
+            write!(
+                out,
+                "\x1b[{};1H\x1b[2K\x1b[2m{status}\x1b[0m\x1b[?2026l",
+                ws[1]
+            )?;
             out.flush()?;
             let spent = tick.elapsed();
             if let Some(rest) = period.checked_sub(spent) {
@@ -218,6 +247,17 @@ mod tests {
             STANDARD.encode(&png).len().div_ceil(4096)
         );
         assert!(s.contains("\x1b_Gm=0;"));
+    }
+
+    #[test]
+    fn halve_averages_each_two_by_two_block() {
+        // 4x2 RGBA: left block greys 0/4/8/12, right block all 200.
+        let px = |v: u8| [v, v, v, 255];
+        let rgba: Vec<u8> = [0, 4, 200, 200, 8, 12, 200, 200]
+            .into_iter()
+            .flat_map(px)
+            .collect();
+        assert_eq!(halve(&rgba, 4, 2), [6, 6, 6, 255, 200, 200, 200, 255]);
     }
 
     #[test]
