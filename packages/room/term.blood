@@ -1,0 +1,220 @@
+/// Terminal playback of a live x/y/z program: `holo term FILE` draws into any terminal that speaks
+/// the Kitty graphics protocol (Kitty, Ghostty, WezTerm, phux panes). Saved edits reload as in
+/// `play`; JSON objects on piped standard input set named inputs, so another process can drive the
+/// picture.
+namespace room
+
+const KITTY_ID: u32 = 7031
+const CHUNK: u64 = 4096
+const ENTER: str = "\x1b[?1049h\x1b[?25l\x1b[2J"
+const LEAVE: str = "\x1b_Ga=d,d=I,i=7031,q=2\x1b\\\x1b[?25h\x1b[?1049l"
+
+/// The pixel size to render for `cols` by `rows` cells: the cells' shape (Kitty stretches the image
+/// over its placement), with the long side at most `max`. A terminal that reports no pixels gets
+/// 8 by 16 cells. `rows` leaves out the status line, which `ypx` covers too.
+pub fn frame_size(cols: u32, rows: u32, xpx: u32, ypx: u32, max: u32) -> (u32, u32) {
+    let (cw, ch): (f64, f64) = if xpx > 0 && ypx > 0 { (xpx.to_f64() / cols.to_f64(), ypx.to_f64() / (rows + 1u32).to_f64()) } else { (8.0, 16.0) }
+    let (w, h) = (cols.to_f64() * cw, rows.to_f64() * ch)
+    let scale = (max.to_f64() / w.max(h)).min(1.0)
+    ((w * scale).max(1.0).to_u32(), (h * scale).max(1.0).to_u32())
+}
+
+/// A `w` by `h` RGBA frame at half size as RGB, each pixel the mean of a 2 by 2 block, then of
+/// that and the same pixel a frame ago (`last`, which keeps this frame's means), keeping 5 bits a
+/// channel. Drawn at twice the size and folded back, one-pixel stars move between pixels smoothly
+/// instead of snapping, which a pane's upscale shows as sparkle; blending in the frame before is a
+/// one-frame motion blur, so crisp dots glide at 30 frames a second rather than strobe. The
+/// renderer's grain dithers the coarser steps, which deflate then packs about three times smaller.
+pub fn halve_rgb(rgba: [u8], w: u64, h: u64, mut last: Vec<u8>) -> Vec<u8> {
+    let (hw, hh) = (w / 2, h / 2)
+    let size = hw * hh * 3
+    let first = last.len() != size
+    if first { last = Vec.filled(size, 0) }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for y in 0..hh {
+        for x in 0..hw {
+            let top = (2 * y * w + 2 * x) * 4
+            let low = top + w * 4
+            for c in 0..3u64 {
+                let sum = rgba[top + c].to_u32() + rgba[top + 4 + c].to_u32() + rgba[low + c].to_u32() + rgba[low + 4 + c].to_u32()
+                let at = (y * hw + x) * 3 + c
+                let mean = (sum + 2) / 4
+                let shown = if first { mean } else { (mean + last[at].to_u32() + 1) / 2 }
+                last[at] = mean.to_u8()
+                out.push((shown & 0xF8).to_u8())
+            }
+        }
+    }
+    out
+}
+
+/// One Kitty transmit-and-place of zlib RGB pixels, in chunks of 4096 base64 bytes. The same image
+/// and placement ids replace the previous frame where it stands.
+pub fn kitty(packed: [u8], w: u32, h: u32, cols: u32, rows: u32) -> std.bytes.Bytes {
+    let data = std.enc.base64_str(packed, .Standard)
+    let n = data.len()
+    let out = std.bytes.Bytes.with_capacity(n + 64 * (n / CHUNK + 1))
+    let at: u64 = 0
+    let first = true
+    while first || at < n {
+        let end: u64 = std.num.min(at + CHUNK, n)
+        let more: u32 = if end < n { 1 } else { 0 }
+        if first {
+            out.push_str("\x1b_Ga=T,f=24,o=z,s=$w,v=$h,i=$KITTY_ID,p=1,q=2,C=1,c=$cols,r=$rows,m=$more;")
+        } else {
+            out.push_str("\x1b_Gm=$more;")
+        }
+        out.push_str(data[at..end])
+        out.push_str("\x1b\\")
+        first = false
+        at = end
+    }
+    out
+}
+
+/// Lines of piped standard input, read without waiting. A terminal on standard input sends none.
+priv struct Feed { open: bool, pending: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// The input objects that arrived whole since the last call, and the first complaint.
+priv fn Feed.drain(mut f: Feed, mut into: engine.Table<f64>) -> str needs { std.os.Libc } {
+    let note: str = ""
+    let chunk: Vec<u8> = Vec.filled(65536, 0)
+    while f.open {
+        let batch = std.os.poll_batch(0, std.os.POLLIN)
+        let ready: i32 = try { std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0)? } catch { std.os.Errno { .. } => 0 }
+        if ready <= 0 { break }
+        let got: i64 = try { std.os.Libc.read(0, mut chunk)? } catch { std.os.Errno { .. } => 0 }
+        if got <= 0 {
+            f.open = false
+            break
+        }
+        f.pending.push_bytes(chunk[0..got.to_u64()])
+    }
+    let text = f.pending.view_range(0, f.pending.len())
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text[i] != '\n' { continue }
+        let line = std.text.from_utf8_lossy(text[start..i])
+        start = i + 1
+        if line.trim().is_empty() { continue }
+        try {
+            let update = engine.parse_inputs(line)?
+            for k in 0..update.names.len() { let _ = into.put(update.names[k].clone(), update.items[k]) }
+        } catch { val.Fail { message } => if note.is_empty() { note = "input: $message" } }
+    }
+    let rest: Vec<u8> = text[start..text.len()].to_vec()
+    f.pending.clear()
+    f.pending.push_bytes(rest)
+    note
+}
+
+/// The last part of `path`.
+priv fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    parts.get_cloned(parts.len() - 1) ?? path.clone()
+}
+
+/// `text` without control bytes, cut to at most `width` bytes on a character boundary.
+priv fn printable(text: str, width: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) { if b >= 32 && b != 127 { out.push_byte(b) } }
+    let s = std.text.from_utf8_lossy(out.view_range(0, out.len()))
+    if s.len() <= width { return s }
+    std.text.from_utf8_lossy(std.bytes.of_str(s)[0..s.floor_char_boundary(width)])
+}
+
+/// Plays the program in `file` in the terminal on standard output until interrupted, at up to `fps`
+/// frames a second and at most `max` pixels across.
+pub fn term(file: str, move inputs: engine.Table<f64>, fps: f64, max: u32)
+    needs { engine.Math, gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup }
+    fails { val.Fail }
+{
+    let p = load_player(file, move inputs)?
+    let gpu_frames = gpu.Headless.new()?
+    defer gpu.Headless.close(move gpu_frames)
+    let piped = try { let _ = std.os.term_winsize(0)?; false } catch { std.os.Errno { .. } => true }
+    let feed = Feed { open: piped }
+    let name = base_name(file)
+    // A signal or a crash puts the screen back too.
+    let _ = std.os.ExitCleanup.register(1, std.bytes.of_str(LEAVE), -1, 0) catch { std.os.Errno { .. } => 0 }
+    write(ENTER)?
+    let period = (1e9 / fps.max(1.0).min(60.0)).to_u64()
+    let start = std.sys.Clock.now()
+    let checked = start
+    let note = ""
+    let shown: f64 = 0.0
+    let last: Vec<u8> = []
+    loop {
+        let tick = std.sys.Clock.now()
+        let ws = std.os.term_winsize(1) catch { std.os.Errno { .. } => std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 } }
+        let cols = if ws.cols == 0 { 80u32 } else { ws.cols.to_u32() }
+        let all = if ws.rows == 0 { 24u32 } else { ws.rows.to_u32() }
+        let rows: u32 = std.num.max(all, 2u32) - 1
+        let (w, h) = frame_size(cols, rows, ws.x_pixels.to_u32(), ws.y_pixels.to_u32(), max)
+        let time = (tick - start).to_f64() / 1e9
+        let heard = feed.drain(mut p.inputs)
+        if !heard.is_empty() { note = heard }
+        if tick - checked >= RELOAD_NS {
+            checked = tick
+            try {
+                p.refresh(time, w, h)?
+                if note.starts_with("edit:") { note = "" }
+            } catch { val.Fail { message } => note = "edit: $message" }
+        }
+        let picture = try { p.sample(time, w, h)? } catch { val.Fail { message } => {
+            note = "frame: $message"
+            materialize.scene(p.last, w, h)?
+        } }
+        // Laid out at `w` by `h`, so points keep their size drawn at twice it and halved.
+        let rgba = gpu_frames.render(picture, .None, w * 2, h * 2)?
+        let packed = std.compress.deflate.deflate_zlib_level(halve_rgb(rgba, (w * 2).to_u64(), (h * 2).to_u64(), mut last), 1)
+        let frame = std.bytes.Bytes.new()
+        // Synchronized output: the image and the status line show as one frame.
+        frame.push_str("\x1b[?2026h\x1b[H")
+        let image = kitty(packed, w, h, cols, rows)
+        frame.push_bytes(image.view_range(0, image.len()))
+        let rate = shown.round().to_u64()
+        let status = printable(" $name · $rate fps · ${if note.is_empty() { "ctrl-c quits" } else { note.clone() }}", cols.to_u64())
+        frame.push_str("\x1b[$all;1H\x1b[2K\x1b[2m$status\x1b[0m\x1b[?2026l")
+        try { std.sys.Stdio.write_out(frame.view_range(0, frame.len()))? } catch { std.sys.IoError { .. } => break }
+        let spent = std.sys.Clock.now() - tick
+        if spent < period { std.sys.Clock.sleep(std.time.millis(((period - spent) / 1_000_000).to_i64())) }
+        shown = shown * 0.9 + 0.1 * 1e9 / (std.sys.Clock.now() - tick).to_f64()
+    }
+    let _ = std.os.ExitCleanup.finish()
+}
+
+priv fn write(text: str) needs { std.sys.Stdio } fails { val.Fail } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { e => fail store.io_fail(e) }
+}
+
+test "a frame keeps the cells' shape under the cap" {
+    assert frame_size(100, 40, 0, 0, 2000) == (800, 640)
+    assert frame_size(100, 40, 0, 0, 400) == (400, 320)
+    // 10 by 20 pixel cells reported for 41 rows, one of them the status line.
+    assert frame_size(100, 40, 1000, 820, 4000) == (1000, 800)
+}
+
+test "halving averages each block, drops alpha, keeps five bits and blends the frame before" {
+    // 4 by 2 pixels: the left block greys 0, 4, 8 and 12, the right one all 200.
+    let rgba: Vec<u8> = []
+    for v in [0u8, 4, 200, 200, 8, 12, 200, 200] { rgba.push_bytes([v, v, v, 255]) }
+    let last: Vec<u8> = []
+    assert halve_rgb(rgba, 4, 2, mut last) == [0u8, 0, 0, 200, 200, 200]
+    assert last == [6u8, 6, 6, 200, 200, 200]
+    // The next frame is all 100: the left pixel blends to 53, the right to 150, and each keeps 100.
+    let grey: Vec<u8> = []
+    for _ in 0..8u64 { grey.push_bytes([100u8, 100, 100, 255]) }
+    assert halve_rgb(grey, 4, 2, mut last) == [48u8, 48, 48, 144, 144, 144]
+    assert last == [100u8, 100, 100, 100, 100, 100]
+}
+
+test "chunks carry one header and the last closes with m=0" {
+    let packed: Vec<u8> = Vec.filled(9000, 7)
+    let out = kitty(packed, 4, 3, 80, 23)
+    let s = std.text.from_utf8_lossy(out.view_range(0, out.len()))
+    assert s.starts_with("\x1b_Ga=T,f=24,o=z,s=4,v=3,i=7031,p=1,q=2,C=1,c=80,r=23,m=1;")
+    assert s.split("a=T").len() == 2
+    assert s.contains("\x1b_Gm=0;")
+    assert s.split("\x1b\\").len() - 1 == (std.enc.base64_str(packed, .Standard).len() + CHUNK - 1) / CHUNK
+}

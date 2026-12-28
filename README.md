@@ -128,6 +128,9 @@ on one timeline. Any object can carry a source, a confidence and a status.
 - `holo ingest demo/quakes.geojson` reads GeoJSON or telemetry. `holo density` counts lon,lat rows into a globe.
 - `holo play demo/feedback.holo` runs a [`.holo` program](packages/engine/README.md), a small numeric
   file, and reloads it when you save.
+- `holo term demo/feedback.holo --inputs '{"speed":0.015}'` plays one inside a terminal that speaks
+  Kitty graphics (Ghostty, Kitty, WezTerm, a phux pane). A JSON object per line on piped standard
+  input sets its inputs: [integrations/phux](integrations/phux) draws your agents as a live galaxy.
 - `holo -s baltic run --maritime maritime/data examples/baltic.json` joins ships, sanctions, companies and
   ports from [public records](maritime/README.md), all at once or not at all.
 
