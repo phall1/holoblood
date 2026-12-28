@@ -6,7 +6,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 holo=${HOLO_BIN:-holo}
 phux=${PHUX_BIN:-phux}
-command -v "$holo" >/dev/null || { echo "holo not found: build it (`blood build holo.main --release -o build/holo`) and put build/ on PATH, or set HOLO_BIN" >&2; exit 127; }
+command -v "$holo" >/dev/null || { echo 'holo not found: build it (blood build holo.main --release -o build/holo) and put build/ on PATH, or set HOLO_BIN' >&2; exit 127; }
 while :; do
   "$phux" agent list 2>/dev/null |
     awk -F '\t' 'NF >= 4 { c[$4]++; n++ }
