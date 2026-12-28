@@ -1,0 +1,442 @@
+/// A live x/y/z program as a tile of phux 2.0: `phux creator run -- holo tile FILE`. Speaks phux's
+/// creator protocol, one JSON object a line on standard input and output, and draws only while
+/// somebody looks: JPEGs for the apps, and PNGs for terminals, which take nothing else. A drag orbits, the wheel zooms, the arrows turn, Space stops and Home resets.
+namespace room
+
+/// `NAME` is the part of the creator's name after the last dot. The methods are named as phux's own
+/// tiles name theirs, so `phux agent page drag` and `phux agent surface snapshot` work here too.
+const DECLARATION: str = r#"{"name":"io.phall.holo.NAME","version":"1.0.0","contract":1,"flavors":[{
+"name":"scene","title":"HoloBlood scene","opens":false,"options_format":"holo.none/1",
+"outputs":[{"name":"picture","delivery":"snapshot","formats":["image/jpeg"],"watch":{"verbs":["observe"]}},
+{"name":"sharp","delivery":"snapshot","formats":["image/png"],"watch":{"verbs":["observe"]}}],
+"input":["terminal.event/1"],"size":"pixels","methods":[
+{"name":"look","effect":"read","need":{"verbs":["observe"]},"drives":false,"repeat":"safe","timeout_ms":10000,"args_schema":"{\"type\":\"object\"}"},
+{"name":"set","effect":"write","need":{"verbs":["input"]},"drives":true,"repeat":"once","timeout_ms":10000,"args_schema":"{\"type\":\"object\",\"additionalProperties\":{\"type\":\"number\"}}"},
+{"name":"drag","effect":"write","need":{"verbs":["input"]},"drives":true,"repeat":"once","timeout_ms":10000,"args_schema":"{\"type\":\"object\",\"properties\":{\"x1\":{\"type\":\"number\"},\"y1\":{\"type\":\"number\"},\"x2\":{\"type\":\"number\"},\"y2\":{\"type\":\"number\"}},\"required\":[\"x1\",\"y1\",\"x2\",\"y2\"]}"},
+{"name":"scroll","effect":"write","need":{"verbs":["input"]},"drives":true,"repeat":"once","timeout_ms":10000,"args_schema":"{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"number\"},\"dy\":{\"type\":\"number\"}},\"required\":[\"dy\"]}"}],
+"facts":{"placeable":true,"needs_binding":false,"can_be_bound_to":false,"can_run_again":false,"controllable":true,"ends_with":"itself","holds_server":false,"converses":false}}]}"#
+
+/// Radians that a drag along the shorter side turns.
+const DRAG: f64 = 3.0
+const QUALITY: u32 = 82
+
+/// Where the person turned the scene to. The first is `materialize.Camera`'s own view.
+@derive(Copy, Eq)
+priv struct Orbit { yaw: f64 = 0.3456, pitch: f64 = 0.2576, zoom: f64 = 1.0 }
+
+/// Turned as by a hand that moved `dx` and `dy` pixels over a picture of `size`.
+priv fn Orbit.dragged(o: Orbit, dx: f64, dy: f64, size: (u32, u32)) -> Orbit {
+    let per = DRAG / std.num.max(std.num.min(size.0, size.1), 1u32).to_f64()
+    o.by(-dx * per, dy * per)
+}
+
+/// Stops short of straight up and down, where a camera has no upright.
+priv fn Orbit.by(o: Orbit, yaw: f64, pitch: f64) -> Orbit { Orbit { yaw: o.yaw + yaw, pitch: (o.pitch + pitch).max(-1.5).min(1.5), zoom: o.zoom } }
+priv fn Orbit.nearer(o: Orbit, by: f64) -> Orbit { Orbit { yaw: o.yaw, pitch: o.pitch, zoom: (o.zoom * by).max(0.25).min(8.0) } }
+priv fn Orbit.camera(o: Orbit) -> materialize.Camera needs { engine.Math } {
+    let level = engine.Math.cos(o.pitch)
+    materialize.Camera { eye: real.vec3(engine.Math.sin(o.yaw) * level, engine.Math.sin(o.pitch), engine.Math.cos(o.yaw) * level), zoom: o.zoom }
+}
+
+/// What a person does in the tile: phux's `terminal.event/1`, big endian. Others are let go.
+@derive(Copy, Eq)
+priv enum Did { Nothing, Key { code: u32 }, Down { x: f64, y: f64 }, Up, Move { x: f64, y: f64 }, Wheel { up: bool } }
+
+priv fn did(body: [u8]) -> Did {
+    if body.len() < 9 { return .Nothing }
+    let (what, which) = (std.bytes.load_u32_be(body, 1), std.bytes.load_u32_be(body, 5))
+    if body[0] == 0 { return if what == 0 { .Nothing } else { .Key { code: which } } }
+    if body[0] != 1 || body.len() < 27 { return .Nothing }
+    let (x, y) = (std.f64.from_bits(std.bytes.load_u64_be(body, 11)), std.f64.from_bits(std.bytes.load_u64_be(body, 19)))
+    if !x.is_finite() || !y.is_finite() { return .Nothing }
+    match (what, which) {
+        (0, 1) => .Down { x, y }
+        (0, 4) => .Wheel { up: true }
+        (0, 5) => .Wheel { up: false }
+        (1, 1) => .Up
+        (2, _) => .Move { x, y }
+        _ => .Nothing
+    }
+}
+
+/// The outputs that `DECLARATION` names, in its order.
+const OUTPUTS: [(str, str); 2] = [("picture", "image/jpeg"), ("sharp", "image/png")]
+
+/// Lines to phux, in order, and never more than it gave credit for. Of pictures only the newest
+/// of each output waits, and only behind all else.
+priv struct Outbox { credit: u64 = 0, lines: Vec<str> = [], pictures: [str; 2] = ["", ""] }
+
+priv fn Outbox.flush(mut o: Outbox) needs { std.sys.Stdio } fails { val.Fail } {
+    let sent: u64 = 0
+    while sent < o.lines.len() && o.lines[sent].len() <= o.credit {
+        o.credit -= o.lines[sent].len()
+        write(o.lines[sent])?
+        write("\n")?
+        sent += 1
+    }
+    if sent > 0 { o.lines = [o.lines[i].clone() for i in sent..o.lines.len()] }
+    for k in 0..2u64 {
+        if !o.lines.is_empty() || o.pictures[k].is_empty() || o.pictures[k].len() > o.credit { continue }
+        o.credit -= o.pictures[k].len()
+        write(o.pictures[k])?
+        write("\n")?
+        o.pictures[k] = ""
+    }
+}
+
+/// What must outlive the process: phux's password for this creator, and how many tiles were closed.
+/// phux never takes a closed tile's id again without a person asking, so the next one gets a new id.
+priv struct Kept { path: str, proof: str = "", closed: u64 = 0 }
+
+priv fn Kept.open(path: str) -> Kept needs { std.sys.Fs } fails { val.Fail } {
+    let k = Kept { path: path.clone() }
+    if !(try { store.present(path)? } catch { e => fail store.io_fail(e) }) { return k }
+    let v = val.parse(read_program(path)?)?
+    k.proof = text_at(v, "proof")
+    k.closed = v.u64_of("closed") ?? 0
+    k
+}
+
+/// Only its owner may read it.
+priv fn Kept.save(k: Kept) needs { std.sys.Fs } fails { val.Fail } {
+    let text = val.object([("proof", val.str(k.proof)), ("closed", val.uint(k.closed))]).encode()
+    let staging = "${k.path}.new"
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staging), .ReadWriteCreateTrunc, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        std.sys.Fs.rename(staging, k.path)?
+    } catch { e => fail store.io_fail(e).within(k.path) }
+}
+
+priv struct Tile {
+    player: Player
+    name: str
+    title: str
+    kept: Kept
+    out: Outbox = Outbox {}
+    generation: u64 = 0
+    block: str = ""
+    run: u64 = 0
+    watched: [bool; 2] = [false, false]
+    /// Device pixels.
+    size: (u32, u32)
+    max: u32
+    orbit: Orbit = Orbit {}
+    /// Where the pointer was while the left button is held.
+    held: Option<(f64, f64)> = .None
+    stopped: bool = false
+    /// The program's seconds, which run only while it is drawn.
+    time: f64 = 0.0
+    /// A picture is due though the program stands still.
+    stale: bool = true
+    over: bool = false
+    last: Vec<u8> = []
+}
+
+priv fn Tile.external(t: Tile) -> str { "${t.name}-${t.kept.closed}" }
+
+/// Sends `type` about this tile's run.
+priv fn Tile.say(mut t: Tile, kind: str, move members: Vec<(str, val.Value)>) {
+    let all: Vec<(str, val.Value)> = [("type", val.str(kind)), ("generation", val.uint(t.generation))]
+    if !t.block.is_empty() {
+        all.push(("block", val.str(t.block)))
+        all.push(("run", val.uint(t.run)))
+    }
+    for m in members { all.push((m.0.clone(), m.1.clone())) }
+    t.out.lines.push(val.object(move all).encode())
+}
+
+/// The first message, which costs no credit.
+priv fn Tile.register(t: Tile) needs { std.sys.Stdio } fails { val.Fail } {
+    let declaration = val.parse(DECLARATION.replace("holo.NAME", "holo.${t.name}"))?
+    let all: Vec<(str, val.Value)> = [("type", val.str("creator_register")), ("declaration", move declaration)]
+    if !t.kept.proof.is_empty() { all.push(("proof", val.str(t.kept.proof))) }
+    write(val.object(move all).encode())?
+    write("\n")?
+}
+
+/// The picture's size: the tile's shape, with the long side at most `max`.
+priv fn Tile.pixels(t: Tile) -> (u32, u32) {
+    let long = std.num.max(t.size.0, std.num.max(t.size.1, 1u32)).to_f64()
+    let scale = (t.max.to_f64() / long).min(1.0)
+    ((t.size.0.to_f64() * scale).max(16.0).to_u32(), (t.size.1.to_f64() * scale).max(16.0).to_u32())
+}
+
+/// Whether somebody waits for a picture of output `k`.
+priv fn Tile.wants(t: Tile, k: u64) -> bool { t.watched[k] && t.out.pictures[k].is_empty() }
+
+/// The program now. The film, which `goes_on`, takes a step and has motion blur. A look
+/// changes neither the program nor the film, and is sharp.
+priv fn Tile.draw(mut t: Tile, mut g: gpu.Headless, goes_on: bool) -> image.Image needs { engine.Math, gpu.Metal, real.Libm } fails { val.Fail } {
+    let (w, h) = t.pixels()
+    if goes_on { let _ = t.player.sample(t.time, w, h)? }
+    let draft = t.player.engine.clone()
+    let outputs = if goes_on { t.player.last.clone() } else { draft.frame(t.time, t.player.inputs)? }
+    let picture = materialize.scene_from(outputs, w, h, t.orbit.camera())?
+    let rgba = g.render(picture, .None, w * 2, h * 2)?
+    let alone: Vec<u8> = []
+    let pixels = if goes_on { halve(rgba, (w * 2).to_u64(), (h * 2).to_u64(), mut t.last, 4, 255) } else { halve(rgba, (w * 2).to_u64(), (h * 2).to_u64(), mut alone, 4, 255) }
+    image.Image { w, h, pixels: move pixels }
+}
+
+priv fn encoded_as(p: image.Image, k: u64) -> Vec<u8> fails { val.Fail } {
+    try { if k == 0 { image.jpeg_encode_420(p, QUALITY)? } else { image.png_encode(p)? } } catch { _ => fail val.Fail { message: "encode ${OUTPUTS[k].1}" } }
+}
+
+priv fn Tile.show(mut t: Tile, k: u64, file: [u8]) {
+    let snapshot = val.object([("format", val.str(OUTPUTS[k].1)), ("body", val.str(std.enc.base64_str(file, .Standard)))])
+    t.out.pictures[k] = val.object([("type", val.str("block_output")), ("generation", val.uint(t.generation)), ("block", val.str(t.block)),
+        ("run", val.uint(t.run)), ("output", val.str(OUTPUTS[k].0)), ("item", val.object([("snapshot", move snapshot)]))]).encode()
+}
+
+priv fn Tile.turn(mut t: Tile, to: Orbit) { if to != t.orbit { t.orbit = to; t.stale = true } }
+
+priv fn Tile.takes(mut t: Tile, what: Did) {
+    match what {
+        .Key { code: 63 } => { t.stopped = !t.stopped }
+        .Key { code: 71 } => t.turn(Orbit {})
+        .Key { code: 75 } => t.turn(t.orbit.by(0.0, -0.1))
+        .Key { code: 76 } => t.turn(t.orbit.by(-0.1, 0.0))
+        .Key { code: 77 } => t.turn(t.orbit.by(0.1, 0.0))
+        .Key { code: 78 } => t.turn(t.orbit.by(0.0, 0.1))
+        .Down { x, y } => { t.held = .Some((x, y)) }
+        .Up => { t.held = .None }
+        .Move { x, y } => if t.held is .Some(was) {
+            t.turn(t.orbit.dragged(x - was.0, y - was.1, t.size))
+            t.held = .Some((x, y))
+        }
+        .Wheel { up } => t.turn(t.orbit.nearer(if up { 1.1 } else { 1.0 / 1.1 }))
+        _ => {}
+    }
+}
+
+/// Puts named numbers into the program's inputs; one that it does not have changes nothing.
+priv fn Tile.set(mut t: Tile, text: str) fails { val.Fail } {
+    let update = engine.parse_inputs(text)?
+    for name in update.names { val.ensure(t.player.inputs.has(name), "there is no input $name")? }
+    for k in 0..update.names.len() { let _ = t.player.inputs.put(update.names[k].clone(), update.items[k]) }
+    t.stale = true
+}
+
+/// Answers a call: its format and its bytes.
+priv fn Tile.called(mut t: Tile, mut g: gpu.Headless, method: str, text: str) -> (str, Vec<u8>) needs { engine.Math, gpu.Metal, real.Libm } fails { val.Fail } {
+    if method == "look" { return (OUTPUTS[0].1.clone(), encoded_as(t.draw(mut g, false)?, 0)?) }
+    if method == "set" {
+        t.set(text)?
+    } else {
+        let v = val.parse(text)?
+        if method == "drag" {
+            let (dx, dy) = ((v.f64_of("x2") ?? 0.0) - (v.f64_of("x1") ?? 0.0), (v.f64_of("y2") ?? 0.0) - (v.f64_of("y1") ?? 0.0))
+            t.turn(t.orbit.dragged(dx, dy, t.pixels()))
+        } else if method == "scroll" {
+            t.turn(t.orbit.nearer(if (v.f64_of("dy") ?? 0.0) < 0.0 { 1.1 } else { 1.0 / 1.1 }))
+        } else { fail val.Fail { message: "there is no $method here" } }
+    }
+    ("application/json", std.bytes.of_str("{}"))
+}
+
+priv fn text_at(v: val.Value, key: str) -> str {
+    if v.get(key) is .Some(x) { if x.as_str() is .Some(s) { return s.to_owned() } }
+    ""
+}
+
+priv fn decoded(text: str) -> Vec<u8> fails { val.Fail } {
+    try { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? } catch { _ => fail val.Fail { message: "damaged base64" } }
+}
+
+priv fn Tile.answer(mut t: Tile, mut g: gpu.Headless, v: val.Value) needs { engine.Math, gpu.Metal, real.Libm } {
+    let answer = try {
+        let call = val.need(v.get("call"), "a call without a call")?
+        let args: Vec<u8> = if call.get("args") is .Some(a) { decoded(text_at(a, "bytes"))? } else { [] }
+        let text = if args.is_empty() { "{}" } else { std.text.from_utf8_lossy(args) }
+        let (format, bytes) = t.called(mut g, text_at(call, "method"), text)?
+        val.object([("ok", val.object([("format", val.str(format)), ("bytes", val.str(std.enc.base64_str(bytes, .Standard)))]))])
+    } catch { val.Fail { message } => val.object([("failed", val.object([("refused", val.object([("why", val.str(message))]))]))]) }
+    t.out.lines.push(val.object([("type", val.str("block_result")), ("request", val.uint(v.u64_of("request") ?? 0)), ("answer", move answer)]).encode())
+}
+
+/// Begins, or goes on with, the block that phux knows this tile by.
+priv fn Tile.ready(mut t: Tile, v: val.Value) needs { std.sys.Fs } fails { val.Fail } {
+    t.kept.proof = text_at(v, "proof")
+    t.kept.save()?
+    t.generation = v.u64_of("generation") ?? 0
+    if v.get("limits") is .Some(l) { t.out.credit = l.u64_of("credit") ?? 0 }
+    t.announce()
+    t.say("list_done", [])
+}
+
+priv fn Tile.announce(mut t: Tile) {
+    t.say("block_announce", [("announce", val.object([("external", val.str(t.external())), ("flavor", val.str("scene")), ("name", val.str(t.title))]))])
+}
+
+priv fn Tile.announced(mut t: Tile, v: val.Value) needs { std.sys.Fs } fails { val.Fail } {
+    let answer = val.need(v.get("answer"), "phux did not say what became of the tile")?
+    if answer.get("ok") is .Some(ok) {
+        let known: view val.Value = if ok.get("new") is .Some(n) { n } else { val.need(ok.get("known"), "phux did not name the tile")? }
+        if known.get("block") is .Some(at) { t.block = text_at(at, "block") }
+        val.ensure(!t.block.is_empty(), "phux did not name the tile")?
+        t.run = known.u64_of("run") ?? 1
+        t.say("block_status", [("activity", val.str("idle"))])
+        return
+    }
+    // Closed while nobody was here to hear it.
+    if !answer.encode().contains("closed_here") { fail val.Fail { message: "phux did not take the tile: ${answer.encode()}" } }
+    t.kept.closed += 1
+    t.kept.save()?
+    t.announce()
+}
+
+priv fn Tile.hears(mut t: Tile, mut g: gpu.Headless, line: str) needs { engine.Math, gpu.Metal, real.Libm, std.sys.Fs, std.sys.Stdio } fails { val.Fail } {
+    let v = val.parse(line)?
+    let kind = text_at(v, "type")
+    match kind {
+        "creator_ready" => t.ready(v)?
+        "block_announced" => t.announced(v)?
+        "credit" => { t.out.credit += v.u64_of("bytes") ?? 0 }
+        "block_watched" => {
+            let output = text_at(v, "output")
+            for k in 0..2u64 { if OUTPUTS[k].0 == output { t.watched[k] = v.bool_of("watched") ?? false } }
+            if !t.watched[0] && !t.watched[1] { t.held = .None }
+            t.stale = true
+        }
+        "block_resize" => if v.get("size") is .Some(s) {
+            t.size = ((s.u64_of("width") ?? 1280).to_u32(), (s.u64_of("height") ?? 720).to_u32())
+            t.stale = true
+        }
+        "block_input" => if v.get("input") is .Some(i) {
+            t.takes(did(decoded(text_at(i, "body"))?))
+            let operation = text_at(i, "operation")
+            if !operation.is_empty() { t.say("input_taken", [("operation", val.str(operation)), ("verdict", val.str("taken"))]) }
+        }
+        "block_call" | "block_read" => t.answer(mut g, v)
+        "block_closed" => {
+            t.say("block_ended", [("outcome", val.object([("finished", val.object([("ok", val.bool(true))]))]))])
+            t.kept.closed += 1
+            t.kept.save()?
+            t.over = true
+        }
+        "creator_refused" => {
+            if text_at(v, "code") != "proof" || t.kept.proof.is_empty() { fail val.Fail { message: "phux refused: $line" } }
+            // It is another server's, or was cancelled. phux hangs up now, so a new one takes a new start.
+            t.kept.proof = ""
+            t.kept.save()?
+            fail val.Fail { message: "phux no longer knows this tile; start it again to open a new one" }
+        }
+        "creator_replaced" => fail val.Fail { message: "another holo tile took the name ${t.name}; give this one its own with --id" }
+        "refused" => std.sys.Stdio.eprintln(line)
+        _ => {}
+    }
+}
+
+/// Lower-case letters, digits and dashes, as a creator's name takes them.
+priv fn slug(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(std.text.ascii_lower_str(name)) { out.push_byte(if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' { b } else { '-' }) }
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+/// Shows the program in `file` as a tile until phux or a person ends it. `watch` names a JSON file
+/// of inputs that is read again as it changes, and `folder` keeps the proof.
+pub fn tile(file: str, move inputs: engine.Table<f64>, id: str, title: str, watch: str, fps: f64, max: u32, folder: str)
+    needs { engine.Math, gpu.Metal, real.Libm, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { val.Fail }
+{
+    let base = base_name(file)
+    let stem = if base.ends_with(".holo") { base[0..base.len() - 5].clone() } else { base }
+    let name = slug(if id.is_empty() { stem } else { id })
+    let kept = Kept.open("$folder/tile-$name.json")?
+    let t = Tile { player: load_player(file, move inputs)?, name, title: if title.is_empty() { stem.clone() } else { title.clone() }, kept, max, size: (1280, 720) }
+    let g = gpu.Headless.new()?
+    defer gpu.Headless.close(move g)
+    let feed = Feed { open: true }
+    let period = (1e9 / fps.max(1.0).min(60.0)).to_u64()
+    t.register()?
+    let (checked, drawn, heard) = (0u64, std.sys.Clock.now(), "")
+    loop {
+        let now = std.sys.Clock.now()
+        let since = now - drawn
+        let busy = t.wants(0) || t.wants(1)
+        let wait: u64 = if !busy { 250 } else if since >= period { 0 } else { (period - since) / 1_000_000 }
+        let said = feed.arrived(wait.to_i32())
+        for line in said { t.hears(mut g, line)? }
+        t.out.flush()?
+        if t.over || !feed.open { return }
+        let now = std.sys.Clock.now()
+        if now - checked >= RELOAD_NS {
+            checked = now
+            t.follow(watch, mut heard)
+        }
+        if !(t.wants(0) || t.wants(1)) || now - drawn < period { continue }
+        // Time that nobody saw does not pass.
+        if !t.stopped { t.time += ((now - drawn).to_f64() / 1e9).min(0.25) }
+        drawn = now
+        if t.stopped && !t.stale { continue }
+        t.stale = false
+        try {
+            let picture = t.draw(mut g, !t.stopped)?
+            for k in 0..2u64 { if t.wants(k) { t.show(k, encoded_as(picture, k)?) } }
+        } catch { val.Fail { message } => t.complain(message) }
+        t.out.flush()?
+    }
+}
+
+/// Reads the program and the watched inputs again if they changed.
+priv fn Tile.follow(mut t: Tile, watch: str, mut heard: str) needs { engine.Math, std.sys.Fs, std.sys.Stdio } {
+    let (w, h) = t.pixels()
+    let message = try {
+        let was = t.player.seen.clone()
+        t.player.refresh(t.time, w, h)?
+        if t.player.seen != was { t.stale = true; t.player.complaint = "" }
+        if !watch.is_empty() && (store.present(watch) ?? false) {
+            let text = read_program(watch)?
+            if text != heard { heard = text.clone(); t.set(text)? }
+        }
+        return
+    } catch { val.Fail { message } => message }
+    t.complain(message)
+}
+
+priv fn Tile.complain(mut t: Tile, message: str) needs { std.sys.Stdio } {
+    if message == t.player.complaint { return }
+    std.sys.Stdio.eprintln("${t.player.path}: $message")
+    t.player.complaint = message.clone()
+}
+
+priv fn pointer(what: u8, button: u8, x: f64, y: f64) -> Vec<u8> {
+    let b: Vec<u8> = Vec.filled(27, 0)
+    b[0] = 1
+    b[4] = what
+    b[8] = button
+    let (xs, ys) = (x.to_bits(), y.to_bits())
+    for i in 0..8u64 {
+        b[11 + i] = ((xs >> (56 - 8 * i)) & 255).to_u8()
+        b[19 + i] = ((ys >> (56 - 8 * i)) & 255).to_u8()
+    }
+    b
+}
+
+test "phux's events are read, and unknown or short ones let go" {
+    assert did([0u8, 0, 0, 0, 1, 0, 0, 0, 63, 0, 0]) == .Key { code: 63 }
+    assert did([0u8, 0, 0, 0, 0, 0, 0, 0, 63, 0, 0]) == .Nothing
+    assert did(pointer(0, 1, 12.5, 40.0)) == .Down { x: 12.5, y: 40.0 }
+    assert did(pointer(1, 1, 0.0, 0.0)) == .Up
+    assert did(pointer(2, 0, 3.0, 4.0)) == .Move { x: 3.0, y: 4.0 }
+    assert did(pointer(0, 4, 0.0, 0.0)) == .Wheel { up: true }
+    assert did(pointer(0, 1, std.f64.NAN, 0.0)) == .Nothing
+    assert did(pointer(0, 1, 1.0, 1.0)[0..20]) == .Nothing
+    assert did([7u8, 0, 0, 0, 0, 0, 0, 0, 0]) == .Nothing
+}
+
+test "an orbit never reaches the pole and zoom stays in bounds" {
+    assert Orbit {}.by(0.0, 9.0).pitch == 1.5 && Orbit {}.by(0.0, -9.0).pitch == -1.5
+    let turned = Orbit {}.dragged(100.0, 0.0, (400, 300))
+    assert (turned.yaw - (0.3456 - 1.0)).abs() < 1e-9 && turned.pitch == 0.2576
+    assert Orbit {}.nearer(100.0).zoom == 8.0 && Orbit {}.nearer(0.001).zoom == 0.25
+}
+
+test "the declaration is JSON and names are plain" {
+    let v = val.parse(DECLARATION)?
+    assert text_at(v, "name") == "io.phall.holo.NAME"
+    assert slug("My Fleet_2") == "my-fleet-2"
+}

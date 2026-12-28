@@ -32,6 +32,16 @@ priv fn home(root: str) -> str needs { std.sys.Fs } {
     if first { FIRST_HOME } else { root.clone() }
 }
 
+/// Where a tile keeps phux's proof, made when missing.
+priv fn kept_folder() -> str needs { std.sys.Env, std.sys.Fs } fails { val.Fail } {
+    let path = val.need(std.sys.Env.var_non_empty("HOME"), "HOME is not set")?
+    for part in [".local", "state", "holoblood"] {
+        path = "$path/$part"
+        if !(std.sys.Fs.exists(path) ?? false) { try { std.sys.Fs.create_dir(path)? } catch { e => fail store.io_fail(e).within(path) } }
+    }
+    path
+}
+
 priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
     let out = std.bytes.Bytes.new()
     v.write(mut out)
@@ -39,7 +49,7 @@ priv fn emit(v: val.Value) needs { std.sys.Stdio } fails { val.Fail } {
     try { std.sys.Stdio.write_out(out.view_range(0, out.len()))? } catch { e => fail store.io_fail(e) }
 }
 
-priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, engine.Math, artifact.Pictures, real.Libm, gpu.Metal, std.os.Libc, std.os.ExitCleanup } fails { val.Fail } {
+priv fn run(args: Args) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, engine.Math, artifact.Pictures, real.Libm, gpu.Metal, std.os.Libc, std.os.ExitCleanup } fails { val.Fail } {
     let s = store.Store.new(args.root.text)
     let name = args.session.clone()
     match args.command {
@@ -51,6 +61,7 @@ priv fn run(args: Args) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sy
         .Stream => stream(s, name)?
         .Watch { once } => watch(s, name, once)?
         .Term { file, inputs, fps, max } => room.term(file.text, inputs.values.clone(), fps, max)?
+        .Tile { file, inputs, watch, id, title, fps, max } => room.tile(file.text, inputs.values.clone(), id, title, text_of(watch) ?? "", fps, max, kept_folder()?)?
         _ => emit(report(s, name, args.command)?)?
     }
 }

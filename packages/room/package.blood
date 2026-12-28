@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "engine", allow_ffi: true }
         Dep { name: "gpu", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
         Dep { name: "materialize", allow_ffi: true }
         Dep { name: "math", source: .Blood }
         Dep { name: "real", allow_ffi: true }
