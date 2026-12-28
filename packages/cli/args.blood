@@ -55,7 +55,7 @@ pub enum Cmd {
     Term {
         @cli.Command(positional: true) file: Path
         inputs: Inputs = Inputs { values: engine.Table {} }
-        @cli.Command(help: "Frames a second, at most 60") fps: f64 = 20.0
+        @cli.Command(help: "Frames a second, at most 60") fps: f64 = 30.0
         @cli.Command(help: "Longest side of the picture in pixels; the terminal scales it to the pane") max: u32 = 640
     }
     @cli.Command(help: "Create an empty session or resume it without resetting")

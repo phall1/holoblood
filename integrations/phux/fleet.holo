@@ -19,11 +19,17 @@
     "arms": {"op":"floor","args":["armsRaw"]},
 
     "spin": {"op":"state","name":"spin","value":0},
-    "idleRate": {"op":"const","value":0.002},
-    "busyRate": {"op":"const","value":0.0015},
+    "then": {"op":"state","name":"then","value":0},
+    "idleRate": {"op":"const","value":0.04},
+    "busyRate": {"op":"const","value":0.03},
     "lift": {"op":"mul","args":["busy","busyRate"]},
     "rate": {"op":"add","args":["idleRate","lift"]},
-    "spinNext": {"op":"add","args":["spin","rate"]},
+    "gap": {"op":"sub","args":["t","then"]},
+    "gapCap": {"op":"const","value":0.1},
+    "gapLow": {"op":"max","args":["gap","zero"]},
+    "dt": {"op":"min","args":["gapLow","gapCap"]},
+    "turn": {"op":"mul","args":["rate","dt"]},
+    "spinNext": {"op":"add","args":["spin","turn"]},
 
     "h1k": {"op":"const","value":12.9898},
     "h1m": {"op":"const","value":43758.5453},
@@ -141,6 +147,6 @@
 
     "dot": {"op":"const","value":1.6}
   },
-  "next": {"spin":"spinNext"},
+  "next": {"spin":"spinNext","then":"t"},
   "outputs": {"x":"x","y":"y","z":"z","radius_px":"dot","r":"red","g":"green","b":"blue"}
 }

@@ -11,8 +11,8 @@ the counts into `holo term` running [`fleet.holo`](fleet.holo):
   rest fade back.
 
 Needs `holo` on `PATH` (`blood build holo.main --release -o build/holo` from the
-repository root, then add `build/`) or `HOLO_BIN`. Extra arguments go to `holo term` (`--fps 10 --max 480` for a
-phone over a slow link).
+repository root, then add `build/`) or `HOLO_BIN`. Extra arguments go to `holo term`: `--fps 60` for the smoothest spin on
+this Mac's own panes (about 6 MB/s), or `--fps 10 --max 480` for a phone over a slow link.
 
 ```sh
 phux plugin install phall1/holoblood/integrations/phux   # or: phux plugin link integrations/phux

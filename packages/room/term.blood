@@ -19,20 +19,29 @@ pub fn frame_size(cols: u32, rows: u32, xpx: u32, ypx: u32, max: u32) -> (u32, u
     ((w * scale).max(1.0).to_u32(), (h * scale).max(1.0).to_u32())
 }
 
-/// A `w` by `h` RGBA frame at half size as RGB, each pixel the mean of a 2 by 2 block, keeping 5
-/// bits a channel. Drawn at twice the size and folded back, one-pixel stars move between pixels
-/// smoothly instead of snapping, which a pane's upscale shows as sparkle; the renderer's grain
-/// dithers the coarser steps, which deflate then packs about three times smaller.
-pub fn halve_rgb(rgba: [u8], w: u64, h: u64) -> Vec<u8> {
+/// A `w` by `h` RGBA frame at half size as RGB, each pixel the mean of a 2 by 2 block, then of
+/// that and the same pixel a frame ago (`last`, which keeps this frame's means), keeping 5 bits a
+/// channel. Drawn at twice the size and folded back, one-pixel stars move between pixels smoothly
+/// instead of snapping, which a pane's upscale shows as sparkle; blending in the frame before is a
+/// one-frame motion blur, so crisp dots glide at 30 frames a second rather than strobe. The
+/// renderer's grain dithers the coarser steps, which deflate then packs about three times smaller.
+pub fn halve_rgb(rgba: [u8], w: u64, h: u64, mut last: Vec<u8>) -> Vec<u8> {
     let (hw, hh) = (w / 2, h / 2)
-    let out: Vec<u8> = Vec.with_capacity(hw * hh * 3)
+    let size = hw * hh * 3
+    let first = last.len() != size
+    if first { last = Vec.filled(size, 0) }
+    let out: Vec<u8> = Vec.with_capacity(size)
     for y in 0..hh {
         for x in 0..hw {
             let top = (2 * y * w + 2 * x) * 4
             let low = top + w * 4
             for c in 0..3u64 {
                 let sum = rgba[top + c].to_u32() + rgba[top + 4 + c].to_u32() + rgba[low + c].to_u32() + rgba[low + 4 + c].to_u32()
-                out.push((((sum + 2) / 4) & 0xF8).to_u8())
+                let at = (y * hw + x) * 3 + c
+                let mean = (sum + 2) / 4
+                let shown = if first { mean } else { (mean + last[at].to_u32() + 1) / 2 }
+                last[at] = mean.to_u8()
+                out.push((shown & 0xF8).to_u8())
             }
         }
     }
@@ -134,6 +143,7 @@ pub fn term(file: str, move inputs: engine.Table<f64>, fps: f64, max: u32)
     let checked = start
     let note = ""
     let shown: f64 = 0.0
+    let last: Vec<u8> = []
     loop {
         let tick = std.sys.Clock.now()
         let ws = std.os.term_winsize(1) catch { std.os.Errno { .. } => std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 } }
@@ -157,7 +167,7 @@ pub fn term(file: str, move inputs: engine.Table<f64>, fps: f64, max: u32)
         } }
         // Laid out at `w` by `h`, so points keep their size drawn at twice it and halved.
         let rgba = gpu_frames.render(picture, .None, w * 2, h * 2)?
-        let packed = std.compress.deflate.deflate_zlib_level(halve_rgb(rgba, (w * 2).to_u64(), (h * 2).to_u64()), 1)
+        let packed = std.compress.deflate.deflate_zlib_level(halve_rgb(rgba, (w * 2).to_u64(), (h * 2).to_u64(), mut last), 1)
         let frame = std.bytes.Bytes.new()
         // Synchronized output: the image and the status line show as one frame.
         frame.push_str("\x1b[?2026h\x1b[H")
@@ -185,11 +195,18 @@ test "a frame keeps the cells' shape under the cap" {
     assert frame_size(100, 40, 1000, 820, 4000) == (1000, 800)
 }
 
-test "halving averages each block, drops alpha and keeps five bits" {
+test "halving averages each block, drops alpha, keeps five bits and blends the frame before" {
     // 4 by 2 pixels: the left block greys 0, 4, 8 and 12, the right one all 200.
     let rgba: Vec<u8> = []
     for v in [0u8, 4, 200, 200, 8, 12, 200, 200] { rgba.push_bytes([v, v, v, 255]) }
-    assert halve_rgb(rgba, 4, 2) == [0u8, 0, 0, 200, 200, 200]
+    let last: Vec<u8> = []
+    assert halve_rgb(rgba, 4, 2, mut last) == [0u8, 0, 0, 200, 200, 200]
+    assert last == [6u8, 6, 6, 200, 200, 200]
+    // The next frame is all 100: the left pixel blends to 53, the right to 150, and each keeps 100.
+    let grey: Vec<u8> = []
+    for _ in 0..8u64 { grey.push_bytes([100u8, 100, 100, 255]) }
+    assert halve_rgb(grey, 4, 2, mut last) == [48u8, 48, 48, 144, 144, 144]
+    assert last == [100u8, 100, 100, 100, 100, 100]
 }
 
 test "chunks carry one header and the last closes with m=0" {
