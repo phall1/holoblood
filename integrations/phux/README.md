@@ -37,7 +37,8 @@ phux agent surface snapshot @7 --out galaxy.png
 phux agent page drag @7 100 100 300 200
 ```
 
-Any x/y/z program can be one: `phux creator run -- holo tile demo/orbit.holo`. phux keeps it in
+Any x/y/z program can be one: `phux creator run -- holo tile demo/orbit.holo`, or
+[`demo/fern.holo`](../../demo/fern.holo), a fern that winds into a galaxy and back every 20 seconds. phux keeps it in
 the session `intake` until it is placed with `phux mv @7 @3`. `--watch FILE` reads inputs from a
 JSON file as it changes, which is how `tile.sh` passes the counts.
 
