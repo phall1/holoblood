@@ -58,6 +58,16 @@ pub enum Cmd {
         @cli.Command(help: "Frames a second, at most 60") fps: f64 = 30.0
         @cli.Command(help: "Longest side of the picture in pixels; the terminal scales it to the pane") max: u32 = 640
     }
+    @cli.Command(help: "Show an x/y/z program as a tile of phux 2.0: phux creator run -- holo tile FILE. Drag to orbit, wheel to zoom, Space to stop")
+    Tile {
+        @cli.Command(positional: true) file: Path
+        inputs: Inputs = Inputs { values: engine.Table {} }
+        @cli.Command(help: "JSON file of inputs, read again as it changes") watch: Option<Path> = .None
+        @cli.Command(help: "Tells tiles apart; the same id is the same tile. Default: the file's name") id: str = ""
+        @cli.Command(help: "What the tile is called. Default: the file's name") title: str = ""
+        @cli.Command(help: "Frames a second, at most 60") fps: f64 = 30.0
+        @cli.Command(help: "Longest side of the picture in pixels") max: u32 = 1280
+    }
     @cli.Command(help: "Create an empty session or resume it without resetting")
     Open
     List

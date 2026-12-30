@@ -74,13 +74,18 @@ priv fn bounds(points: Vec<real.Vec3>) -> (real.Vec3, real.Vec3) {
 
 priv fn normalized(v: real.Vec3) -> real.Vec3 { v.scale(1.0 / v.length()) }
 
+/// Where a scene is seen from: a direction from its middle, never straight up or down, and how much
+/// larger than fitted it is drawn. A slightly elevated, off-axis eye keeps even a single varying
+/// axis visible.
+@derive(Copy)
+pub struct Camera { pub eye: real.Vec3 = real.vec3(0.36, 0.28, 1.0), pub zoom: f64 = 1.0 }
+
 /// Leaves x and y in pixels from the middle over the smaller half, and depth in z.
-priv fn project(mut points: Vec<real.Vec3>, half: [f32; 2]) fails { val.Fail } {
+priv fn project(mut points: Vec<real.Vec3>, half: [f32; 2], camera: Camera) fails { val.Fail } {
     let (center, extent) = bounds(points)
     let radius = upper(extent.x, upper(extent.y, extent.z))
     if !(radius > 0.0) { fail refused("curve needs distinct points") }
-    // A slightly elevated, off-axis camera keeps even a single varying axis visible.
-    let eye = normalized(real.vec3(0.36, 0.28, 1.0))
+    let eye = normalized(camera.eye)
     let right = normalized(real.vec3(0.0, 1.0, 0.0).cross(eye))
     let up = eye.cross(right)
     for at in mut points {
@@ -88,18 +93,18 @@ priv fn project(mut points: Vec<real.Vec3>, half: [f32; 2]) fails { val.Fail } {
         let distance = 4.0 - p.dot(eye)
         at = real.vec3(p.dot(right) / distance, p.dot(up) / distance, distance)
     }
-    fit(mut points, half)?
+    fit(mut points, half, 0.84 * camera.zoom)?
 }
 
 /// Fits after perspective division, preserving the pixel aspect ratio.
-priv fn fit(mut points: Vec<real.Vec3>, half: [f32; 2]) fails { val.Fail } {
+priv fn fit(mut points: Vec<real.Vec3>, half: [f32; 2], fill: f64) fails { val.Fail } {
     let (center, extent) = bounds(points)
     let span = upper(extent.x / half[0].to_f64(), extent.y / half[1].to_f64())
     if !(span > 0.0) { fail refused("curve projects to a single point") }
     let depth = extent.z.max(0.25)
     for at in mut points {
         let p = at.sub(center)
-        at = real.vec3(p.x / span * 0.84, p.y / span * 0.84, 0.5 + 0.45 * p.z / depth)
+        at = real.vec3(p.x / span * fill, p.y / span * fill, 0.5 + 0.45 * p.z / depth)
     }
 }
 
@@ -170,10 +175,15 @@ priv fn scatter(points: Vec<real.Vec3>, tints: Option<Vec<[f32; 3]>>, radius: [f
 /// broadcast along a curve.
 /// Longer curves are sampled evenly at 16,384 points and set `Scene.truncated`.
 pub fn scene(outputs: engine.Table<Vec<f64>>, width: u32, height: u32) -> scene.Scene fails { val.Fail } {
+    scene_from(outputs, width, height, Camera {})?
+}
+
+/// `scene`, seen by `camera`.
+pub fn scene_from(outputs: engine.Table<Vec<f64>>, width: u32, height: u32, camera: Camera) -> scene.Scene fails { val.Fail } {
     if width == 0 || height == 0 { fail refused("empty viewport") }
     let half: [f32; 2] = [width.to_f32() * 0.5, height.to_f32() * 0.5]
     let (points, tints, truncated) = coordinates(outputs)?
-    project(mut points, half)?
+    project(mut points, half, camera)?
     if outputs.get("radius_px") is .Some(radius) { return scatter(points, tints, radius.view_of(), half, truncated)? }
     let (points, tints) = distinct(points, tints)
     let vertices = weave(points, strips(points, tints, half))

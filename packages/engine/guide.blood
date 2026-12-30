@@ -30,7 +30,7 @@ pub fn guide() -> val.Value {
     val.object([
         ("format", val.str(".holo")), ("version", val.uint(1)), ("operators_by_arity", arities()),
         ("nodes", val.str("const(value), data(values of length size), time (seconds), input(name), state(name,value), or op with args referencing node IDs. u is inclusive 0..1, index starts at zero. Scalars broadcast.")),
-        ("cli", val.str("holo eval FILE --inputs '{}' --inspect; --png FILE for x/y/z (scalar radius_px draws points; r, g, b in 0..8 colour them), --wav FILE for audio. holo play FILE opens a window; holo term FILE plays in a Kitty-graphics terminal and reads input objects from piped stdin. holo live takes one JSON request per line.")),
+        ("cli", val.str("holo eval FILE --inputs '{}' --inspect; --png FILE for x/y/z (scalar radius_px draws points; r, g, b in 0..8 colour them), --wav FILE for audio. holo play FILE opens a window; holo term FILE plays in a Kitty-graphics terminal and reads input objects from piped stdin. phux creator run -- holo tile FILE shows it as a tile of phux 2.0 that a drag orbits. holo live takes one JSON request per line.")),
         ("live", val.strs([
             "load: revision + program", "inspect: definition addresses, execution order, recomputed IDs, state and inputs",
             "patch: edit {expect:{id:address or null},nodes:{id:replacement or null}}",

@@ -11,3 +11,10 @@ title = "HoloBlood: agent galaxy"
 description = "Working agents add arms and spin; blocked agents make the core throb."
 placement = "split"
 command = ["sh", "fleet.sh"]
+
+[[panes]]
+id = "galaxy-tile"
+title = "HoloBlood: agent galaxy tile"
+description = "The same galaxy as a tile you can turn and zoom. Needs phux 2.0."
+placement = "split"
+command = ["sh", "tile.sh"]

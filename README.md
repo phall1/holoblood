@@ -131,6 +131,8 @@ on one timeline. Any object can carry a source, a confidence and a status.
 - `holo term demo/feedback.holo --inputs '{"speed":0.015}'` plays one inside a terminal that speaks
   Kitty graphics (Ghostty, Kitty, WezTerm, a phux pane). A JSON object per line on piped standard
   input sets its inputs: [integrations/phux](integrations/phux) draws your agents as a live galaxy.
+- `phux creator run -- holo tile demo/orbit.holo` shows one as a tile of phux 2.0, which a drag orbits and
+  the wheel zooms.
 - `holo -s baltic run --maritime maritime/data examples/baltic.json` joins ships, sanctions, companies and
   ports from [public records](maritime/README.md), all at once or not at all.
 
