@@ -166,6 +166,10 @@ The second line needs Binaryen and a built `holo`. A push to `main` publishes th
 [ROADMAP.md](ROADMAP.md) says what comes next. Files and sessions from when this was HoloRune still
 open. Its last Rust version is the tag `rust-final`.
 
+## Licence
+
+The code is under the [MIT License](LICENSE). The fonts and imagery below keep their own licences.
+
 ## Credits
 
 Earth imagery in the desktop tools: NASA Earth Observatory,
